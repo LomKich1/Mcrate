@@ -1,7 +1,7 @@
 //! Иконки приложения.
 //!
 //! Material 3 использует Material Symbols Rounded (Google, Apache-2.0), а Liquid Glass —
-//! Liquid Glass использует Lucide (ISC/MIT), Material 3 — Material Symbols Rounded.
+//! Fluent UI System Icons (Microsoft, MIT) через `iconflow`.
 
 use std::sync::OnceLock;
 
@@ -9,6 +9,10 @@ use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, pos2, vec2}
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use iconflow::{IconRef, Pack, Size, Style, try_icon};
+
+/// Семейство шрифта Fluent с масштабируемыми глифами: в нём лежат и Regular, и Filled при `Size::Regular`.
+/// Остальные семейства (фиксированные 16/20/24/28/32/48 px, Light) нам не нужны и весят около 5 МБ.
+const FLUENT_FAMILY: &str = "Fluent UI Regular Resizable";
 
 use crate::theme::Theme;
 
@@ -117,36 +121,38 @@ impl Icon {
         }
     }
 
-    /// Имена глифов Lucide.
-    fn lucide_name(self) -> &'static str {
+    /// Имя глифа Fluent и его стиль. Всё залито: на стекле заливка читается лучше тонкого контура.
+    /// Исключения: «повтор» (его состояние показывает цвет) и пустое сердце (нет лайка).
+    fn fluent_spec(self) -> (&'static str, Style) {
         match self {
-            Self::Play => "play",
-            Self::Pause => "pause",
-            Self::Next => "skip-forward",
-            Self::Prev => "skip-back",
-            Self::Shuffle => "shuffle",
-            Self::Repeat => "repeat",
-            Self::RepeatOne => "repeat-1",
-            Self::Volume => "volume-2",
-            Self::VolumeMute => "volume-x",
-            Self::Note => "music-2",
-            Self::Queue => "list-music",
-            Self::Settings => "settings",
-            Self::Plus => "plus",
-            Self::Folder => "folder",
-            Self::Home => "house",
-            Self::Search => "search",
-            Self::Library => "library",
-            Self::ChevronBack => "arrow-left",
-            Self::ChevronForward => "chevron-right",
-            Self::ChevronDown => "chevron-down",
-            Self::ChevronUp => "chevron-up",
-            Self::Checkmark => "check",
-            Self::Close => "x",
-            Self::Heart | Self::HeartOutline => "heart",
-            Self::Download => "download",
-            Self::Trash => "trash-2",
-            Self::MoreVertical => "ellipsis-vertical",
+            Self::Play => ("play", Style::Filled),
+            Self::Pause => ("pause", Style::Filled),
+            Self::Next => ("next", Style::Filled),
+            Self::Prev => ("previous", Style::Filled),
+            Self::Shuffle => ("arrow-shuffle", Style::Filled),
+            Self::Repeat => ("arrow-repeat-all", Style::Regular),
+            Self::RepeatOne => ("arrow-repeat-1", Style::Regular),
+            Self::Volume => ("speaker-2", Style::Filled),
+            Self::VolumeMute => ("speaker-mute", Style::Filled),
+            Self::Note => ("music-note-2", Style::Filled),
+            Self::Queue => ("text-bullet-list", Style::Filled),
+            Self::Settings => ("settings", Style::Filled),
+            Self::Plus => ("add", Style::Filled),
+            Self::Folder => ("folder", Style::Filled),
+            Self::Home => ("home", Style::Filled),
+            Self::Search => ("search", Style::Filled),
+            Self::Library => ("library", Style::Filled),
+            Self::ChevronBack => ("arrow-left", Style::Filled),
+            Self::ChevronForward => ("chevron-right", Style::Filled),
+            Self::ChevronDown => ("chevron-down", Style::Filled),
+            Self::ChevronUp => ("chevron-up", Style::Filled),
+            Self::Checkmark => ("checkmark", Style::Filled),
+            Self::Close => ("dismiss", Style::Filled),
+            Self::Heart => ("heart", Style::Filled),
+            Self::HeartOutline => ("heart", Style::Regular),
+            Self::Download => ("arrow-download", Style::Filled),
+            Self::Trash => ("delete", Style::Filled),
+            Self::MoreVertical => ("more-vertical", Style::Filled),
         }
     }
 
@@ -160,18 +166,19 @@ impl Icon {
         }
     }
 
-    fn lucide_glyph(self) -> IconRef {
+    fn fluent_glyph(self) -> IconRef {
         static GLYPHS: OnceLock<[IconRef; Icon::COUNT]> = OnceLock::new();
         GLYPHS.get_or_init(|| {
             Icon::ALL.map(|icon| {
-                try_icon(Pack::Lucide, icon.lucide_name(), Style::Regular, Size::Regular)
-                    .unwrap_or_else(|error| panic!("Lucide glyph '{}' is missing: {error}", icon.lucide_name()))
+                let (name, style) = icon.fluent_spec();
+                try_icon(Pack::FluentUi, name, style, Size::Regular)
+                    .unwrap_or_else(|error| panic!("Fluent glyph '{name}' ({style}) is missing: {error}"))
             })
         })[self as usize]
     }
 }
 
-/// Зарегистрировать Material Symbols и Lucide в одном наборе шрифтов.
+/// Зарегистрировать Material Symbols и Fluent в одном наборе шрифтов.
 /// Оба набора загружаются при старте, чтобы переключение темы не требовало перезагрузки окна.
 pub fn add_to_definitions(fonts: &mut egui::FontDefinitions) {
     use egui::epaint::text::FontPriority;
@@ -188,9 +195,9 @@ pub fn add_to_definitions(fonts: &mut egui::FontDefinitions) {
         fonts.font_data.insert(material.name.clone(), std::sync::Arc::new(material.data));
     }
 
-    // Lucide embedded TTF (единственный стиль в iconflow — Regular).
+    // Fluent: берём только масштабируемое семейство (см. `FLUENT_FAMILY`), чтобы не грузить в egui лишние ~5 МБ шрифтов.
     let fallback_fonts: Vec<String> = fonts.font_data.keys().cloned().collect();
-    for asset in iconflow::fonts() {
+    for asset in iconflow::fonts().iter().filter(|asset| asset.family == FLUENT_FAMILY) {
         let name = asset.family.to_owned();
         fonts.font_data.insert(name.clone(), std::sync::Arc::new(egui::FontData::from_static(asset.bytes)));
         let family = FontFamily::Name(asset.family.into());
@@ -207,14 +214,14 @@ pub fn add_to_definitions(fonts: &mut egui::FontDefinitions) {
 }
 
 /// Нарисовать символ из набора, соответствующего активной теме.
-/// Lucide используется только в Liquid Glass; Material 3 остаётся визуально неизменным.
+/// Fluent используется только в Liquid Glass; Material 3 остаётся визуально неизменным.
 pub fn paint(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
     if theme.glass_active() {
-        let glyph = icon.lucide_glyph();
+        let glyph = icon.fluent_glyph();
         let character = char::from_u32(glyph.codepoint).unwrap_or('?').to_string();
         let font = FontId::new(size, FontFamily::Name(glyph.family.into()));
 
-        // У глифов Lucide отличается высота и положение относительно font metrics.
+        // У глифов Fluent отличается высота и положение относительно font metrics.
         // CENTER_CENTER центрирует строковый прямоугольник, из-за чего видимые контуры
         // разных иконок кажутся стоящими на разной высоте/ширине. Центрируем tight mesh
         // bounds самого глифа — так все иконки выравниваются по реальному рисунку.
@@ -270,16 +277,16 @@ mod tests {
                 }
                 if design == Design::LiquidGlass {
                     for icon in Icon::ALL {
-                        let glyph = icon.lucide_glyph();
+                        let glyph = icon.fluent_glyph();
                         let galley = ui.painter().layout_no_wrap(
                             char::from_u32(glyph.codepoint).unwrap_or('?').to_string(),
                             FontId::new(24.0, FontFamily::Name(glyph.family.into())),
                             Color32::WHITE,
                         );
-                        assert!(galley.size().x >= 1.0 && galley.size().y >= 1.0, "{icon:?}: Lucide glyph did not render");
+                        assert!(galley.size().x >= 1.0 && galley.size().y >= 1.0, "{icon:?}: Fluent glyph did not render");
                         assert!(
                             galley.mesh_bounds.width() > 0.0 && galley.mesh_bounds.height() > 0.0,
-                            "{icon:?}: Lucide glyph has no visible mesh bounds"
+                            "{icon:?}: Fluent glyph has no visible mesh bounds"
                         );
                     }
                 }

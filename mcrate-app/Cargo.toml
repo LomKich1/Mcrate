@@ -19,8 +19,8 @@ wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 # Оба набора Material Symbols: залитый (по умолчанию) и контурный (пустое сердечко «Нравится»).
 egui_material_icons = { version = "0.9", features = ["filled", "outline"] }
-# Liquid Glass: open outline glyphs from Lucide (ISC).
-iconflow = { version = "2.1", default-features = false, features = ["pack-lucide"] }
+# Liquid Glass: Fluent UI System Icons (MIT), залитые и контурные глифы.
+iconflow = { version = "2.1", default-features = false, features = ["pack-fluentui"] }
 egui_glass = "0.2.0"
 # Material 3: генерация цветовых схем из одного "seed"-цвета (порт material-color-utilities)
 material-colors = "0.5"

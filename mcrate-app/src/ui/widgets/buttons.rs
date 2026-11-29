@@ -247,7 +247,7 @@ pub(crate) fn place_at<R>(ui: &mut Ui, center: Pos2, size: f32, add: impl FnOnce
 }
 
 /// Кнопка-сердечко «Нравится»: пустое сердце, если лайка нет, и залитое, если он стоит. Одна и та же в плеере
-/// и в «Сейчас играет». В Liquid Glass у Lucide только контурное сердце, поэтому там состояние показывает подсветка кнопки.
+/// и в «Сейчас играет». В Liquid Glass сердце у Fluent есть и залитое, и контурное; подсветка кнопки лишь усиливает состояние.
 pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32) -> Response {
     let tip = if liked { "Убрать из понравившихся" } else { "Нравится" };
     let icon = if liked { Icon::Heart } else { Icon::HeartOutline };
