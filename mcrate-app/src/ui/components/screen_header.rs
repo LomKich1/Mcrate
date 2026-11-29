@@ -40,8 +40,6 @@ pub(in crate::ui) struct TitleRow<'a> {
     pub hint: &'a str,
     /// Ширина блока кнопок справа; 0 = кнопок нет.
     pub trailing_w: f32,
-    /// Поле поиска по центру строки (а не прижато к заголовку).
-    pub centered_search: bool,
     /// Насколько показан заголовок: 1 = как обычно, 0 = его нет (поиск встаёт сразу за «назад»),
     /// между ними заголовок выезжает слева и проявляется, а поиск плавно уступает ему место.
     pub title_shown: f32,
@@ -58,7 +56,7 @@ pub(in crate::ui) fn title_search_row(
     value: &mut String,
     trailing: &mut dyn FnMut(&mut Ui),
 ) -> (Response, bool) {
-    let TitleRow { title, subtitle, back, hint, trailing_w, centered_search, title_shown } = *spec;
+    let TitleRow { title, subtitle, back, hint, trailing_w, title_shown } = *spec;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let right_edge = if trailing_w > 0.0 { row.right() - trailing_w - 12.0 } else { row.right() };
     let centered = Layout::left_to_right(Align::Center);
@@ -77,13 +75,7 @@ pub(in crate::ui) fn title_search_row(
     }
     x += (title_w + GAP) * shown;
 
-    let search_rect = if centered_search {
-        // Поле по центру строки (а не прижато к заголовку): симметрично вокруг середины, но не наезжает на заголовок.
-        let half = (row.center().x - x).min(right_edge - row.center().x).clamp(100.0, 360.0);
-        Rect::from_min_max(pos2(row.center().x - half, row.top()), pos2(row.center().x + half, row.bottom()))
-    } else {
-        Rect::from_min_max(pos2(x.min(right_edge), row.top()), pos2(right_edge, row.bottom()))
-    };
+    let search_rect = Rect::from_min_max(pos2(x.min(right_edge), row.top()), pos2(right_edge, row.bottom()));
     let search = ui.scope_builder(UiBuilder::new().max_rect(search_rect).layout(centered), |ui| search_bar(ui, theme, value, hint)).inner;
 
     if trailing_w > 0.0 {

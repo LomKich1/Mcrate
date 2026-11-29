@@ -30,7 +30,6 @@ pub enum Icon {
     Plus,
     Folder,
     Home,
-    Cloud,
     Search,
     Library,
     ChevronBack,
@@ -52,7 +51,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const COUNT: usize = 29;
+    const COUNT: usize = 28;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -70,7 +69,6 @@ impl Icon {
         Self::Plus,
         Self::Folder,
         Self::Home,
-        Self::Cloud,
         Self::Search,
         Self::Library,
         Self::ChevronBack,
@@ -103,7 +101,6 @@ impl Icon {
             Self::Plus => mi::ICON_ADD,
             Self::Folder => mi::ICON_FOLDER,
             Self::Home => mi::ICON_HOME,
-            Self::Cloud => mi::ICON_CLOUD,
             Self::Search => mi::ICON_SEARCH,
             Self::Library => mi::ICON_LIBRARY_MUSIC,
             Self::ChevronBack => mi::ICON_ARROW_BACK,
@@ -138,7 +135,6 @@ impl Icon {
             Self::Plus => "plus",
             Self::Folder => "folder",
             Self::Home => "house",
-            Self::Cloud => "cloud",
             Self::Search => "search",
             Self::Library => "library",
             Self::ChevronBack => "arrow-left",

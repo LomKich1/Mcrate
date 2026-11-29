@@ -3,19 +3,13 @@
 use egui::{Align, Layout, Rect, Response, RichText, Sense, Shape, Ui, Vec2, layers::ShapeIdx, pos2, vec2};
 
 use super::anim::spring_step;
-use super::widgets::{IconButton, NAV_PRESS, NavItem, cover_tile, icon_button, nav_item, section_label, squish};
+use super::widgets::{IconButton, NAV_PRESS, NavItem, cover_tile, icon_button, nav_item, squish};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
 
 impl McrateApp {
     pub(crate) fn rail_view(&mut self, ui: &mut Ui, theme: &Theme, compact: bool) {
-        // В низком окне прячем пока неработающие сервисы-заглушки, чтобы основные разделы
-        // и закреплённые настройки помещались без вертикального обрезания.
-        let short_height = ui.available_height() < 500.0;
-        if short_height {
-            ui.spacing_mut().item_spacing.y = 4.0;
-        }
         ui.add_space(4.0);
         // «Сейчас играет» не отдельный раздел: пока он открыт, подсвечен пункт, с которого его открыли.
         let nav_view = if self.view == View::NowPlaying { self.view_before_np } else { self.view };
@@ -29,62 +23,30 @@ impl McrateApp {
         // неё резервируем сейчас (Noop), чтобы она легла ПОД пункты, а нарисуем после, когда известны их позиции.
         // Подсветки от курсора нет: тёмная заливка появляется только пока кнопка мыши зажата (см. nav_item).
         let pill_slot = ui.painter().add(Shape::Noop);
-        // Храним весь ответ пункта (а не только прямоугольник): нужны id и нажатие для сжатия пилюли.
-        let mut selected: Option<(usize, Response)> = None;
-        let mut idx = 0usize;
-        self.rail_main_items(ui, theme, compact, nav_view, (&mut selected, &mut idx));
-
-        ui.add_space(10.0);
-        if compact {
-            ui.add_space(6.0); // вместо подписи «Сервисы» просто отступ
-        } else {
-            section_label(ui, theme, "Сервисы");
-        }
-        // Провайдеры появятся по шагам плана (CLAUDE.md, п. 3). Пока это заглушки.
-        // SoundCloud уже открывается (экран-заглушка, см. ui/soundcloud.rs), остальные ждут своей очереди.
-        let is_sel = nav_view == View::SoundCloud;
-        let soundcloud = NavItem { icon: Icon::Cloud, label: "SoundCloud", selected: is_sel, enabled: true, trailing: Some("бета") };
-        let resp = nav_item(ui, theme, &soundcloud, compact);
-        if is_sel {
-            selected = Some((idx, resp.clone()));
-        }
-        if resp.clicked() {
-            self.view = View::SoundCloud;
-        }
-        if !short_height {
-            for name in ["Yandex Music", "VK Music", "Spotify"] {
-                let stub = NavItem { icon: Icon::Plus, label: name, selected: false, enabled: false, trailing: Some("скоро") };
-                nav_item(ui, theme, &stub, compact);
-            }
-        }
+        let selected = self.rail_main_items(ui, theme, compact, nav_view);
 
         paint_selection_pill(ui, theme, compact, pill_slot, selected);
     }
 }
 
 impl McrateApp {
-    /// Основные разделы рейки («Главная», «Библиотека»). Выбранный пункт кладёт в `selected` вместе с его номером,
-    /// `idx` продолжает нумерацию для следующих пунктов.
-    fn rail_main_items(
-        &mut self,
-        ui: &mut Ui,
-        theme: &Theme,
-        compact: bool,
-        nav_view: View,
-        (selected, idx): (&mut Option<(usize, Response)>, &mut usize),
-    ) {
-        for (view, icon, label) in [(View::Home, Icon::Home, "Главная"), (View::Collection, Icon::Library, "Библиотека")] {
+    /// Разделы рейки («Главная», «Библиотека»). Возвращает выбранный пункт с его номером
+    /// (храним весь ответ, а не только прямоугольник: пилюле нужны id и нажатие для сжатия).
+    fn rail_main_items(&mut self, ui: &mut Ui, theme: &Theme, compact: bool, nav_view: View) -> Option<(usize, Response)> {
+        let mut selected = None;
+        let items = [(View::Home, Icon::Home, "Главная"), (View::Collection, Icon::Library, "Библиотека")];
+        for (idx, (view, icon, label)) in items.into_iter().enumerate() {
             // «Библиотека» подсвечена и на её подэкранах (в том числе «Ваши загрузки»).
             let is_sel = if view == View::Collection { nav_view.is_collection() } else { nav_view == view };
             let resp = nav_item(ui, theme, &NavItem { icon, label, selected: is_sel, enabled: true, trailing: None }, compact);
             if is_sel {
-                *selected = Some((*idx, resp.clone()));
+                selected = Some((idx, resp.clone()));
             }
             if resp.clicked() {
                 self.view = view;
             }
-            *idx += 1;
         }
+        selected
     }
 }
 

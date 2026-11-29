@@ -321,7 +321,7 @@ impl McrateApp {
                         ui.add_space(60.0);
                         ui.label(RichText::new("Сейчас ничего не играет").size(20.0).strong());
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Выберите трек в библиотеке или SoundCloud").color(p.on_surface_variant));
+                        ui.label(RichText::new("Выберите трек в библиотеке или найдите на главной").color(p.on_surface_variant));
                     });
                 }
             });

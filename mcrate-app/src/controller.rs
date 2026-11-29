@@ -6,16 +6,16 @@
 //! «назад с порогом 3 с», перемотка и загрузка онлайн-треков живут в движке; здесь только:
 //!   * команды (`play_list`, `next`, `seek_to`...) пересылаются движку;
 //!   * каждый кадр (`tick`) читаем события и снимок состояния движка и копируем в поля для UI;
-//!   * библиотека своих файлов (`LocalProvider`) и поиск по SoundCloud (в фоне, UI не ждёт).
+//!   * библиотека своих файлов (`LocalProvider`) и поиск главной (`UnifiedSearch`, сеть в фоне, UI не ждёт).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mcrate_audio::{CacheStats, PlaybackEngine, PlaybackEvent, PlaybackSettings, RepeatMode, VisualizerFrame, Volume};
 use mcrate_core::{History, Likes, MusicProvider, Playlists, ProviderKind, Track, paths};
-use mcrate_providers::{CoverStore, LocalProvider, SoundCloudProvider};
+use mcrate_providers::{CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch};
 
 use crate::covers::{CoverHub, MAX_CACHED_FILES};
 
@@ -90,59 +90,14 @@ impl QueueView {
     }
 }
 
-/// Состояние экрана SoundCloud: что ищем, что нашли, идёт ли поиск.
-#[derive(Debug, Default)]
-pub struct SoundCloudState {
-    /// Запрос, по которому получены (или ищутся) результаты.
-    pub query: String,
-    pub results: Vec<Track>,
-    /// Поиск идёт прямо сейчас.
-    pub searching: bool,
-    /// Ошибка последнего поиска (текст уже для пользователя).
-    pub error: Option<String>,
-    /// Был ли уже хотя бы один поиск (чтобы отличить «ничего не искали» от «ничего не нашли»).
-    pub searched: bool,
-}
-
-impl SoundCloudState {
-    /// Начало нового поиска: прошлые результаты убираются сразу. Иначе на время поиска они остались бы на экране
-    /// под заголовком уже нового запроса, а индикатор загрузки встал бы поверх них.
-    fn begin_search(&mut self, query: String) {
-        self.query = query;
-        self.results.clear();
-        self.searching = true;
-        self.error = None;
-    }
-
-    /// Поиск закончился (ответ не устаревший): результаты или ошибка. Прошлых результатов уже нет (`begin_search`),
-    /// поэтому при ошибке на экране остаётся только она.
-    fn finish_search(&mut self, query: String, result: Result<Vec<Track>, String>) {
-        self.searching = false;
-        self.searched = true;
-        self.query = query;
-        match result {
-            Ok(tracks) => {
-                self.results = tracks;
-                self.error = None;
-            }
-            Err(e) => self.error = Some(format!("Поиск не удался: {e}")),
-        }
-    }
-}
-
-/// Ответ фоновой задачи поиска: номер запроса (чтобы выбросить устаревшие), запрос и результат.
-type SearchReply = (u64, String, Result<Vec<Track>, String>);
-
 pub struct Controller {
     // Многопоточная среда tokio, живёт всё время работы приложения. ВАЖНО (см. «Принятые решения»
     // в CLAUDE.md): HTTP-клиент SoundCloud держит соединения в среде, где впервые ходил в сеть. Если
     // она `current_thread` и поток занят, запрос из движка зависает до таймаута. Поэтому поиск
-    // ведём здесь, на многопоточной. Option нужен только ради `Drop` (см. ниже).
+    // идёт в этой, многопоточной. Option нужен только ради `Drop` (см. ниже).
     rt: Option<tokio::runtime::Runtime>,
     /// Свои файлы. Arc (общий владелец): им пользуются и Controller (добавление, поиск), и движок.
     local: Arc<LocalProvider>,
-    /// SoundCloud; None, если не удалось создать HTTP-клиент (причина в `sc.error`).
-    soundcloud: Option<Arc<SoundCloudProvider>>,
     /// Обложки (`None`, если не вышло создать HTTP-клиент: тогда везде заглушки).
     covers: Option<Arc<CoverHub>>,
     engine: Option<PlaybackEngine>,
@@ -173,7 +128,8 @@ pub struct Controller {
     liked: Arc<HashSet<LikeKey>>,
     /// Плейлисты владельца (хранятся на диске, см. `mcrate_core::Playlists`).
     pub playlists: Playlists,
-    pub sc: SoundCloudState,
+    /// Поиск главной: свои файлы и сервисы одним списком (`mcrate_providers::UnifiedSearch`).
+    pub find: UnifiedSearch,
 
     // --- копия снимка движка (обновляется в `tick`) ---
     playing: bool,
@@ -185,18 +141,13 @@ pub struct Controller {
     /// Пауза, нажатая, пока онлайн-трек ещё грузится («стартовать на паузе»).
     pause_intent: bool,
     seek_hold: Option<(Duration, Instant)>,
-
-    // --- поиск SoundCloud в фоне ---
-    sc_tx: mpsc::Sender<SearchReply>,
-    sc_rx: mpsc::Receiver<SearchReply>,
-    sc_request: u64,
 }
 
 impl Controller {
     /// Собирает контроллер: библиотека на диске, провайдеры, движок воспроизведения и каналы фоновых задач.
     ///
     /// Длиннее 60 строк намеренно: это линейная сборка полей по порядку, в котором они зависят друг от друга
-    /// (например, HTTP-клиент SoundCloud создаётся внутри среды tokio, см. комментарии ниже); разрез только размазал бы эту цепочку.
+    /// (например, провайдеры создаются раньше движка и поиска, которые их получают); разрез только размазал бы эту цепочку.
     pub fn new() -> Self {
         let rt =
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("не удалось создать tokio runtime");
@@ -220,31 +171,11 @@ impl Controller {
             (None, n) => Some(format!("Не найдено файлов: {n} (удалены или перемещены)")),
         };
 
-        // SoundCloud. `enter()` = «считать, что мы внутри среды tokio»: HTTP-клиенту это может понадобиться при создании.
-        let mut sc_state = SoundCloudState::default();
-        let soundcloud = {
-            let _guard = rt.enter();
-            match SoundCloudProvider::new() {
-                Ok(p) => {
-                    let p = match paths::soundcloud_client_id_file() {
-                        // client_id публичный; без файла он добывался бы с сайта при каждом запуске (~30 с)
-                        Some(file) => p.with_client_id_file(file),
-                        None => p,
-                    };
-                    let p = Arc::new(p);
-                    // client_id добываем в фоне при запуске, чтобы первый поиск не ждал (при первом запуске
-                    // это до ~30 с, дальше он берётся из файла). Ошибку не показываем: поиск попробует сам.
-                    let warm = Arc::clone(&p);
-                    rt.spawn(async move {
-                        let _ = warm.prepare().await;
-                    });
-                    Some(p)
-                }
-                Err(e) => {
-                    sc_state.error = Some(format!("SoundCloud недоступен: {e}"));
-                    None
-                }
-            }
+        let find = UnifiedSearch::new(rt.handle().clone()).with_instant(local.clone());
+        // Новый сервис подключается здесь: `find.with_remote(..)`, а при сбое запуска `with_unavailable`.
+        let (soundcloud, find) = match start_soundcloud(&rt) {
+            Ok(p) => (Some(p.clone()), find.with_remote(p)),
+            Err(e) => (None, find.with_unavailable(ProviderKind::SoundCloud, e)),
         };
 
         // Обложки: клиент создаём внутри среды tokio, как и SoundCloud. Старые картинки из кэша чистим в фоне.
@@ -260,8 +191,8 @@ impl Controller {
         // Движок получает всех провайдеров и сам просит у нужного ссылку на звук (по `Track.provider`).
         // Нет звукового устройства: UI всё равно запускаем, ошибку покажем пользователю.
         let mut providers: Vec<Arc<dyn MusicProvider>> = vec![local.clone()];
-        if let Some(sc) = &soundcloud {
-            providers.push(sc.clone());
+        if let Some(sc) = soundcloud {
+            providers.push(sc);
         }
         let (engine, audio_error) = match PlaybackEngine::new(providers) {
             Ok(e) => (Some(e), None),
@@ -272,7 +203,6 @@ impl Controller {
             engine.set_volume(volume.level());
         }
 
-        let (sc_tx, sc_rx) = mpsc::channel();
         let history = History::open(paths::history_file());
         let likes = Likes::open(paths::likes_file());
         let playlists = Playlists::open(paths::playlists_file());
@@ -282,7 +212,6 @@ impl Controller {
         Self {
             rt: Some(rt),
             local,
-            soundcloud,
             covers,
             engine,
             audio_error,
@@ -299,7 +228,7 @@ impl Controller {
             liked: Arc::new(liked_keys(likes.items())),
             likes,
             playlists,
-            sc: sc_state,
+            find,
             playing: false,
             loading: false,
             position: Duration::ZERO,
@@ -307,9 +236,6 @@ impl Controller {
             visualizer: VisualizerFrame::default(),
             pause_intent: false,
             seek_hold: None,
-            sc_tx,
-            sc_rx,
-            sc_request: 0,
         }
     }
 
@@ -341,6 +267,7 @@ impl Controller {
         }
         // Пустой запрос = все треки (так устроен LocalProvider::search).
         self.library = self.rt().block_on(self.local.search("")).unwrap_or_default();
+        self.find.refresh_instant(); // открытый поиск на главной сразу видит новые файлы
         self.status = Some(match (added, failed) {
             (0, 0) => "Ничего не добавлено".to_string(),
             (a, 0) => format!("Добавлено треков: {a}"),
@@ -348,41 +275,9 @@ impl Controller {
         });
     }
 
-    /// Поиск по своим файлам (локальный, мгновенный). Поиск по SoundCloud: `sc_search`.
+    /// Фильтр экрана «Ваши загрузки»: только свои файлы. Поиск главной по всем источникам: поле `find`.
     pub fn search(&self, query: &str) -> Vec<Track> {
         self.rt().block_on(self.local.search(query)).unwrap_or_default()
-    }
-
-    // ---------- SoundCloud ----------
-
-    /// Запустить поиск по SoundCloud в фоне. UI не ждёт: результат подхватит `tick`.
-    /// Новый поиск делает ответ прошлого устаревшим (его выбросим).
-    pub fn sc_search(&mut self, query: &str) {
-        let query = query.trim().to_string();
-        if query.is_empty() {
-            return;
-        }
-        let Some(provider) = self.soundcloud.clone() else {
-            return; // причина уже лежит в `sc.error`
-        };
-        self.sc_request += 1;
-        let request = self.sc_request;
-        self.sc.begin_search(query.clone());
-
-        let tx = self.sc_tx.clone();
-        self.rt().spawn(async move {
-            let result = provider.search(&query).await.map_err(|e| e.to_string());
-            let _ = tx.send((request, query, result)); // UI закрылся: отправлять некому, это нормально
-        });
-    }
-
-    fn drain_search(&mut self) {
-        while let Ok((request, query, result)) = self.sc_rx.try_recv() {
-            if request != self.sc_request {
-                continue; // устаревший ответ: уже запущен новый поиск
-            }
-            self.sc.finish_search(query, result);
-        }
     }
 
     // ---------- воспроизведение ----------
@@ -425,7 +320,8 @@ impl Controller {
 
     /// Вызывать каждый кадр: забирает события и снимок состояния движка и результаты поиска.
     pub fn tick(&mut self) {
-        self.drain_search();
+        // Здесь, а не в отрисовке: отложенный запрос в сеть и приём ответов не зависят от числа проходов кадра.
+        self.find.poll(Instant::now());
         let Some(engine) = &self.engine else { return };
         let events = engine.poll_events();
         let state = engine.state();
@@ -516,7 +412,7 @@ impl Controller {
 
     /// Нужна ли перерисовка без участия мыши: играет, грузится или идёт поиск.
     pub fn needs_repaint(&self) -> bool {
-        self.is_playing() || self.loading || self.sc.searching
+        self.is_playing() || self.loading || self.find.is_busy()
     }
 
     /// Неблокирующий снимок последних уровней сигнала для фонового визуализатора.
@@ -680,6 +576,25 @@ impl Drop for Controller {
     }
 }
 
+/// Запускает провайдер SoundCloud и в фоне готовит ему `client_id`. Ошибка: не создался HTTP-клиент.
+fn start_soundcloud(rt: &tokio::runtime::Runtime) -> Result<Arc<SoundCloudProvider>, String> {
+    // `enter()` = «считать, что мы внутри среды tokio»: HTTP-клиенту это может понадобиться при создании.
+    let _guard = rt.enter();
+    let provider = SoundCloudProvider::new().map_err(|e| e.to_string())?;
+    let provider = Arc::new(match paths::soundcloud_client_id_file() {
+        // client_id публичный; без файла он добывался бы с сайта при каждом запуске (~30 с)
+        Some(file) => provider.with_client_id_file(file),
+        None => provider,
+    });
+    // client_id добываем в фоне при запуске, чтобы первый поиск не ждал (при первом запуске
+    // это до ~30 с, дальше он берётся из файла). Ошибку не показываем: поиск попробует сам.
+    let warm = Arc::clone(&provider);
+    rt.spawn(async move {
+        let _ = warm.prepare().await;
+    });
+    Ok(provider)
+}
+
 /// Ключ лайкнутого трека: сервис и id (у разных сервисов id могут совпасть).
 pub type LikeKey = (ProviderKind, String);
 
@@ -722,13 +637,6 @@ mod tests {
         Track { id: id.to_string(), provider, title: id.to_string(), artists: vec![], duration_secs: 1, cover_url: None }
     }
 
-    fn state_with_old_results() -> SoundCloudState {
-        let mut sc = SoundCloudState::default();
-        sc.begin_search("старый".into());
-        sc.finish_search("старый".into(), Ok(vec![track("1", ProviderKind::SoundCloud), track("2", ProviderKind::SoundCloud)]));
-        sc
-    }
-
     #[test]
     fn short_download_keeps_the_arrow_until_it_lands_then_fades() {
         let started_at = Instant::now();
@@ -751,38 +659,5 @@ mod tests {
         assert!(keys.contains(&(ProviderKind::SoundCloud, "2".to_string())));
         assert!(!keys.contains(&(ProviderKind::SoundCloud, "1".to_string())), "тот же id другого сервиса это другой трек");
         assert_eq!(keys.len(), 2);
-    }
-
-    #[test]
-    fn new_search_drops_old_results_at_once() {
-        let mut sc = state_with_old_results();
-        assert_eq!(sc.results.len(), 2);
-        sc.begin_search("новый".into());
-        assert!(sc.results.is_empty(), "старые результаты не должны жить под индикатором нового поиска");
-        assert!(sc.searching);
-        assert_eq!(sc.query, "новый");
-        assert!(sc.error.is_none());
-        assert!(sc.searched, "«искали» остаётся: пустое состояние «ничего не искали» не должно вернуться");
-    }
-
-    #[test]
-    fn failed_search_leaves_only_the_error() {
-        let mut sc = state_with_old_results();
-        sc.begin_search("новый".into());
-        sc.finish_search("новый".into(), Err("нет сети".into()));
-        assert!(!sc.searching);
-        assert!(sc.results.is_empty());
-        assert_eq!(sc.error.as_deref(), Some("Поиск не удался: нет сети"));
-    }
-
-    #[test]
-    fn finished_search_shows_new_results() {
-        let mut sc = state_with_old_results();
-        sc.begin_search("новый".into());
-        sc.finish_search("новый".into(), Ok(vec![track("3", ProviderKind::SoundCloud)]));
-        assert!(!sc.searching);
-        assert_eq!(sc.results.len(), 1);
-        assert_eq!(sc.results[0].id, "3");
-        assert!(sc.error.is_none());
     }
 }

@@ -4,7 +4,7 @@
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2};
 
 use super::components::{
-    EmptyText, SIDE_COVER_SIZE, SplitPage, TitleRow, downloaded_track_list, empty_state, empty_state_top_space, empty_state_with,
+    EmptyText, SIDE_COVER_SIZE, SplitPage, TitleRow, badged_track_list, empty_state, empty_state_top_space, empty_state_with,
     narrow_title_shown, split_page, title_scroll_page, title_search_row, track_list,
 };
 use super::format::tracks_word;
@@ -170,7 +170,6 @@ impl McrateApp {
             back: true,
             hint: "Поиск по названию и исполнителю",
             trailing_w: if kind == TrackCollectionKind::Local { 250.0 } else { 0.0 },
-            centered_search: false,
             title_shown,
         };
         let (_, back) = title_search_row(ui, theme, &header, &mut self.search, &mut |ui| {
@@ -344,7 +343,7 @@ impl McrateApp {
                 let rows = range.map(|index| (index, &items[index]));
                 let is_current = |track: &Track| current.is_some_and(|(id, provider)| track.id == *id && track.provider == *provider);
                 if kind.has_source_badges() {
-                    downloaded_track_list(ui, theme, rows, items.len(), is_current, playing)
+                    badged_track_list(ui, theme, rows, items.len(), is_current, playing)
                 } else {
                     track_list(ui, theme, rows, items.len(), is_current, playing)
                 }

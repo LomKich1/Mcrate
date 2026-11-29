@@ -140,7 +140,7 @@ mod tests {
         let mut h = NavHistory::new(at(View::Home));
         h.observe(at(View::Collection));
         assert!(h.back(alive) == Some(at(View::Home)));
-        h.observe(at(View::SoundCloud));
+        h.observe(at(View::Settings));
         assert!(h.forward(alive).is_none());
         assert!(h.back(alive) == Some(at(View::Home)));
     }

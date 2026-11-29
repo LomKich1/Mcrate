@@ -1,4 +1,4 @@
-//! Пункт левой навигации и заголовок группы.
+//! Пункт левой навигации.
 
 use super::glide::squish;
 use crate::icons::{self, Icon};
@@ -133,13 +133,4 @@ fn paint_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, size_x): (Re
             );
         }
     }
-}
-
-/// Маленький заголовок группы (например «Сервисы»).
-pub(crate) fn section_label(ui: &mut Ui, theme: &Theme, text: &str) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(16.0);
-        ui.label(egui::RichText::new(text).size(12.5).color(theme.palette.on_surface_variant));
-    });
 }

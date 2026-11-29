@@ -17,4 +17,4 @@ pub(super) use screen_header::{TitleRow, back_header, screen_title, title_search
 pub(super) use split_page::{SIDE_COVER_SIZE, SplitPage, split_is_wide, split_page};
 pub(super) use text_dialog::{TextDialog, text_dialog};
 pub(super) use title_scroll::{narrow_title_shown, title_scroll_page};
-pub(super) use track_list::{downloaded_track_list, same_track_as, track_list};
+pub(super) use track_list::{badged_track_list, same_track_as, track_list};

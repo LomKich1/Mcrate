@@ -4,7 +4,7 @@
 //! со скруглёнными углами, снизу плавающая панель плеера.
 
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Frame, Margin, Rect, Sense, UiBuilder};
 use mcrate_audio::{PlaybackSettings, Volume};
@@ -45,7 +45,6 @@ pub enum View {
     /// «Ваши загрузки»: свои файлы (подэкран раздела «Библиотека»).
     Library,
     NowPlaying,
-    SoundCloud,
     Settings,
     SettingsAppearance,
     SettingsWindow,
@@ -118,23 +117,22 @@ impl View {
             View::Library => 6,
             View::CollectionHistory => 7,
             View::NowPlaying => 8,
-            View::SoundCloud => 9,
-            View::Settings => 10,
-            View::SettingsAppearance => 11,
-            View::SettingsWindow => 12,
-            View::SettingsAbout => 13,
-            View::SettingsProfile => 14,
-            View::SettingsLanguage => 15,
-            View::SettingsPlayback => 16,
-            View::SettingsPrivacy => 17,
-            View::SettingsIntegrations => 18,
-            View::SettingsStorage => 19,
-            View::SettingsAiMemory => 20,
-            View::SettingsSessions => 21,
-            View::SettingsSubscription => 22,
-            View::SettingsFamily => 23,
-            View::SettingsSupport => 24,
-            View::SettingsPerformance => 25,
+            View::Settings => 9,
+            View::SettingsAppearance => 10,
+            View::SettingsWindow => 11,
+            View::SettingsAbout => 12,
+            View::SettingsProfile => 13,
+            View::SettingsLanguage => 14,
+            View::SettingsPlayback => 15,
+            View::SettingsPrivacy => 16,
+            View::SettingsIntegrations => 17,
+            View::SettingsStorage => 18,
+            View::SettingsAiMemory => 19,
+            View::SettingsSessions => 20,
+            View::SettingsSubscription => 21,
+            View::SettingsFamily => 22,
+            View::SettingsSupport => 23,
+            View::SettingsPerformance => 24,
         }
     }
 }
@@ -172,9 +170,10 @@ pub struct McrateApp {
     /// Время кадра основного контекста (секунды). Страница живого фона рисуется ещё раз в закадровом
     /// контексте со своими часами; чтобы переход экранов шёл в такт и там, время берём отсюда.
     pub frame_time: f64,
+    /// Поле фильтра на экранах «Ваши загрузки» и «Скачанные».
     pub search: String,
-    /// Текст в поле поиска экрана SoundCloud (запрос уходит по Enter).
-    pub sc_input: String,
+    /// Поле поиска главной: по своим файлам и сервисам сразу.
+    pub home_query: String,
     pub filtered: Vec<Track>,
     filter_key: Option<(String, usize, View)>,
     pub seek_drag: Option<f32>,
@@ -258,7 +257,7 @@ impl McrateApp {
             transition: None,
             frame_time: 0.0,
             search: String::new(),
-            sc_input: String::new(),
+            home_query: String::new(),
             filtered: Vec::new(),
             filter_key: None,
             seek_drag: None,
@@ -291,7 +290,6 @@ impl McrateApp {
             View::CollectionHistory => self.collection_history_view(ui, theme),
             View::Library => self.library_view(ui, theme),
             View::NowPlaying => self.now_playing_view(ui, theme),
-            View::SoundCloud => self.soundcloud_view(ui, theme),
             View::Settings => self.settings_view(ui, theme),
             View::SettingsAppearance => self.settings_appearance_view(ui, theme),
             View::SettingsWindow => self.settings_window_view(ui, theme),
@@ -474,6 +472,12 @@ impl McrateApp {
         }
     }
 
+    /// Передаёт движку текст поиска главной. До отрисовки, а не внутри неё: страница Liquid Glass
+    /// рисуется дважды за кадр. Тот же текст движок пропускает.
+    fn sync_home_search(&mut self) {
+        self.ctl.find.set_query(&self.home_query, Instant::now());
+    }
+
     /// Пересчитываем список только при изменении запроса, источника или числа треков.
     fn refresh_filter(&mut self) {
         if self.view == View::CollectionDownloaded
@@ -557,6 +561,7 @@ impl eframe::App for McrateApp {
         self.sync_row_state(&ctx);
         crate::ui::thanos::begin_frame(&ctx);
         self.refresh_filter();
+        self.sync_home_search();
         self.update_transition(&ctx);
         self.step_now_playing(&ctx); // анимация панели текста: ровно один раз за кадр
 
@@ -594,6 +599,10 @@ impl eframe::App for McrateApp {
         // страницей), и переход начнётся только в следующем кадре. Просим его сразу, а не ждём
         // следующего события мыши: иначе анимация стартует с задержкой.
         if self.view != self.shown_view {
+            ctx.request_repaint();
+        }
+        // Поле поиска изменилось во время этой отрисовки: результаты покажет следующий кадр.
+        if self.home_query.trim() != self.ctl.find.query() {
             ctx.request_repaint();
         }
 

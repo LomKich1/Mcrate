@@ -174,7 +174,7 @@ impl McrateApp {
                 Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Label("Скоро".into())),
             ];
             settings_group(ui, theme, "integrations", rows);
-            hint_text(ui, theme, "SoundCloud открывается на своей вкладке в меню слева.");
+            hint_text(ui, theme, "Музыка из SoundCloud ищется на главной вместе со своими файлами.");
         });
     }
 

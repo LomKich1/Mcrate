@@ -116,6 +116,28 @@ impl GlassQuality {
     }
 }
 
+/// Что рисуется на главном экране: волна над списками или «звуковая топография» на всём фоне.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HomeVisual {
+    /// Блок «Моя волна» из точек над полками (как было раньше).
+    #[default]
+    Wave,
+    /// Линии высот («как на карте рельефа»), которые двигает спектр. Волны на главной нет:
+    /// линии занимают всю область главного экрана и лежат под содержимым.
+    Topography,
+}
+
+impl HomeVisual {
+    pub const ALL: [HomeVisual; 2] = [Self::Wave, Self::Topography];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wave => "Волна",
+            Self::Topography => "Звуковая топография",
+        }
+    }
+}
+
 /// Всё, что настраивается на экране «Графика».
 /// `#[serde(default)]`: если в старом файле настроек нет нового поля, берём значение по умолчанию.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -138,6 +160,8 @@ pub struct GraphicsSettings {
     pub glass_quality: GlassQuality,
     /// Отключает непрерывное движение декоративной волны и визуализатора.
     pub reduce_motion: bool,
+    /// Что показывать на главном экране: волну или звуковую топографию (см. `HomeVisual`).
+    pub home_visual: HomeVisual,
     pub window_backdrop: WindowBackdrop,
     /// Фон центральной панели поверх материала окна (см. `PaneFill`).
     pub pane_fill: PaneFill,
@@ -155,6 +179,7 @@ impl Default for GraphicsSettings {
             glass_opacity: 0.28,
             glass_quality: GlassQuality::Balanced,
             reduce_motion: false,
+            home_visual: HomeVisual::Wave,
             window_backdrop: WindowBackdrop::Off,
             pane_fill: PaneFill::Solid,
         }

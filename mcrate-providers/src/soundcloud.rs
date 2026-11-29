@@ -8,7 +8,7 @@
 //! Что берём из поиска: только треки с policy=ALLOW (полное воспроизведение).
 //! Треки с policy=SNIP (30-секундные превью) не показываем.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex; // Mutex = «замок»: данные одновременно меняет только один поток
 
@@ -45,6 +45,36 @@ struct CachedTrack {
     authorization: String, // «пропуск» на этот трек, его выдаёт поиск
 }
 
+/// Сколько найденных треков помним. Сверх этого забываются самые давно найденные.
+const TRACK_CACHE_MAX: usize = 500;
+
+/// Память о найденных треках с ограничением размера: вытесняется по одной самой старой записи.
+/// Целиком не очищается, иначе треки из очереди разом перестали бы запускаться.
+#[derive(Default)]
+struct TrackCache {
+    entries: HashMap<String, CachedTrack>, // id трека -> данные о его потоках
+    order: VecDeque<String>,               // те же id по давности: спереди самый старый
+}
+
+impl TrackCache {
+    /// Запоминает трек. Найденный повторно получает свежие данные и снова считается новым.
+    fn insert(&mut self, id: String, track: CachedTrack) {
+        if self.entries.insert(id.clone(), track).is_some() {
+            self.order.retain(|old| *old != id); // убираем прежнее место в очереди давности
+        }
+        self.order.push_back(id);
+        while self.order.len() > TRACK_CACHE_MAX {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&CachedTrack> {
+        self.entries.get(id)
+    }
+}
+
 pub struct SoundCloudProvider {
     client: reqwest::Client,
     format: StreamFormat,
@@ -52,7 +82,7 @@ pub struct SoundCloudProvider {
     client_id_file: Option<PathBuf>,  // где хранить client_id между запусками (None = не хранить)
     /// Замок «client_id добывает кто-то один»: пока идёт долгая добыча, остальные ждут и берут готовый результат.
     fetch_gate: tokio::sync::Mutex<()>,
-    cache: Mutex<HashMap<String, CachedTrack>>, // id трека -> данные о потоках из последнего поиска
+    cache: Mutex<TrackCache>, // данные о потоках треков из недавних поисков
 }
 
 impl SoundCloudProvider {
@@ -67,7 +97,7 @@ impl SoundCloudProvider {
             client_id: Mutex::new(None),
             client_id_file: None,
             fetch_gate: tokio::sync::Mutex::new(()),
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(TrackCache::default()),
         })
     }
 
@@ -192,10 +222,9 @@ impl MusicProvider for SoundCloudProvider {
         }
         // Замок берём ПОСЛЕ последнего .await и сразу отпускаем
         let mut cache = self.cache.lock().unwrap();
-        if cache.len() > 500 {
-            cache.clear(); // чтобы память не росла бесконечно
+        for (id, cached) in found {
+            cache.insert(id, cached);
         }
-        cache.extend(found);
         Ok(tracks)
     }
 
@@ -460,6 +489,23 @@ mod tests {
         assert_eq!(pick_transcoding(&only_mp3, StreamFormat::HlsAac).unwrap().preset, "mp3_1_0");
         let only_abr: Vec<Transcoding> = cached.transcodings.iter().filter(|t| t.preset == "abr_sq").cloned().collect();
         assert!(pick_transcoding(&only_abr, StreamFormat::HlsAac).is_none());
+    }
+
+    #[test]
+    fn track_cache_drops_only_the_oldest() {
+        let (_, data) = parse_item(&sample("ALLOW")).unwrap();
+        let mut cache = TrackCache::default();
+        for i in 0..TRACK_CACHE_MAX {
+            cache.insert(i.to_string(), data.clone());
+        }
+        cache.insert("0".into(), data.clone()); // нашли снова: теперь он самый новый
+        cache.insert("новый".into(), data);
+        assert!(cache.get("1").is_none(), "вытеснен самый давний");
+        assert!(cache.get("0").is_some());
+        assert!(cache.get("2").is_some(), "остальные на месте");
+        assert!(cache.get("новый").is_some());
+        assert_eq!(cache.entries.len(), TRACK_CACHE_MAX);
+        assert_eq!(cache.order.len(), TRACK_CACHE_MAX);
     }
 
     #[test]

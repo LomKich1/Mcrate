@@ -68,7 +68,7 @@ pub(crate) fn track_row(ui: &mut Ui, theme: &Theme, index: usize, track: &Track,
     track_row_with_provider_badge(ui, theme, index, track, playback, pos, false)
 }
 
-/// Строка для «Скачанных»: на обложке дополнительно показывает короткую метку источника.
+/// Строка для «Скачанных» и поиска: на обложке дополнительно показывает короткую метку источника.
 pub(crate) fn track_row_with_provider_badge(
     ui: &mut Ui,
     theme: &Theme,
@@ -195,7 +195,7 @@ fn paint_row_cover(ui: &mut Ui, theme: &Theme, cover: Rect, track: &Track, show_
     }
 }
 
-/// Короткий код сервиса, откуда сохранён трек. Остальные коды добавляются вместе с провайдерами:
+/// Короткий код источника трека. Остальные коды добавляются вместе с провайдерами:
 /// Yandex -> "YM", VK -> "VK", Spotify -> "SP".
 fn provider_badge(provider: mcrate_core::ProviderKind) -> Option<&'static str> {
     match provider {
@@ -203,7 +203,7 @@ fn provider_badge(provider: mcrate_core::ProviderKind) -> Option<&'static str> {
         mcrate_core::ProviderKind::Yandex => None, // TODO: Some("YM") после подключения Yandex Music.
         mcrate_core::ProviderKind::Vk => None, // TODO: Some("VK") после подключения VK Music.
         mcrate_core::ProviderKind::Spotify => None, // TODO: Some("SP") после подключения Spotify.
-        mcrate_core::ProviderKind::Local => None,
+        mcrate_core::ProviderKind::Local => Some("ПК"),
     }
 }
 

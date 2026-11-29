@@ -2,8 +2,9 @@
 
 use crate::app::McrateApp;
 use crate::theme::Theme;
+use crate::ui::topography::{self, TopoColors, TopoInput, TopoSim};
 use crate::ui::wave::{self, COL_STEP_PX, WaveInput, WaveSim};
-use egui::{Sense, Ui, vec2};
+use egui::{Rect, Sense, Ui, vec2};
 use std::time::Duration;
 
 const WAVE_H: f32 = 200.0; // высота волны
@@ -28,7 +29,7 @@ impl McrateApp {
         let wave_id = ui.scope_id().with("wave_state");
         let reduce_motion = theme.settings.reduce_motion;
 
-        // Заголовок «Моя волна» выведен в строку с поиском (см. `wave_title` и `home_view`).
+        // Заголовок «Моя волна» выведен в строку с поиском (см. `home_header`).
 
         // Холст волны слушает курсор (hover), нажатие и клик.
         let wave_height = if ui.clip_rect().height() < WAVE_COMPACT_BELOW_HEIGHT { WAVE_H_COMPACT } else { WAVE_H };
@@ -79,5 +80,38 @@ impl McrateApp {
             if backdrop_pass { 3 } else { 1 },
         );
         ui.ctx().data_mut(|d| d.insert_temp(wave_id, sim));
+    }
+
+    /// «Звуковая топография»: линии высот на всём фоне главного экрана (вместо волны).
+    /// `pane`: вся область страницы вместе с вылетом до краёв панели. Рисуется до прокручиваемого содержимого,
+    /// поэтому лежит под ним и не двигается при прокрутке. Цвета берутся из палитры темы.
+    pub(super) fn home_topography(&mut self, ui: &mut Ui, theme: &Theme, pane: Rect) {
+        let p = &theme.palette;
+        let playing = self.ctl.is_playing();
+        // Те же правила времени, что и у волны: закадровый проход стекла живёт по своим часам.
+        let ctx_time = ui.input(|i| i.time);
+        let now = if self.frame_time > 0.0 { self.frame_time } else { ctx_time };
+        let backdrop_pass = (ctx_time - now).abs() > 1e-3;
+        let reduce_motion = theme.settings.reduce_motion;
+        let state_id = ui.scope_id().with("topo_state");
+
+        let input = TopoInput {
+            now,
+            playing,
+            spectrum: Some(&self.ctl.visualizer().samples[..]),
+            reduce_motion,
+        };
+        let mut sim: TopoSim = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+        sim.step(&input);
+
+        if !backdrop_pass && !reduce_motion {
+            // Под музыку 60 к/с; в покое рельеф дрейфует очень медленно, хватает 20 к/с.
+            let ms = if sim.busy() { 16 } else { 50 };
+            ui.ctx().request_repaint_after(Duration::from_millis(ms));
+        }
+        let colors = TopoColors { low: p.secondary, index: p.primary, peak: p.tertiary, dark: p.dark };
+        let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
+        topography::paint(&painter, pane, &sim, colors, backdrop_pass);
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, sim));
     }
 }

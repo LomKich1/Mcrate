@@ -7,7 +7,7 @@ use egui::{Color32, CornerRadius, CursorIcon, FontId, Margin, Rect, RichText, Se
 use crate::app::{McrateApp, View};
 use crate::icons::{self, Icon};
 use crate::platform;
-use crate::settings::{Design, GlassQuality, GraphicsSettings, PaneFill, ThemePreset, WindowBackdrop};
+use crate::settings::{Design, GlassQuality, GraphicsSettings, HomeVisual, PaneFill, ThemePreset, WindowBackdrop};
 use crate::theme::Palette;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::{back_header, nav_list};
@@ -95,6 +95,18 @@ impl McrateApp {
                 ui.label(
                     RichText::new("Готовые темы совпадают с приложением расписания. «Свой цвет» строит палитру из одного цвета.")
                         .size(12.5)
+                        .color(p.on_surface_variant),
+                );
+
+                group_title(ui, theme, "Главный экран");
+                ui.horizontal(|ui| {
+                    for visual in HomeVisual::ALL {
+                        ui.selectable_value(&mut self.settings.home_visual, visual, visual.label());
+                    }
+                });
+                ui.label(
+                    RichText::new("«Звуковая топография» убирает волну: линии высот в цветах темы занимают весь фон главной и движутся под музыку.")
+                        .size(12.0)
                         .color(p.on_surface_variant),
                 );
 

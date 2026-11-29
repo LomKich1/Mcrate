@@ -9,21 +9,49 @@ use egui_material_icons::icons as mi;
 use super::controls::{Chip, Choice, Row, Trailing, accent_picker, group_label, hint_text, settings_card, settings_group};
 use super::glass::{design_cards, glass_options};
 use crate::app::{McrateApp, View};
-use crate::settings::{CROSSFADE_OPTIONS, Design, StreamQuality, TextSize, ThemePreset, WaveQuality};
-use crate::theme::Theme;
+use crate::settings::{CROSSFADE_OPTIONS, Design, GraphicsSettings, HomeVisual, StreamQuality, TextSize, ThemePreset, WaveQuality};
+use crate::theme::{Palette, Theme};
 use crate::ui::components::back_header;
 use crate::ui::layout::{bleed_clip, centered_column, pane_scroll, responsive_column, scroll_end_padding};
 
-/// Цвета акцента после «монохрома» (первый кружок). Остальное в палитре строит `ThemePreset::Custom`.
-const ACCENTS: [[u8; 3]; 7] = [
-    [0x5B, 0x8C, 0xFF], // синий
-    [0x8B, 0x6C, 0xFF], // фиолетовый
-    [0x4F, 0xD1, 0x8B], // зелёный
-    [0xFF, 0x9F, 0x5A], // оранжевый
-    [0xFF, 0x5A, 0x6A], // красный
-    [0xFF, 0x6F, 0xB5], // розовый
-    [0x3F, 0xC9, 0xB8], // бирюзовый
+/// Исходный цвет темы «Эмбермайр» (красный). Нужен, чтобы тема «Свой цвет» с этим акцентом
+/// при переключении светлая/тёмная возвращалась в «Эмбермайр», а не оставалась самодельной.
+const EMBERMIRE_SEED: [u8; 3] = [0xE9, 0x31, 0x2F];
+
+/// Один кружок в ряду «Акцент».
+#[derive(Clone, Copy, PartialEq)]
+enum AccentSwatch {
+    /// Нейтральная схема («Монохром» в тёмной, «Светлая» в светлой).
+    Neutral,
+    /// Свой цвет: тема «Свой цвет» с этим акцентом.
+    Custom([u8; 3]),
+    /// Готовая тема «Эмбермайр» (её палитра целиком, а не просто красный акцент).
+    Embermire,
+}
+
+/// Кружки акцента по порядку. «Эмбермайр» стоит на месте прежнего красного кружка.
+const ACCENT_SWATCHES: [AccentSwatch; 8] = [
+    AccentSwatch::Neutral,
+    AccentSwatch::Custom([0x5B, 0x8C, 0xFF]), // синий
+    AccentSwatch::Custom([0x8B, 0x6C, 0xFF]), // фиолетовый
+    AccentSwatch::Custom([0x4F, 0xD1, 0x8B]), // зелёный
+    AccentSwatch::Custom([0xFF, 0x9F, 0x5A]), // оранжевый
+    AccentSwatch::Embermire,                  // красный: тема «Эмбермайр»
+    AccentSwatch::Custom([0xFF, 0x6F, 0xB5]), // розовый
+    AccentSwatch::Custom([0x3F, 0xC9, 0xB8]), // бирюзовый
 ];
+
+/// Цвет кружка. У «Эмбермайр» это главный цвет самой темы в Material 3, чтобы кружок не расходился с палитрой.
+fn swatch_color(swatch: AccentSwatch, settings: &GraphicsSettings) -> Color32 {
+    match swatch {
+        AccentSwatch::Neutral => Color32::from_gray(235),
+        AccentSwatch::Custom(c) => Color32::from_rgb(c[0], c[1], c[2]),
+        AccentSwatch::Embermire => {
+            let ember = GraphicsSettings { theme: ThemePreset::Embermire, ..settings.clone() };
+            Palette::from_settings(&ember, Design::Material3).primary
+        }
+    }
+}
 
 impl McrateApp {
     /// «Оформление» из главного экрана настроек: в Liquid Glass прежний экран, в Material 3 новая «Персонализация».
@@ -50,6 +78,7 @@ impl McrateApp {
                         self.personalization_accent(ui, theme);
                         self.personalization_dark_light(ui, theme);
                         self.personalization_text_size(ui, theme);
+                        self.personalization_home_visual(ui, theme);
                         self.personalization_effects(ui, theme);
                         self.personalization_design(ui, theme);
 
@@ -69,22 +98,27 @@ impl McrateApp {
     fn personalization_accent(&mut self, ui: &mut Ui, theme: &Theme) {
         // ---------- акцент ----------
         group_label(ui, theme, "Акцент");
-        let mut swatches = vec![Color32::from_gray(235)];
-        swatches.extend(ACCENTS.iter().map(|c| Color32::from_rgb(c[0], c[1], c[2])));
-        // Первый кружок: нейтральная схема («Монохром» в тёмной, «Светлая» в светлой). Остальные: свой цвет.
+        let swatches: Vec<Color32> = ACCENT_SWATCHES.iter().map(|&sw| swatch_color(sw, &self.settings)).collect();
+        // Какой кружок выбран: у готовых тем «Монохром»/«Светлая» первый, «Эмбермайр» свой, у «Свой цвет» по акценту.
         let current = match self.settings.theme {
             ThemePreset::Amoled | ThemePreset::Light => Some(0),
-            ThemePreset::Custom => ACCENTS.iter().position(|c| *c == self.settings.accent).map(|i| i + 1),
+            ThemePreset::Embermire => ACCENT_SWATCHES.iter().position(|sw| *sw == AccentSwatch::Embermire),
+            ThemePreset::Custom => ACCENT_SWATCHES.iter().position(|sw| *sw == AccentSwatch::Custom(self.settings.accent)),
             _ => None,
         };
         let dark = self.settings.is_dark();
         if let Some(i) = settings_card(ui, theme, |ui| accent_picker(ui, theme, "accent", &swatches, current)) {
-            if i == 0 {
-                self.settings.theme = if dark { ThemePreset::Amoled } else { ThemePreset::Light };
-            } else {
-                self.settings.theme = ThemePreset::Custom;
-                self.settings.accent = ACCENTS[i - 1];
-                self.settings.dark = dark;
+            match ACCENT_SWATCHES[i] {
+                AccentSwatch::Neutral => {
+                    self.settings.theme = if dark { ThemePreset::Amoled } else { ThemePreset::Light };
+                }
+                AccentSwatch::Custom(accent) => {
+                    self.settings.theme = ThemePreset::Custom;
+                    self.settings.accent = accent;
+                    self.settings.dark = dark;
+                }
+                // «Эмбермайр» только тёмная: выбор включает тёмную схему.
+                AccentSwatch::Embermire => self.settings.theme = ThemePreset::Embermire,
             }
         }
     }
@@ -108,6 +142,15 @@ impl McrateApp {
                 ThemePreset::Amoled | ThemePreset::Light => {
                     self.settings.theme = if dark { ThemePreset::Amoled } else { ThemePreset::Light }
                 }
+                // «Эмбермайр» тёмная: для светлой схемы остаётся тот же красный как «Свой цвет», обратно в тёмную возвращается сама тема.
+                ThemePreset::Embermire => {
+                    self.settings.theme = ThemePreset::Custom;
+                    self.settings.accent = EMBERMIRE_SEED;
+                    self.settings.dark = dark;
+                }
+                ThemePreset::Custom if dark && self.settings.accent == EMBERMIRE_SEED => {
+                    self.settings.theme = ThemePreset::Embermire;
+                }
                 _ => {
                     self.settings.theme = ThemePreset::Custom;
                     self.settings.dark = dark;
@@ -129,6 +172,25 @@ impl McrateApp {
             vec![Row::plain("", Trailing::Choice(Choice { chips, selected: &mut size_idx, stretch: true }))],
         );
         self.prefs.text_size = TextSize::ALL[size_idx];
+    }
+
+    /// Блок «Главный экран»: волна или звуковая топография.
+    fn personalization_home_visual(&mut self, ui: &mut Ui, theme: &Theme) {
+        group_label(ui, theme, "Главный экран");
+        let mut idx = HomeVisual::ALL.iter().position(|v| *v == self.settings.home_visual).unwrap_or(0);
+        let chips = HomeVisual::ALL.iter().map(|v| Chip::new(v.label())).collect();
+        settings_group(
+            ui,
+            theme,
+            "home_visual",
+            vec![Row::plain("", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }))],
+        );
+        hint_text(
+            ui,
+            theme,
+            "«Звуковая топография» убирает волну: линии высот в цветах темы занимают весь фон главной и движутся под музыку.",
+        );
+        self.settings.home_visual = HomeVisual::ALL[idx];
     }
 
     /// Блок «Эффекты»: анимации, морфинг обложки, качество волны.
