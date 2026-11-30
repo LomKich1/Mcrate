@@ -3,7 +3,7 @@
 
 use crate::theme::glass;
 use crate::theme::{ShapeRole, TextRole, Theme};
-use crate::ui::widgets::{ButtonKind, pill_button};
+use crate::ui::widgets::{ButtonKind, dialog_button};
 use egui::{Align, Color32, Context, Frame, Layout, Margin, Modal, RichText, Shape, Ui};
 
 /// Ширина карточки диалога. Material 3 допускает 280-560 px; 340 хватает для двух строк пояснения.
@@ -96,10 +96,10 @@ fn dialog_body(ui: &mut Ui, theme: &Theme, spec: &ConfirmDialog) -> Option<Dialo
     ui.add_space(24.0);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // В right_to_left первой рисуется самая правая кнопка.
-        if pill_button(ui, theme, spec.confirm_label, None, ButtonKind::Tonal).clicked() {
+        if dialog_button(ui, theme, spec.confirm_label, None, ButtonKind::Tonal).clicked() {
             return Some(DialogChoice::Confirm);
         }
-        if pill_button(ui, theme, "Отмена", None, ButtonKind::Plain).clicked() {
+        if dialog_button(ui, theme, "Отмена", None, ButtonKind::Plain).clicked() {
             return Some(DialogChoice::Cancel);
         }
         None

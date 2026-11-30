@@ -39,13 +39,25 @@ const SPRING_DAMPING: f32 = 34.0;
 /// Ближе этого к цели (и медленнее этого) пружина считается остановившейся.
 const SPRING_EPSILON: f32 = 0.05;
 
-/// Один шаг пружины; `true`, пока она ещё движется. Скорость намеренно не обнуляется при смене цели:
+/// Самый длинный шаг интегрирования, секунды. При этих жёсткости и затухании расчёт расходится на шагах
+/// длиннее примерно 0,044 с, поэтому долгий кадр делится на части. Кадры от 60 в секунду считаются одним шагом.
+const SPRING_MAX_STEP: f32 = 1.0 / 60.0;
+/// Больше этого времени за один кадр не просчитываем (окно «спало»): за четверть секунды пружина уже почти на месте.
+const SPRING_MAX_FRAME: f32 = 0.25;
+
+/// Один кадр пружины; `true`, пока она ещё движется. Скорость намеренно не обнуляется при смене цели:
 /// быстрые перемещения разворачивают текущий импульс, а не начинают анимацию заново.
 pub(super) fn spring_step(value: &mut f32, velocity: &mut f32, target: f32, dt: f32) -> bool {
     if dt > 0.0 {
-        let force = -SPRING_STIFFNESS * (*value - target) - SPRING_DAMPING * *velocity;
-        *velocity += force * dt;
-        *value += *velocity * dt;
+        let frame = dt.min(SPRING_MAX_FRAME);
+        // Допуск 0.001: из-за округления ровно 1/60 не должна делиться на два шага.
+        let steps = (frame / SPRING_MAX_STEP - 0.001).ceil().max(1.0);
+        let step = frame / steps;
+        for _ in 0..steps as u32 {
+            let force = -SPRING_STIFFNESS * (*value - target) - SPRING_DAMPING * *velocity;
+            *velocity += force * step;
+            *value += *velocity * step;
+        }
     }
 
     if (*value - target).abs() < SPRING_EPSILON && (*velocity).abs() < SPRING_EPSILON {
@@ -102,6 +114,23 @@ mod tests {
         assert!(settled, "пружина должна остановиться у цели");
         assert_eq!(value, target);
         assert_eq!(velocity, 0.0);
+    }
+
+    #[test]
+    fn spring_stays_stable_on_long_frames() {
+        for dt in [1.0 / 30.0, 0.05, 0.064, 0.1, 0.5, 5.0] {
+            let (mut value, mut velocity, target) = (0.0_f32, 0.0_f32, 100.0_f32);
+            let mut moving = true;
+            for _ in 0..600 {
+                moving = spring_step(&mut value, &mut velocity, target, dt);
+                assert!((-1.0..=130.0).contains(&value), "кадр {dt} с: пружина улетела в {value}");
+                if !moving {
+                    break;
+                }
+            }
+            assert!(!moving, "кадр {dt} с: пружина должна остановиться");
+            assert_eq!(value, target);
+        }
     }
 
     /// Новая цель не сбрасывает скорость. Целимся ровно в текущее положение: если бы скорость

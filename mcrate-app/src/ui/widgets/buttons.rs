@@ -4,7 +4,7 @@ use super::glide::press_button;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple;
-use egui::{Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
@@ -227,6 +227,11 @@ pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32
     icon_button(ui, theme, IconButton::new(icon, diameter, tip).active(liked && theme.glass_active()))
 }
 
+/// Боковой отступ содержимого плоской «таблетки».
+const PILL_PAD_X: f32 = 18.0;
+/// Место под значок в «таблетке»: сам значок (20) и просвет до подписи (8).
+const PILL_ICON_W: f32 = 20.0 + 8.0;
+
 /// Кнопка-«таблетка» с текстом и необязательной иконкой.
 pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<Icon>, kind: ButtonKind) -> Response {
     let p = &theme.palette;
@@ -239,8 +244,8 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
         ButtonKind::Plain => p.on_surface,
     };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
-    let icon_w = if icon.is_some() { 20.0 + 8.0 } else { 0.0 };
-    let size = vec2(galley.size().x + icon_w + 36.0, 40.0);
+    let icon_w = if icon.is_some() { PILL_ICON_W } else { 0.0 };
+    let size = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, 40.0);
     if glass {
         return glass_pill_button(ui, theme, PillContent { label, icon, kind, galley, size });
     }
@@ -263,15 +268,67 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
         painter.rect_stroke(visual_rect.expand(2.0), pill_radius + 2.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
     }
 
-    // Отступы, значок и подпись уменьшаются вместе с кнопкой (`scale`), иначе содержимое вылезет за подложку.
-    let mut x = visual_rect.left() + 18.0 * scale;
-    if let Some(icon) = icon {
-        icons::paint(theme, painter, icon, pos2(x + 10.0 * scale, visual_rect.center().y), 18.0 * scale, fg);
-        x += icon_w * scale;
-    }
-    let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), fg);
-    painter.galley(pos2(x, visual_rect.center().y - text_galley.size().y / 2.0), text_galley, fg);
+    paint_pill_content(painter, theme, (label, icon, fg), visual_rect, scale);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp
+}
+
+/// Значок и подпись плоской «таблетки» от левого края `rect`. Отступы и размеры уменьшаются вместе с кнопкой
+/// (`scale`), иначе содержимое вылезет за подложку.
+fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect, scale: f32) {
+    let mut x = rect.left() + PILL_PAD_X * scale;
+    if let Some(icon) = icon {
+        icons::paint(theme, painter, icon, pos2(x + 10.0 * scale, rect.center().y), 18.0 * scale, fg);
+        x += PILL_ICON_W * scale;
+    }
+    let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), fg);
+    painter.galley(pos2(x, rect.center().y - text_galley.size().y / 2.0), text_galley, fg);
+}
+
+/// Кнопка-«таблетка» внутри окна. В Liquid Glass окно само стеклянное, поэтому кнопка плоская: отдельное стекло
+/// преломляло бы страницу под окном и выходило темнее него. В Material 3 это обычная `pill_button`.
+pub(crate) fn dialog_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<Icon>, kind: ButtonKind) -> Response {
+    if !theme.glass_active() {
+        return pill_button(ui, theme, label, icon, kind);
+    }
+    let p = &theme.palette;
+    let fg = if kind == ButtonKind::Filled { p.on_primary } else { p.on_surface };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
+    let icon_w = if icon.is_some() { PILL_ICON_W } else { 0.0 };
+    // 44 точки: тот же размер, что был у стеклянной кнопки, раскладка окна не меняется.
+    let size = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, 40.0).max(vec2(44.0, 44.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
+    paint_flat_pill(ui, theme, &resp, visual_rect, kind);
+    // Содержимое по центру: у кнопки с короткой подписью ширина добрана до минимальной.
+    let content = visual_rect.shrink2(vec2((size.x - galley.size().x - icon_w - 2.0 * PILL_PAD_X) * 0.5 * scale, 0.0));
+    paint_pill_content(ui.painter(), theme, (label, icon, fg), content, scale);
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Подложка плоской кнопки окна по тем же правилам, что у круглых кнопок на стекле: у главной цвет темы,
+/// у тональной лёгкая плёнка, простая видна только под курсором; кольцо фокуса с клавиатуры.
+fn paint_flat_pill(ui: &Ui, theme: &Theme, resp: &Response, rect: Rect, kind: ButtonKind) {
+    let p = &theme.palette;
+    let painter = ui.painter();
+    let radius = rect.height() * 0.5;
+    let fill = match kind {
+        ButtonKind::Filled => Some(with_alpha(p.primary, if p.dark { 224 } else { 218 })),
+        ButtonKind::Tonal | ButtonKind::Outlined => Some(theme.tonal_fill()),
+        ButtonKind::Plain => None,
+    };
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, radius, fill);
+    }
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("glass_hover"), hot, 0.14);
+    if hover_t > 0.0 {
+        painter.rect_filled(rect, radius, theme.hover_lift(hover_t));
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(1.6, with_alpha(p.primary, 220)), StrokeKind::Outside);
+    }
 }

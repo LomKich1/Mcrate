@@ -5,7 +5,7 @@
 use super::components::{ConfirmDialog, DialogChoice, TextDialog, confirm_dialog, modal_card, text_dialog};
 use super::format::tracks_word;
 use super::ripple;
-use super::widgets::{ButtonKind, SegmentPos, collage_sample, pill_button, playlist_cover, ripple_corner, segment_radius};
+use super::widgets::{ButtonKind, SegmentPos, collage_sample, dialog_button, playlist_cover, ripple_corner, segment_radius};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::{TextRole, Theme, with_alpha};
@@ -165,10 +165,10 @@ fn pick_body(ui: &mut Ui, theme: &Theme, playlists: &[Playlist], track: &Track) 
     ui.add_space(16.0);
     let footer = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // В right_to_left первой рисуется самая правая кнопка.
-        if pill_button(ui, theme, "Закрыть", None, ButtonKind::Plain).clicked() {
+        if dialog_button(ui, theme, "Закрыть", None, ButtonKind::Plain).clicked() {
             return Some(PickChoice::Close);
         }
-        if pill_button(ui, theme, "Новый плейлист", Some(Icon::Plus), ButtonKind::Tonal).clicked() {
+        if dialog_button(ui, theme, "Новый плейлист", Some(Icon::Plus), ButtonKind::Tonal).clicked() {
             return Some(PickChoice::New);
         }
         None

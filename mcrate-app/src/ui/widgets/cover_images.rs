@@ -3,14 +3,18 @@
 //! Главное, что надо знать: у приложения два контекста egui. Основной рисует рейку и плеер, а в Liquid Glass
 //! весь экран со списками рисуется ещё раз в закадровом («близнеце», см. `app.rs::glass_layout`) со своим рендерером.
 //! Номера управляемых текстур в двух контекстах начинаются с нуля независимо, поэтому текстуру, созданную в одном,
-//! другой покажет как чужую или пустую. Поэтому кэш текстур лежит в `ctx.data` КАЖДОГО контекста (данные у каждого свои),
-//! а пиксели (`Arc<CoverImage>`) общие: каждый контекст загружает себе копию сам, когда впервые рисует обложку.
+//! другой покажет как чужую или пустую. Поэтому у КАЖДОГО контекста свой кэш текстур, а пиксели (`Arc<CoverImage>`)
+//! общие: каждый контекст загружает себе копию сам, когда впервые рисует обложку.
+//!
+//! Кэш нельзя класть в `ctx.data`: стекло каждый кадр копирует память основного контекста в закадровый
+//! (`vendor/egui_glass/src/live.rs`). Близнец получал чужой кэш и терял свой, отчего приложение падало
+//! на запуске («Texture ... destroyed»).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use egui::epaint::RectShape;
-use egui::{Color32, ColorImage, Context, CornerRadius, Id, Rect, TextureHandle, TextureId, TextureOptions, Ui, pos2};
+use egui::{Color32, ColorImage, Context, CornerRadius, Rect, TextureHandle, TextureId, TextureOptions, Ui, pos2};
 use mcrate_core::Track;
 use mcrate_providers::{CoverImage, CoverSize};
 
@@ -37,9 +41,21 @@ struct Entry {
     used: u64,
 }
 
-/// Кэш текстур одного контекста. `Clone` дешёвый (общий `Arc`): так его можно положить в `ctx.data`.
+/// Кэш текстур одного контекста. `Clone` дешёвый (общий `Arc`).
 #[derive(Clone, Default)]
 struct TextureCache(Arc<Mutex<HashMap<usize, Entry>>>);
+
+/// Кэши всех контекстов. Ключ: адрес менеджера текстур контекста. Пока в кэше есть хоть одна `TextureHandle`,
+/// она держит этот менеджер, поэтому адрес не достанется другому контексту. Контекстов два на всё приложение,
+/// и живут они до выхода, так что чистить таблицу незачем.
+static CACHES: LazyLock<Mutex<HashMap<usize, TextureCache>>> = LazyLock::new(Default::default);
+
+/// Кэш именно этого контекста (создаётся при первом обращении).
+fn cache_of(ctx: &Context) -> TextureCache {
+    let key = Arc::as_ptr(&ctx.tex_manager()) as usize;
+    let mut caches = CACHES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    caches.entry(key).or_default().clone()
+}
 
 /// Рисует картинку обложки трека в `rect` с заданными радиусами углов.
 /// `false`, если картинки (пока) нет: вызывающий рисует заглушку.
@@ -61,7 +77,7 @@ pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: Corn
 
 /// Текстура для картинки в этом контексте: из кэша, а если нет, загружаем.
 fn texture_id(ctx: &Context, image: &Arc<CoverImage>) -> TextureId {
-    let cache: TextureCache = ctx.data_mut(|d| d.get_temp_mut_or_default::<TextureCache>(Id::NULL).clone());
+    let cache = cache_of(ctx);
     let mut entries = cache.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let used = ctx.cumulative_pass_nr();
     let key = Arc::as_ptr(image) as usize;
@@ -135,11 +151,35 @@ mod tests {
         let (main, twin) = (Context::default(), Context::default());
         let pic = image(7);
         let _ = texture_id(&main, &pic);
-        let in_twin = |ctx: &Context| ctx.data_mut(|d| d.get_temp_mut_or_default::<TextureCache>(Id::NULL).clone()).0.lock().unwrap().len();
-        assert_eq!(in_twin(&main), 1);
-        assert_eq!(in_twin(&twin), 0, "в другом контексте текстуры нет, пока он сам её не загрузит");
+        assert_eq!(cached(&main), 1);
+        assert_eq!(cached(&twin), 0, "в другом контексте текстуры нет, пока он сам её не загрузит");
         let _ = texture_id(&twin, &pic);
-        assert_eq!(in_twin(&twin), 1);
+        assert_eq!(cached(&twin), 1);
+    }
+
+    /// Сколько текстур в кэше контекста.
+    fn cached(ctx: &Context) -> usize {
+        cache_of(ctx).0.lock().unwrap().len()
+    }
+
+    /// То, что делает стекло каждый кадр: память основного контекста целиком копируется в закадровый.
+    fn copy_memory(from: &Context, to: &Context) {
+        let memory = from.memory(|m| m.clone());
+        to.memory_mut(|m| *m = memory);
+    }
+
+    #[test]
+    fn memory_copy_does_not_move_textures_between_contexts() {
+        let (main, twin) = (Context::default(), Context::default());
+        let pic = image(3);
+        // Близнец успел загрузить свою текстуру раньше основного (картинка пришла между двумя проходами).
+        let own = texture_id(&twin, &pic);
+        let _ = texture_id(&main, &pic);
+        let _ = texture_id(&main, &image(4));
+        copy_memory(&main, &twin);
+        assert_eq!(cached(&twin), 1, "копия памяти не должна подменять кэш близнеца");
+        assert_eq!(texture_id(&twin, &pic), own, "близнец продолжает рисовать своей текстурой");
+        assert!(twin.tex_manager().read().meta(own).is_some(), "его текстура не освобождена");
     }
 
     #[test]

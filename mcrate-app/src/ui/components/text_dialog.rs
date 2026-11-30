@@ -3,7 +3,7 @@
 
 use super::confirm_dialog::{DialogChoice, modal_card};
 use crate::theme::{TextRole, Theme};
-use crate::ui::widgets::{ButtonKind, pill_button};
+use crate::ui::widgets::{ButtonKind, dialog_button};
 use egui::{Align, Context, Key, Layout, RichText, TextEdit};
 
 /// Ширина окна ввода: как у окна подтверждения, но с запасом под название.
@@ -40,11 +40,11 @@ pub(crate) fn text_dialog(ctx: &Context, theme: &Theme, spec: &TextDialog, text:
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // В right_to_left первой рисуется самая правая кнопка.
             let confirm =
-                ui.add_enabled_ui(can_confirm, |ui| pill_button(ui, theme, spec.confirm_label, None, ButtonKind::Tonal).clicked()).inner;
+                ui.add_enabled_ui(can_confirm, |ui| dialog_button(ui, theme, spec.confirm_label, None, ButtonKind::Tonal).clicked()).inner;
             if confirm || (enter && can_confirm) {
                 return Some(DialogChoice::Confirm);
             }
-            if pill_button(ui, theme, "Отмена", None, ButtonKind::Plain).clicked() {
+            if dialog_button(ui, theme, "Отмена", None, ButtonKind::Plain).clicked() {
                 return Some(DialogChoice::Cancel);
             }
             None
