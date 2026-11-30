@@ -202,7 +202,9 @@ fn glass_style(theme: &Theme, role: Surface) -> GlassStyle {
         refraction: s.refraction * refraction_scale,
         corner_radius: match role {
             Surface::Rail => 28.0,
-            Surface::PlayerBar | Surface::Dialog => 26.0,
+            Surface::PlayerBar => 26.0,
+            // Как у контентной панели (`paint_pane`): карточка «Сейчас играет» закрывает её целиком.
+            Surface::Dialog => 28.0,
             Surface::Content => unreachable!("content layer is never glass"),
         },
         // Значение настройки задаёт плотность цветной плёнки; при нуле остаётся
@@ -218,6 +220,6 @@ fn glass_margin(role: Surface) -> Margin {
         Surface::Rail => Margin::symmetric(12, 14),
         Surface::Content => Margin::same(20),
         Surface::PlayerBar => Margin::symmetric(24, 12),
-        Surface::Dialog => Margin::same(24),
+        Surface::Dialog => Margin::ZERO,
     }
 }

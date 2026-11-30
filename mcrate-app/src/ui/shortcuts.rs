@@ -150,7 +150,12 @@ impl McrateApp {
     /// Выполняет одну команду. Её же зовут команды из трея и глобальные медиаклавиши (`background.rs`).
     pub(crate) fn run_shortcut(&mut self, shortcut: Shortcut) {
         match shortcut {
-            Shortcut::Back | Shortcut::Escape => self.navigate_back(),
+            // Поиск не отдельный экран, а состояние главной: первым делом «назад» и Esc закрывают его.
+            Shortcut::Back | Shortcut::Escape => {
+                if !self.close_home_search() {
+                    self.navigate_back();
+                }
+            }
             Shortcut::Forward => self.navigate_forward(),
             Shortcut::TogglePause => self.ctl.toggle_pause(),
             Shortcut::Stop => {

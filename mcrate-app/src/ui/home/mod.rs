@@ -13,6 +13,7 @@
 mod dashboard;
 mod media_card;
 mod search_results;
+mod search_swap;
 mod shelf;
 mod shelves;
 mod wave_block;
@@ -22,9 +23,13 @@ use crate::icons::Icon;
 use crate::settings::HomeVisual;
 use crate::theme::{TextRole, Theme};
 use crate::ui::components::screen_title;
-use crate::ui::layout::{pane_scroll, scroll_end_padding};
-use crate::ui::widgets::{ButtonKind, pill_button, search_bar};
-use egui::{FontId, Key, RichText, ScrollArea, Ui};
+use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, pane_scroll, scroll_end_padding};
+use crate::ui::widgets::{ButtonKind, pill_button, search_bar_fixed};
+use egui::{FontId, Key, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, vec2};
+
+use search_swap::{Body, Frame, Pose};
+
+pub(crate) use search_swap::SearchSwap;
 
 /// Заголовок и подпись обычной главной. По их ширине держится колонка заголовка и во время поиска.
 const WAVE_TITLE: (&str, &str) = ("Моя волна", "Ваша музыка вперемешку");
@@ -46,15 +51,57 @@ impl McrateApp {
             area.show(ui, |ui| {
                 self.home_header(ui, theme);
                 ui.add_space(18.0);
-                // Решает запрос движка, а не поля: в пределах кадра заголовок и список согласованы.
-                if self.ctl.find.query().is_empty() {
-                    self.home_content(ui, theme);
-                } else {
-                    self.home_search_results(ui, theme);
-                }
+                self.home_body(ui, theme);
                 scroll_end_padding(ui, self.bottom_inset);
             })
         });
+    }
+
+    /// Всё под шапкой: главная или результаты поиска. Между ними смена с анимацией (`search_swap.rs`):
+    /// уходящий слой растворяется и опускается, приходящий проявляется и поднимается снизу.
+    fn home_body(&mut self, ui: &mut Ui, theme: &Theme) {
+        // Решает запрос движка, а не поля: в пределах кадра заголовок и список согласованы.
+        let want = if self.ctl.find.query().is_empty() { Body::Home } else { Body::Search };
+        let frame = self.search_swap.step(want, self.frame_time, !theme.settings.reduce_motion);
+        let rect = ui.available_rect_before_wrap();
+
+        // Слоёв ВСЕГДА два слота (нижний: уходящий или пустой; верхний: текущий или приходящий), как в `transition::host`:
+        // от числа созданных слоёв зависят автоматические id виджетов, и они не должны прыгать при смене.
+        let height = match frame {
+            Frame::Still(body) => {
+                ui.skip_ahead_auto_ids(1);
+                self.home_body_layer(ui, theme, rect, body, Pose::REST)
+            }
+            Frame::Swapping { out, inc } => {
+                ui.ctx().request_repaint(); // пока идёт смена, перерисовываем каждый кадр
+                let out_height = self.home_body_layer(ui, theme, rect, out.0, out.1);
+                // «Щит» поверх уходящего слоя: клики достаются ему, а не кнопкам под ним.
+                let shield = Rect::from_min_size(rect.min, vec2(rect.width(), out_height));
+                ui.interact(shield, ui.scope_id().with("search_swap_shield"), Sense::click_and_drag());
+                let inc_height = self.home_body_layer(ui, theme, rect, inc.0, inc.1);
+                // Пока слои перекрываются, места отводим по большему: прокрутка не дёргается посередине смены.
+                out_height.max(inc_height)
+            }
+        };
+        ui.advance_cursor_after_rect(Rect::from_min_size(rect.min, vec2(rect.width(), height)));
+    }
+
+    /// Один слой тела главной, сдвинутый вниз на `pose.dy` и с прозрачностью `pose.alpha`. Возвращает его высоту.
+    fn home_body_layer(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, body: Body, pose: Pose) -> f32 {
+        // Слой прозрачнее одного шага 8-битного канала не виден: не тратим на него кадр (номер id занимаем).
+        if pose.alpha < 1.0 / 255.0 {
+            ui.skip_ahead_auto_ids(1);
+            return 0.0;
+        }
+        let mut child = ui.new_child(
+            UiBuilder::new().id_salt(("home_body", body as u8)).max_rect(rect.translate(vec2(0.0, pose.dy))).layout(*ui.layout()),
+        );
+        child.set_opacity(pose.alpha);
+        match body {
+            Body::Home => self.home_content(&mut child, theme),
+            Body::Search => self.home_search_results(&mut child, theme),
+        }
+        child.min_rect().height()
     }
 
     /// Заголовок и поиск в одной строке.
@@ -62,6 +109,10 @@ impl McrateApp {
         let (title, subtitle) = if self.ctl.find.query().is_empty() { WAVE_TITLE } else { SEARCH_TITLE };
         let title_w = (ui.available_width() * 0.45).min(360.0);
         let min_w = text_pair_width(ui, theme, WAVE_TITLE).min(title_w);
+        // Поле стоит ровно в колонке списка треков (её рисует `home_search_results` по тем же правилам).
+        let avail = ui.available_rect_before_wrap();
+        let column_w = avail.width().min(TRACK_LIST_MAX_WIDTH);
+        let (column_left, column_right) = (avail.center().x - column_w / 2.0, avail.center().x + column_w / 2.0);
         let search = ui
             .horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -71,13 +122,33 @@ impl McrateApp {
                     screen_title(ui, theme, title, subtitle);
                 });
                 ui.add_space(16.0);
-                search_bar(ui, theme, &mut self.home_query, "Поиск по названию и исполнителю")
+                // На узком окне колонка начинается левее конца заголовка: тогда поле идёт сразу за ним.
+                let start = ui.cursor().left();
+                let left = column_left.max(start);
+                ui.add_space(left - start);
+                search_bar_fixed(ui, theme, &mut self.home_query, "Поиск по названию и исполнителю", (column_right - left).max(160.0))
             })
             .inner;
         // Enter: не ждать паузы в наборе. Во втором проходе Liquid Glass нажатий клавиш нет.
         if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             self.ctl.find.submit(&self.home_query);
         }
+        // Esc в поле: закрыть поиск, как в браузере. egui снимает фокус с поля по Esc сам, а `InputGuard`
+        // (ui/shortcuts.rs) не даёт тому же Esc уйти ещё и «назад» по истории.
+        if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.close_home_search();
+        }
+    }
+
+    /// Закрывает поиск главной: чистит поле и запрос движка, на экране снова волна и полки.
+    /// `true`, если поиск был открыт (тогда «назад» и Esc на этом закончились, см. `run_shortcut`).
+    pub(crate) fn close_home_search(&mut self) -> bool {
+        if self.view != View::Home || (self.home_query.is_empty() && self.ctl.find.query().is_empty()) {
+            return false;
+        }
+        self.home_query.clear();
+        self.ctl.find.submit("");
+        true
     }
 
     /// Обычное содержимое главной: волна и полки.

@@ -200,13 +200,6 @@ fn icon_button_glass(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect,
         painter.circle_filled(visual_rect.center(), r, fill);
         if !matches!(kind, ButtonKind::Plain) || active {
             painter.circle_stroke(visual_rect.center(), r - 0.5, Stroke::new(0.9, stroke));
-            // Короткий верхний блик помогает читать кнопку как прозрачный контрол,
-            // но не превращает каждый элемент в яркую стеклянную капсулу.
-            let c = visual_rect.center();
-            painter.line_segment(
-                [pos2(c.x - r * 0.34, c.y - r * 0.76), pos2(c.x + r * 0.34, c.y - r * 0.76)],
-                Stroke::new(0.8, with_alpha(Color32::WHITE, if p.dark { 36 } else { 74 })),
-            );
         }
     }
     if resp.has_focus() {

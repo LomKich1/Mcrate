@@ -595,11 +595,9 @@ fn paint_preview_glass(painter: &egui::Painter, theme: &Theme, pv: Rect) {
         let lens = painter.with_clip_rect(rr.intersect(pv));
         painter.rect_filled(rr, rad, p.surface_container_lowest);
         draw_blobs(&lens, rr.center(), 1.3, true);
-        // Плёнка стекла и контур: светлее сверху-слева, темнее снизу-справа.
+        // Плёнка стекла и контур.
         painter.rect_filled(rr, rad, Color32::from_white_alpha(if p.dark { 26 } else { 90 }));
         painter.rect_stroke(rr, rad, egui::Stroke::new(1.0, Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
-        let spec = Rect::from_min_size(rr.min + vec2(rad * 0.6, 2.0), vec2((rr.width() - rad * 1.2).max(4.0), 2.5));
-        painter.rect_filled(spec, 1.25, Color32::from_white_alpha(120)); // блик по верхней кромке
     };
     glass(Rect::from_min_size(pv.min + vec2(8.0, 8.0), vec2(pv.width() * 0.24, pv.height() - 38.0)), 9.0);
     glass(Rect::from_min_max(pos2(pv.left() + pv.width() * 0.32, pv.top() + 8.0), pos2(pv.right() - 8.0, pv.bottom() - 32.0)), 9.0);

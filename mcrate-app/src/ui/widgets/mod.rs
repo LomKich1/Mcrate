@@ -25,7 +25,7 @@ pub(super) use glide::squish;
 pub(crate) use glide::{glide_begin, glide_end};
 pub(super) use nav::NAV_PRESS;
 pub(crate) use nav::{NavItem, nav_item};
-pub(crate) use search::search_bar;
+pub(crate) use search::{search_bar, search_bar_fixed};
 pub(crate) use segment::{SEGMENT_GAP, SegmentPos, apply_list_gap, ripple_corner, segment_radius, segment_shape};
 pub(crate) use slider::slider_bar;
 pub(crate) use text::elided;

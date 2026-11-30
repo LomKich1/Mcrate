@@ -5,7 +5,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, Theme, with_alpha};
 use crate::ui::layout::Breakpoint;
 use crate::ui::ripple;
-use egui::{Align, Align2, Color32, Frame, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, Frame, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 
 /// Material 3: на сколько px поднять поле ввода, чтобы середина строчных букв стояла на одной оси с лупой.
 /// (Шрифт сажает буквы ниже центра строки; `margin` здесь не работает: при `Frame::NONE` он игнорируется.)
@@ -25,16 +25,29 @@ pub(crate) fn search_bar(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &
     search_bar_with_max_width(ui, theme, value, hint, max_width)
 }
 
+/// Поле поиска ровно заданной ширины, прижатое к левому краю свободного места (а не растянутое до правого).
+/// Так шапка главной ставит его в одну колонку со списком треков под ним.
+pub(crate) fn search_bar_fixed(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, width: f32) -> Response {
+    if theme.glass_active() {
+        search_bar_glass(ui, theme, value, hint, width.min(ui.available_width()))
+    } else {
+        search_bar_m3(ui, theme, value, hint, (width, true))
+    }
+}
+
 fn search_bar_with_max_width(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, max_width: f32) -> Response {
-    if theme.glass_active() { search_bar_glass(ui, theme, value, hint) } else { search_bar_m3(ui, theme, value, hint, max_width) }
+    if theme.glass_active() {
+        search_bar_glass(ui, theme, value, hint, ui.available_width())
+    } else {
+        search_bar_m3(ui, theme, value, hint, (max_width, false))
+    }
 }
 
 /// Liquid Glass: inline-поле внутри контентного слоя. Используем спокойную стандартную
 /// поверхность (не отдельную стеклянную капсулу) и точную общую ось выравнивания.
-fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str) -> Response {
+fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, width: f32) -> Response {
     let p = &theme.palette;
 
-    let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
     let edit_id = ui.make_persistent_id(("mcrate_search_field", hint));
     let focused_before = ui.memory(|memory| memory.has_focus(edit_id));
@@ -81,7 +94,7 @@ fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str) 
     response.accessible_name(hint)
 }
 
-/// Фон поля поиска в Liquid Glass: заливка и блик по верхней кромке при наведении.
+/// Фон поля поиска в Liquid Glass: заливка, при наведении чуть плотнее.
 fn paint_glass_search_surface(ui: &Ui, theme: &Theme, rect: Rect, hovered: bool) {
     let p = &theme.palette;
     let bg_alpha = if p.dark {
@@ -92,12 +105,6 @@ fn paint_glass_search_surface(ui: &Ui, theme: &Theme, rect: Rect, hovered: bool)
         92
     };
     ui.painter().rect_filled(rect, 17.0, with_alpha(p.surface_container_high, bg_alpha));
-    if hovered {
-        ui.painter().line_segment(
-            [pos2(rect.left() + 18.0, rect.top() + 1.0), pos2(rect.right() - 18.0, rect.top() + 1.0)],
-            Stroke::new(0.8, with_alpha(Color32::WHITE, if p.dark { 32 } else { 70 })),
-        );
-    }
 }
 
 /// Кнопка очистки справа в поле поиска Liquid Glass (круглая подсветка при наведении и нажатии).
@@ -118,14 +125,15 @@ fn glass_clear_button(ui: &mut Ui, theme: &Theme, value: &mut String) {
 }
 
 /// Material 3: SearchBar собственной геометрии (поле 56 px, общая ось у лупы и редактора).
-fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, max_width: f32) -> Response {
+/// `(max_width, exact)`: `exact = false` растягивает поле на всё свободное место и центрирует; `true` кладёт ровно `max_width` слева.
+fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, (max_width, exact): (f32, bool)) -> Response {
     let p = &theme.palette;
 
     // Поле фиксированной высоты 56 px, общая ось у лупы и редактора, заметная обводка при фокусе
     // и кнопка очистки.
     let available_width = ui.available_width();
     let width = available_width.min(max_width);
-    let (layout_rect, _) = ui.allocate_exact_size(vec2(available_width, 56.0), Sense::hover());
+    let (layout_rect, _) = ui.allocate_exact_size(vec2(if exact { width } else { available_width }, 56.0), Sense::hover());
     let rect = Rect::from_center_size(layout_rect.center(), vec2(width, 56.0));
     let radius = theme.shape_radius(ShapeRole::Full);
     let edit_id = ui.make_persistent_id(("mcrate_search_field", hint));

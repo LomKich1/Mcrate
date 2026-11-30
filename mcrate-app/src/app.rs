@@ -170,6 +170,8 @@ pub struct McrateApp {
     /// Время кадра основного контекста (секунды). Страница живого фона рисуется ещё раз в закадровом
     /// контексте со своими часами; чтобы переход экранов шёл в такт и там, время берём отсюда.
     pub frame_time: f64,
+    /// Смена главной и результатов поиска (анимация под шапкой, см. `ui/home/search_swap.rs`).
+    pub search_swap: crate::ui::home::SearchSwap,
     /// Поле фильтра на экранах «Ваши загрузки» и «Скачанные».
     pub search: String,
     /// Поле поиска главной: по своим файлам и сервисам сразу.
@@ -256,6 +258,7 @@ impl McrateApp {
             view_before_np: View::Home,
             transition: None,
             frame_time: 0.0,
+            search_swap: Default::default(),
             search: String::new(),
             home_query: String::new(),
             filtered: Vec::new(),

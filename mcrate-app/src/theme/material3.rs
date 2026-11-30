@@ -27,20 +27,15 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
             (fill, Margin::same(20), Stroke::NONE)
         }
         Surface::PlayerBar => (p.surface_container_high, Margin::symmetric(22, 12), Stroke::NONE),
-        // На экране «Сейчас играет» панель остаётся тональной, но слегка просвечивает,
-        // чтобы фоновая аудиоволна была видна и в Material 3.
-        Surface::Dialog => (with_alpha(p.surface_container_high, 224), Margin::same(24), Stroke::new(1.0, p.outline_variant)),
+        // «Сейчас играет»: одна карточка на всю контентную панель (углы те же, что у панели).
+        // Тональная, но слегка просвечивает, чтобы фоновая аудиоволна была видна и в Material 3.
+        // Отступы внутри задаёт экран сам, контура и тени нет: карточка и есть панель.
+        Surface::Dialog => (with_alpha(p.surface_container_high, 224), Margin::ZERO, Stroke::NONE),
     };
 
     let mut frame = Frame::new().fill(fill).corner_radius(radius).inner_margin(margin).stroke(stroke);
-    // Мягкие тени получают диалоги и мини-плеер Material 3.
+    // Мягкую тень получает мини-плеер Material 3.
     let shadow = match role {
-        Surface::Dialog => Some(egui::Shadow {
-            offset: [0, 4],
-            blur: 18,
-            spread: 0,
-            color: Color32::from_black_alpha(if p.dark { 110 } else { 45 }),
-        }),
         // Тень выходит за плеер примерно на 12 px в стороны и 14 px вниз. Это меньше отступов (16 px) до краёв
         // контентной панели, поэтому на край панели она не ложится.
         Surface::PlayerBar if !theme.glass_active() => Some(egui::Shadow {
