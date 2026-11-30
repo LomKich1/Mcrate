@@ -54,21 +54,18 @@ pub(crate) fn nav_item(ui: &mut Ui, theme: &Theme, item: &NavItem, compact: bool
     resp
 }
 
-/// Подсветка пункта: у Liquid Glass лёгкий hover-glow, у Material 3 слой состояния; плюс рамка при фокусе с клавиатуры.
+/// Подсветка пункта: у Liquid Glass лёгкое посветление, у Material 3 слой состояния; плюс рамка при фокусе с клавиатуры.
 fn paint_nav_highlight(ui: &Ui, theme: &Theme, resp: &Response, rect: Rect, (enabled, selected): (bool, bool)) {
     let p = &theme.palette;
     let id = resp.id;
     let painter = ui.painter();
     // Выбранную капсулу рисует rail.rs. Для остальных пунктов Liquid Glass добавляет
-    // лишь лёгкий hover-glow, чтобы не наслаивать вторую стеклянную поверхность.
+    // лишь лёгкое посветление, чтобы не наслаивать вторую стеклянную поверхность.
     if theme.glass_active() && enabled && !selected {
         let t = ui.ctx().animate_bool_with_time(id.with("glass_hover"), resp.hovered() || resp.is_pointer_button_down_on(), 0.16);
         if t > 0.01 {
-            painter.rect_filled(
-                rect.shrink(1.0),
-                22.0,
-                with_alpha(p.on_surface, (t * if resp.is_pointer_button_down_on() { 32.0 } else { 20.0 }) as u8),
-            );
+            let strength = if resp.is_pointer_button_down_on() { 1.0 } else { 0.7 };
+            painter.rect_filled(rect.shrink(1.0), 23.0, theme.hover_lift(t * strength));
         }
     }
     if enabled {

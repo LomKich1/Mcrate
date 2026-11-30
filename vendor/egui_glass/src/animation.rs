@@ -32,7 +32,7 @@ fn animate_style(ctx: &Context, id: Id, base: GlassStyle, state: Interaction, du
     // Only interaction-dependent fields are blended; capsule radii may be infinite.
     GlassStyle {
         brightness: egui::lerp(egui::lerp(base.brightness..=hovered.brightness, hover)..=pressed.brightness, press),
-        specular: egui::lerp(egui::lerp(base.specular..=hovered.specular, hover)..=pressed.specular, press),
+        edge_light: egui::lerp(egui::lerp(base.edge_light..=hovered.edge_light, hover)..=pressed.edge_light, press),
         tint: base.tint.lerp_to_gamma(pressed.tint, press),
         ..base
     }

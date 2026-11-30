@@ -102,6 +102,12 @@ impl Theme {
         Self { settings: settings.clone(), palette: Palette::from_settings(settings, settings.design) }
     }
 
+    /// Белая плёнка наведения в Liquid Glass; `t` от 0 (нет наведения) до 1.
+    pub(crate) fn hover_lift(&self, t: f32) -> Color32 {
+        let max_alpha = if self.palette.dark { 30.0 } else { 120.0 };
+        Color32::from_white_alpha((max_alpha * t.clamp(0.0, 1.0)) as u8)
+    }
+
     pub fn design(&self) -> Design {
         self.settings.design
     }
@@ -228,7 +234,7 @@ impl Theme {
         v.override_text_color = Some(p.on_surface);
         v.panel_fill = Color32::TRANSPARENT; // фон рисуем сами (см. paint_background)
         v.window_fill = p.surface_container_high;
-        v.window_stroke = egui::Stroke::new(1.0, p.outline_variant);
+        v.window_stroke = if self.glass_active() { egui::Stroke::NONE } else { egui::Stroke::new(1.0, p.outline_variant) };
         v.window_corner_radius = CornerRadius::same(self.shape_radius(ShapeRole::ExtraLarge));
         v.menu_corner_radius = CornerRadius::same(self.shape_radius(ShapeRole::Medium));
         // Фон полей ввода. Раньше был почти чёрный (surface_container_lowest), из-за чего поиск
@@ -254,17 +260,17 @@ impl Theme {
         w.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.on_surface_variant);
         w.noninteractive.bg_stroke = if glass { egui::Stroke::NONE } else { egui::Stroke::new(1.0, p.outline_variant) };
         if glass {
-            for (state, fill_alpha, edge_alpha) in [
-                (&mut w.inactive, if p.dark { 30 } else { 42 }, 30),
-                (&mut w.hovered, if p.dark { 58 } else { 72 }, 66),
-                (&mut w.active, if p.dark { 82 } else { 96 }, 92),
-            ] {
-                state.bg_fill = with_alpha(p.surface_container_high, fill_alpha);
-                state.weak_bg_fill = with_alpha(p.on_surface, fill_alpha / 2);
-                state.bg_stroke = egui::Stroke::new(0.8, with_alpha(p.on_surface, edge_alpha));
+            // Без обводок. Наведение светлее покоя: на тёмной теме плёнка светлеет, на светлой тает.
+            let alphas = if p.dark { [26, 48, 62] } else { [24, 12, 34] };
+            for (state, alpha) in [&mut w.inactive, &mut w.hovered, &mut w.active].into_iter().zip(alphas) {
+                state.bg_fill = with_alpha(p.on_surface, alpha);
+                state.weak_bg_fill = state.bg_fill;
+                state.bg_stroke = egui::Stroke::NONE;
                 state.fg_stroke = egui::Stroke::new(1.0, p.on_surface);
                 state.corner_radius = pill;
             }
+            // Этим стилем egui рисует виджет в фокусе с клавиатуры (и под нажатой кнопкой мыши): кольцо.
+            w.active.bg_stroke = egui::Stroke::new(1.5, p.primary);
         } else {
             for (state, fill) in [
                 (&mut w.inactive, p.surface_container_highest),

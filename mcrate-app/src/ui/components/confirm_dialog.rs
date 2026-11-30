@@ -1,10 +1,10 @@
 //! Окно подтверждения опасного действия (удаление, очистка): затемнение, карточка с заголовком,
 //! пояснением и двумя кнопками. Само ничего не удаляет: возвращает выбор, действие делает вызывающий.
 
-use crate::theme::palette::with_alpha;
+use crate::theme::glass;
 use crate::theme::{ShapeRole, TextRole, Theme};
 use crate::ui::widgets::{ButtonKind, pill_button};
-use egui::{Align, Color32, Context, Frame, Layout, Margin, Modal, RichText, Stroke, Ui};
+use egui::{Align, Color32, Context, Frame, Layout, Margin, Modal, RichText, Shape, Ui};
 
 /// Ширина карточки диалога. Material 3 допускает 280-560 px; 340 хватает для двух строк пояснения.
 const DIALOG_WIDTH: f32 = 340.0;
@@ -12,8 +12,6 @@ const DIALOG_WIDTH: f32 = 340.0;
 const DIALOG_PADDING: i8 = 24;
 /// Затемнение фона (scrim) Material 3: чёрный с прозрачностью 32 % (0.32 * 255 ≈ 82).
 const SCRIM_ALPHA: u8 = 82;
-/// Прозрачность заливки карточки в Liquid Glass: чуть просвечивает, но текст остаётся читаемым.
-const GLASS_FILL_ALPHA: u8 = 235;
 
 /// Что показать в окне подтверждения.
 pub(crate) struct ConfirmDialog<'a> {
@@ -49,11 +47,17 @@ pub(crate) fn modal_card<R>(
     (key, width): (&str, f32),
     add: impl FnOnce(&mut Ui) -> Option<R>,
 ) -> ModalOutcome<R> {
-    let frame = if theme.glass_active() { glass_frame(theme) } else { m3_frame(theme) };
+    let frame = if theme.glass_active() { glass_frame() } else { m3_frame(theme) };
     let id = egui::Id::unique(("modal_card", key));
     let modal = Modal::new(id).frame(frame).backdrop_color(Color32::from_black_alpha(SCRIM_ALPHA)).show(ctx, |ui| {
+        let slot = ui.painter().add(Shape::Noop);
         ui.set_width(width);
-        add(ui)
+        let chosen = add(ui);
+        if theme.glass_active() {
+            let rect = ui.min_rect().expand(f32::from(DIALOG_PADDING));
+            glass::paint_floating(ui, theme, slot, rect, glass::DIALOG_RADIUS);
+        }
+        chosen
     });
     let dismissed = modal.should_close();
     ModalOutcome { inner: modal.inner, dismissed }
@@ -78,14 +82,9 @@ fn m3_frame(theme: &Theme) -> Frame {
         .inner_margin(Margin::same(DIALOG_PADDING))
 }
 
-/// Карточка Liquid Glass: полупрозрачная заливка и тонкая светлая кромка.
-fn glass_frame(theme: &Theme) -> Frame {
-    let p = &theme.palette;
-    Frame::new()
-        .fill(with_alpha(p.surface_container_high, GLASS_FILL_ALPHA))
-        .stroke(Stroke::new(1.0, with_alpha(p.on_surface, if p.dark { 28 } else { 22 })))
-        .corner_radius(theme.shape_radius(ShapeRole::ExtraLarge))
-        .inner_margin(Margin::same(DIALOG_PADDING))
+/// Карточка Liquid Glass: только отступы, само стекло рисует `modal_card` под содержимым.
+fn glass_frame() -> Frame {
+    Frame::new().corner_radius(glass::DIALOG_RADIUS as u8).inner_margin(Margin::same(DIALOG_PADDING))
 }
 
 /// Заголовок, пояснение и кнопки «Отмена» / действие (справа).

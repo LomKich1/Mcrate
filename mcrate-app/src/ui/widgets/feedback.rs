@@ -1,6 +1,6 @@
 //! Обратная связь пользователю: снэкбар, баннер ошибки и индикатор загрузки.
 
-use super::glide::squish;
+use super::glide::press_button;
 use super::loading_indicator::M3ELoadingIndicator;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme};
@@ -19,10 +19,11 @@ pub(crate) fn status_snackbar(ui: &mut Ui, theme: &Theme, message: &str) -> bool
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (base_rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                    let rect = squish(ui, response.id, &response, base_rect, 0.06, 0.06);
+                    let (rect, scale) = press_button(ui, response.id, &response, base_rect);
                     let tint = ripple::StateTint { color: p.inverse_on_surface, alpha: 150 };
-                    ripple::state_layer_colored(ui, theme, ui.painter(), &response, ripple::LayerArea { rect, corner: 15.0 }, tint);
-                    icons::paint(theme, ui.painter(), Icon::Close, rect.center(), 18.0, p.inverse_primary);
+                    let area = ripple::LayerArea { rect, corner: 15.0 * scale };
+                    ripple::state_layer_colored(ui, theme, ui.painter(), &response, area, tint);
+                    icons::paint(theme, ui.painter(), Icon::Close, rect.center(), 18.0 * scale, p.inverse_primary);
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(message).size(theme.text_size(TextRole::BodyMedium)).color(p.inverse_on_surface),

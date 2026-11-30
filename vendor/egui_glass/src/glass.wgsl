@@ -15,8 +15,8 @@ struct Uniforms {
     chroma: f32,
     brightness: f32,
     saturation: f32,
-    specular: f32,
-    border: f32,
+    edge_light: f32,       // strength of the light caught by the bevel
+    edge_clarity: f32,     // how much the blur is reduced towards the outline
     shadow: f32,
     shadow_radius: f32,
     srgb_out: f32,
@@ -26,9 +26,7 @@ struct Uniforms {
     corner_a: vec4<f32>,   // p, a, b, c   (smoothed corner, px, see renderer::corner_params)
     corner_b: vec4<f32>,   // d, r, theta3
     fill: vec4<f32>,       // colour shown where a sample falls outside the backdrop rect
-    shadow_geo: vec4<f32>, // offset (down), spread, painter opacity
-    lens_a: vec4<f32>,     // lens_mix, refractive index, dome (px), curvature
-    lens_b: vec4<f32>,     // edge sharpness (1/px), glow, pixels_per_point
+    shadow_geo: vec4<f32>, // offset (down), spread, painter opacity, pixels_per_point
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -144,16 +142,93 @@ fn tap(p: vec2<f32>, lod: f32) -> vec3<f32> {
     return mix(u.fill.rgb, textureSampleLevel(bd_tex, bd_samp, uv, lod).rgb, inside);
 }
 
-fn sample_backdrop(p: vec2<f32>, lod: f32) -> vec3<f32> {
+fn blur_lod(blur: f32) -> f32 {
+    return clamp(log2(max(blur * u.backdrop_scale * 0.5, 1.0)), 0.0, u.max_lod);
+}
+
+// Mcrate: the blur radius is an argument because the new edge sharpens towards the rim.
+fn sample_backdrop(p: vec2<f32>, blur: f32) -> vec3<f32> {
     // Centre tap plus an 8-tap ring at half the blur radius on top of the
     // (already smooth) pyramid level: reads as a Gaussian without banding.
-    let s = max(u.blur, 0.0) * 0.5;
+    let lod = blur_lod(blur);
+    let s = max(blur, 0.0) * 0.5;
     var sum = tap(p, lod) * 2.0;
     for (var i = 0; i < 8; i++) {
         let a = f32(i) * 0.7853982 + 0.3927;
         sum += tap(p + s * vec2<f32>(cos(a), sin(a)), lod);
     }
     return sum / 10.0;
+}
+
+// Backdrop seen through the glass at `p`, displaced by `disp`; `chroma` splits the channels.
+fn refracted(p: vec2<f32>, disp: vec2<f32>, blur: f32) -> vec3<f32> {
+    // In the flat middle nothing is displaced: one sample instead of three.
+    if (u.chroma <= 0.001 || dot(disp, disp) < 0.25) {
+        return sample_backdrop(p + disp, blur);
+    }
+    let k = u.chroma * 0.5;
+    return vec3<f32>(
+        sample_backdrop(p + disp * (1.0 + k), blur).r,
+        sample_backdrop(p + disp, blur).g,
+        sample_backdrop(p + disp * (1.0 - k), blur).b,
+    );
+}
+
+// Mcrate: surfaces smaller than the mini player get the same material scaled down,
+// otherwise a button would be all bevel and sit in a shadow far bigger than itself.
+const BEVEL_MAX_PART: f32 = 0.55;   // bevel width at most this part of the half height
+const SHADOW_FULL_HALF: f32 = 40.0; // half height (points) from which the shadow is full size
+const SHADOW_MIN_SCALE: f32 = 0.45;
+// Farther than this from the outline (points) the highlight is too faint to see.
+const HIGHLIGHT_REACH: f32 = 30.0;
+
+fn bevel_scale(half: vec2<f32>) -> f32 {
+    return min(1.0, min(half.x, half.y) * BEVEL_MAX_PART / max(u.edge_width, 1.0));
+}
+
+fn shadow_scale(half: vec2<f32>) -> f32 {
+    return clamp(min(half.x, half.y) / (SHADOW_FULL_HALF * max(u.shadow_geo.w, 0.5)), SHADOW_MIN_SCALE, 1.0);
+}
+
+// A flat plate with a rounded bevel `width` wide: 0 in the flat part, 1 at the outline.
+fn bevel_t(d: f32, width: f32) -> f32 {
+    return clamp(1.0 + d / max(width, 1.0), 0.0, 1.0);
+}
+
+// How far along the full displacement a point of the bevel is: slope of a rounded
+// profile, cut short of vertical (0.96) so neighbouring pixels do not tear apart.
+fn bevel_bend(t: f32) -> f32 {
+    return (1.0 - sqrt(1.0 - 0.96 * t * t)) / 0.8;
+}
+
+// Light caught by the bevel. Its colour comes from the backdrop under the edge, so a
+// dark page gives a faint rim and a colourful one a coloured rim. Two lobes: one on
+// the side facing the light, a weaker one opposite; each fades along the edge, so the
+// outline is never evenly bright.
+fn edge_highlight(col: vec3<f32>, p: vec2<f32>, d: f32, n: vec2<f32>, width: f32) -> vec3<f32> {
+    let center = (u.rect_min + u.rect_max) * 0.5;
+    let half = max((u.rect_max - u.rect_min) * 0.5, vec2<f32>(1.0));
+    let ppp = max(u.shadow_geo.w, 0.5);
+    let inside = max(-d, 0.0) / ppp;
+    if (inside > HIGHLIGHT_REACH) {
+        return col;
+    }
+    let under = sample_backdrop(p - n * width * 0.6, u.blur * 0.6) * u.brightness;
+    let lum = dot(under, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let vivid = clamp(mix(vec3<f32>(lum), under, 1.7), vec3<f32>(0.0), vec3<f32>(1.0));
+    let light = mix(vivid, vec3<f32>(1.0), 0.42);
+
+    // -1..1 across the plate towards the light's horizontal side.
+    let towards = clamp((p.x - center.x) / half.x, -1.0, 1.0) * sign(u.light_dir.x);
+    let ndl = dot(n, u.light_dir);
+    let lit = pow(max(ndl, 0.0), 1.6) * mix(0.35, 1.0, 0.5 + 0.5 * towards);
+    let back = 0.7 * pow(max(-ndl, 0.0), 2.0) * mix(0.3, 1.0, 0.5 - 0.5 * towards);
+
+    // A narrow bright part and a wide soft tail, no hard line.
+    let profile = 0.8 * exp(-inside * inside / 3.0) + 0.2 * exp(-inside / 7.0);
+    let k = u.edge_light * (0.05 + lit + back) * profile * mix(0.55, 1.0, lum);
+    // Screen blend: brightens without clipping to flat white.
+    return col + (vec3<f32>(1.0) - col) * clamp(light * k, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -171,88 +246,39 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let mask = 1.0 - smoothstep(-0.5, 0.5, d);
 
     // Shadow (outside the shape only): the shape pushed down and grown by the spread.
-    let sh_off = vec2<f32>(0.0, u.shadow_geo.x);
+    let sk = shadow_scale(half);
+    let sh_off = vec2<f32>(0.0, u.shadow_geo.x * sk);
     let ds = sd_smooth_box(p - center - sh_off, half) - u.shadow_geo.y;
-    let sh_t = 1.0 - smoothstep(-u.shadow_radius * 0.25, u.shadow_radius, ds);
+    let sh_r = u.shadow_radius * sk;
+    let sh_t = 1.0 - smoothstep(-sh_r * 0.25, sh_r, ds);
     let shadow = u.shadow * sh_t * sh_t * (1.0 - mask); // quadratic tail: soft, mostly near the edge
 
     if (mask <= 0.0 && shadow <= 0.0) {
         discard;
     }
 
+    // Outside the shape there is only shadow: no need to sample the backdrop.
+    if (mask <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, shadow) * u.shadow_geo.z;
+    }
+
     // Outward normal: analytic and smooth (see rounded_normal).
     let n = rounded_normal(p - center, half, min(u.corner_a.x, min(half.x, half.y)));
 
-    // Lens profile: 0 deep inside, 1 at the edge; rounded-glass falloff.
-    let t = clamp((d + u.edge_width) / max(u.edge_width, 1.0), 0.0, 1.0);
-    let lens = 1.0 - sqrt(max(1.0 - t * t, 0.0));
-    var disp = n * u.refraction * lens;
-
-    // Mcrate: lens model from imggion/liquid-glass-generator (MIT), GLSL -> WGSL, UV units -> px.
-    // Two parts blended like in the original: a dome (radial) refraction and a refraction of the
-    // edge contour that fades exponentially with the distance from the edge.
-    if (u.lens_a.x > 0.001) {
-        let eta = 1.0 / max(u.lens_a.y, 1.0);
-        let ppp = max(u.lens_b.z, 0.5);
-
-        // Dome: normal grows from the centre outwards as r^curvature, then Snell's law.
-        let local = (p - center) / max(half, vec2<f32>(1.0));
-        let r = clamp(length(local), 0.0, 1.0);
-        let dome_n = normalize(local + vec2<f32>(1e-5, 0.0)) * pow(r, max(u.lens_a.w, 0.05));
-        let dome_v = refract(-dome_n, dome_n, eta) * u.lens_a.z;
-
-        // Contour: with a zero incident vector Snell's law leaves -sqrt(1 - eta^2) * normal.
-        let falloff = exp(-abs(d) * u.lens_b.x);
-        let contour_v = -sqrt(max(1.0 - eta * eta, 0.0)) * n * pow(falloff, 2.5) * u.refraction;
-
-        // Weights from the original: contour wins away from the edge, dome right at the rim.
-        let edge_w = smoothstep(0.0, 1.0, abs(d) / ppp);
-        let radial_w = smoothstep(0.5, 1.0, r);
-        let combined = clamp(edge_w - 0.5 * radial_w, 0.0, 1.0);
-        disp = mix(disp, mix(dome_v, contour_v, combined), u.lens_a.x);
-    }
-
-    let lod = clamp(log2(max(u.blur * u.backdrop_scale * 0.5, 1.0)), 0.0, u.max_lod);
-    var col: vec3<f32>;
-    if (u.chroma > 0.001) {
-        let k = u.chroma * 0.5;
-        col = vec3<f32>(
-            sample_backdrop(p + disp * (1.0 + k), lod).r,
-            sample_backdrop(p + disp, lod).g,
-            sample_backdrop(p + disp * (1.0 - k), lod).b,
-        );
-    } else {
-        col = sample_backdrop(p + disp, lod);
-    }
+    // The edge bends the backdrop inwards, strongest at the outline, and sharpens there.
+    let k = bevel_scale(half);
+    let width = u.edge_width * k;
+    let bt = bevel_t(d, width);
+    let disp = -n * u.refraction * k * bevel_bend(bt);
+    let blur = u.blur * (1.0 - u.edge_clarity * smoothstep(0.0, 1.0, bt));
+    var col = refracted(p, disp, blur);
 
     // Vibrancy: saturation + brightness, then tint.
     let lum = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(vec3<f32>(lum), col, u.saturation) * u.brightness;
     col = mix(col, u.tint.rgb, u.tint.a);
 
-    // Mcrate: soft inner edge glow (generator's `u_glowIntensity`, grey 0.7 on the rim).
-    let glow_edge = 1.0 - smoothstep(0.0, 1.5 * max(u.lens_b.z, 1.0), -d);
-    col = mix(col, vec3<f32>(0.7), glow_edge * u.lens_b.y);
-
-    // Specular rim: a thin bright crescent towards the light and a second, softer
-    // one opposite (light bouncing inside the slab), as on a polished glass edge.
-    let ndl = dot(n, u.light_dir);
-    // Highlights gather where the edge curves (corners, capsule ends); straight edges
-    // only get a faint line, as on a polished slab lit by a broad source.
-    let curved = 4.0 * n.x * n.x * n.y * n.y;
-    // Thin: the plate is flat, only its bevelled edge catches light. No top-down sheen,
-    // that made the surface read as a dome.
-    let rim = pow(t, 10.0) * (0.3 + 0.7 * curved) * (1.0 * max(ndl, 0.0) + 0.6 * max(-ndl, 0.0));
-    col += vec3<f32>(1.0) * u.specular * rim;
-    // A faint dark contour at the very edge reads as the plate's thickness and is what
-    // separates glass from a white page (iOS shows no drop shadow there); a bit
-    // stronger on the unlit side.
-    col *= 1.0 - 0.6 * u.border * pow(t, 8.0) * (0.6 + 0.4 * (1.0 - max(ndl, 0.0)));
-
-    // Hairline inner border, a little brighter on the lit side.
-    let ring = 1.0 - smoothstep(0.0, 1.2, abs(d + 0.7));
-    let ring_a = u.border * ring * (0.32 + 0.4 * max(ndl, 0.0) + 0.18 * max(-ndl, 0.0));
-    col = mix(col, vec3<f32>(1.0), ring_a);
+    col = edge_highlight(col, p, d, n, width);
 
     col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
     if (u.srgb_out > 0.5) {

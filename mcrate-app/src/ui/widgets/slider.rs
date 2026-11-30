@@ -26,7 +26,7 @@ pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enab
     let track_bg = with_alpha(p.on_surface, if p.dark { 50 } else { 40 });
     let fg = if enabled { p.primary } else { with_alpha(p.on_surface_variant, 120) };
 
-    let paint = SliderPaint { resp: &resp, rect, left, right, cy, x, active, enabled, track_bg, fg };
+    let paint = SliderPaint { resp: &resp, rect, left, right, cy, x, active, track_bg, fg };
     match theme.design() {
         Design::Material3 => paint_m3_slider(ui, theme, paint),
         Design::LiquidGlass => paint_glass_slider(ui, theme, paint),
@@ -60,7 +60,6 @@ struct SliderPaint<'a> {
     x: f32,
     /// Курсор над ползунком или идёт перетаскивание.
     active: bool,
-    enabled: bool,
     track_bg: Color32,
     fg: Color32,
 }
@@ -116,10 +115,10 @@ fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     }
 }
 
-/// Liquid Glass: тонкая дорожка и белая ручка, под курсором ручка превращается в стекло.
+/// Liquid Glass: тонкая дорожка и белая ручка, под курсором ручка растёт.
 fn paint_glass_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     let p = &theme.palette;
-    let SliderPaint { resp, left, right, cy, x, active, enabled, track_bg, fg, .. } = s;
+    let SliderPaint { resp, left, right, cy, x, active, track_bg, fg, .. } = s;
     let painter = ui.painter();
     let track_height = ui.ctx().animate_value_with_time(resp.id.with("glass_track_height"), if active { 7.0 } else { 5.0 }, 0.12);
     let track_rect = Rect::from_min_max(pos2(left, cy - track_height / 2.0), pos2(right, cy + track_height / 2.0));
@@ -132,22 +131,9 @@ fn paint_glass_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
         );
     }
     let thumb_r = ui.ctx().animate_value_with_time(resp.id.with("glass_thumb_radius"), if active { 9.5 } else { 7.5 }, 0.12);
-    let thumb_rect = Rect::from_center_size(pos2(x, cy), vec2(thumb_r * 2.0, thumb_r * 2.0));
-    if active && enabled {
-        // Как у Apple: стекло показывается ненадолго на активных ползунках и переключателях,
-        // а не превращает в стекло всю поверхность контента.
-        let style = crate::theme::glass::control_style(theme, false, thumb_r);
-        egui_glass::paint_glass(ui, thumb_rect, &style);
-        painter.circle_stroke(pos2(x, cy), thumb_r - 0.5, Stroke::new(0.9, with_alpha(p.on_surface, if p.dark { 120 } else { 92 })));
-    } else {
-        painter.circle_filled(pos2(x, cy + 1.2), thumb_r + 0.5, egui::Color32::from_black_alpha(54));
-        painter.circle_filled(pos2(x, cy), thumb_r, egui::Color32::WHITE);
-        painter.circle_stroke(pos2(x, cy), thumb_r - 0.6, Stroke::new(0.8, with_alpha(p.on_surface, 70)));
-        painter.line_segment(
-            [pos2(x - thumb_r * 0.38, cy - thumb_r * 0.48), pos2(x + thumb_r * 0.25, cy - thumb_r * 0.48)],
-            Stroke::new(0.8, with_alpha(Color32::WHITE, 180)),
-        );
-    }
+    // Ручка без обводки и без второго стекла: под курсором она просто растёт.
+    painter.circle_filled(pos2(x, cy + 1.2), thumb_r + 0.5, egui::Color32::from_black_alpha(54));
+    painter.circle_filled(pos2(x, cy), thumb_r, egui::Color32::WHITE);
     if resp.has_focus() {
         painter.circle_stroke(pos2(x, cy), thumb_r + 4.0, Stroke::new(1.6, p.primary));
     }

@@ -147,6 +147,7 @@ pub struct McrateApp {
     glass: egui_glass::GlassContext, // стекло: обои + живой фон (преломляет то, что лежит под панелями)
     wallpaper_key: Option<(ThemePreset, [u8; 3], bool)>, // для какой темы уже загружены обои
     wallpaper_tex: Option<egui::TextureId>, // текстура обоев (нужна странице живого фона)
+    test_backdrop: bool,                    // вместо страницы показан тестовый фон (см. `glass::test_background`)
     /// Сколько пикселей снизу закрыто плавающей панелью плеера (0 вне Liquid Glass).
     /// Экраны добавляют столько пустого места в конец прокручиваемого содержимого.
     pub bottom_inset: f32,
@@ -248,6 +249,7 @@ impl McrateApp {
             glass,
             wallpaper_key: None,
             wallpaper_tex: None,
+            test_backdrop: false,
             bottom_inset: 0.0,
             bleed: Bleed::default(),
             backdrop_error: None,
@@ -323,7 +325,9 @@ impl McrateApp {
         // Обои для стекла зависят только от палитры.
         let key = self.settings.palette_key();
         if self.settings.design == Design::LiquidGlass && self.wallpaper_key != Some(key) {
-            let img = glass::wallpaper(&self.theme.palette);
+            let test = glass::test_background(); // только для скриншотов в отладочной сборке
+            self.test_backdrop = test.is_some();
+            let img = test.unwrap_or_else(|| glass::wallpaper(&self.theme.palette));
             // Старая текстура освобождается сама; новый id рисуем со следующего кадра.
             self.wallpaper_tex = self.glass.set_backdrop(&img).ok();
             self.wallpaper_key = Some(key);
@@ -424,11 +428,16 @@ impl McrateApp {
         let tex = self.wallpaper_tex;
         let translucent = theme.window_backdrop_active();
         let quality = glass::lib_quality(theme.settings.glass_quality);
+        let test_backdrop = self.test_backdrop;
 
         // Внутри замыкания нет побочных эффектов, кроме обычной отрисовки: во втором (закадровом)
         // проходе нет событий мыши и клавиатуры, поэтому клики не повторяются.
         live.run_with_quality(ui, theme.palette.surface, quality, |page| {
             page.set_style(style.clone());
+            if test_backdrop {
+                glass::paint_wallpaper(page.painter(), full, tex, theme.palette.surface, false);
+                return;
+            }
             // Фон панели ослаблен или убран: обои тоже не рисуем, иначе они заслонят материал окна.
             if theme.pane_fill() == PaneFill::Solid {
                 glass::paint_wallpaper(page.painter(), full, tex, theme.palette.surface, translucent);

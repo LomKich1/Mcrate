@@ -9,7 +9,7 @@
 use super::buttons::{IconButton, icon_button, like_button};
 use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
-use super::glide::squish;
+use super::glide::press_body;
 use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -103,13 +103,15 @@ pub(crate) fn track_row_with_provider_badge(
         let cursor = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.min);
         request_menu(ui.ctx(), track, MenuAnchor::Cursor(cursor), row_id);
     }
-    // Подсветку и pressed-state в Material 3 уже рисует общий glide/ripple списка.
-    // В Liquid Glass собственного M3 ripple нет, поэтому там сохраняем squish.
     if !ui.is_rect_visible(rect) {
         return resp; // не в кадре: ничего не считаем и не рисуем
     }
-    // Плашка строки (только Material 3, сегментированный список): слот резервируем первым, чтобы плашка лежала под
-    // волной нажатия и содержимым, и рисуем по исходному прямоугольнику (сжимается только содержимое).
+    let id = ui.scope_id().with(("track_row", &track.id));
+    // Продавливание: при нажатии сжимается сам трек (плашка M3 и слой нажатия), как стрелка полки; содержимое
+    // строки (номер, обложка, текст, кнопки) остаётся на месте по исходному `rect`.
+    let body = press_body(ui, id, &resp, rect);
+    // Плашка строки (только Material 3, сегментированный список): рисуется первой, чтобы лежать под волной
+    // нажатия и содержимым, и по сжатому `body`.
     let segment = (!theme.glass_active()).then(|| {
         let mut radius = segment_radius(theme, pos);
         if let Some((reveal_top, reveal_bottom, progress)) =
@@ -130,12 +132,9 @@ pub(crate) fn track_row_with_provider_badge(
         radius
     });
     if let Some(radius) = segment {
-        ui.painter().add(segment_shape(track_plate(rect), radius, theme.palette.surface_container_high));
+        ui.painter().add(segment_shape(track_plate(body), radius, theme.palette.surface_container_high));
     }
-    let id = ui.scope_id().with(("track_row", &track.id));
     let hover = row_hover(ui, theme, id.with(index), &resp);
-    // Продавливание: содержимое строки чуть сжимается при нажатии (слой подсветки M3 остаётся исходного размера).
-    let rect = squish(ui, id, &resp, rect, 0.015, 0.07);
     let ripple_slot = ripple::reserve_slot(ui);
 
     let cover_left = if show_index { 34.0 } else { 16.0 };
@@ -151,7 +150,7 @@ pub(crate) fn track_row_with_provider_badge(
     paint_row_buttons(ui, theme, rect, track, show_like, row_id);
 
     let corner = segment.map_or_else(|| theme.shape_radius(ShapeRole::Large) as f32, ripple_corner);
-    ripple::press_sparkles(ui, theme, ripple_slot, &resp, LayerArea { rect, corner });
+    ripple::press_sparkles(ui, theme, ripple_slot, &resp, LayerArea { rect: body, corner });
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let accessible_label = format!("{} — {}", track.title, artists_text(track));
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_current, accessible_label.clone()));

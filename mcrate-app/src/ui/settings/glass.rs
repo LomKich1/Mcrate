@@ -247,8 +247,7 @@ pub(super) fn glass_options(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings
         ui.add_space(6.0);
         let options_frame = if theme.glass_active() {
             egui::Frame::new()
-                .fill(with_alpha(p.surface_container_low, if p.dark { 82 } else { 96 }))
-                .stroke(Stroke::new(0.8, with_alpha(p.on_surface, 28)))
+                .fill(with_alpha(p.surface_container_high, if p.dark { 82 } else { 110 }))
                 .corner_radius(16)
                 .inner_margin(egui::Margin::same(14))
         } else {
@@ -259,9 +258,14 @@ pub(super) fn glass_options(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings
         };
         options_frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Slider::new(&mut s.blur_radius, 2.0..=48.0).text("Радиус блюра"));
-                ui.add(egui::Slider::new(&mut s.refraction, 0.0..=14.0).text("Преломление"));
-                ui.add(egui::Slider::new(&mut s.glass_opacity, 0.0..=1.0).text("Плотность стекла"));
+                ui.scope(|ui| {
+                    if theme.glass_active() {
+                        borderless_slider_style(ui, theme);
+                    }
+                    ui.add(egui::Slider::new(&mut s.blur_radius, 2.0..=48.0).text("Радиус блюра"));
+                    ui.add(egui::Slider::new(&mut s.refraction, 0.0..=14.0).text("Преломление"));
+                    ui.add(egui::Slider::new(&mut s.glass_opacity, 0.0..=1.0).text("Плотность стекла"));
+                });
                 ui.horizontal(|ui| {
                     ui.label("Качество живого фона:");
                     for q in GlassQuality::ALL {
@@ -281,6 +285,19 @@ pub(super) fn glass_options(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings
     });
 }
 
+/// Ползунки egui без обводки ручки. Дорожка и ручка в покое берут один цвет, поэтому он плотнее обычной
+/// плёнки; под курсором ручка белеет. Обводка остаётся только у ручки в фокусе с клавиатуры.
+fn borderless_slider_style(ui: &mut Ui, theme: &Theme) {
+    let on = theme.palette.on_surface;
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = with_alpha(on, 110);
+    widgets.inactive.fg_stroke = Stroke::NONE;
+    widgets.hovered.bg_fill = with_alpha(on, 180);
+    widgets.hovered.fg_stroke = Stroke::NONE;
+    widgets.active.bg_fill = on;
+    widgets.active.fg_stroke = Stroke::new(1.5, theme.palette.primary);
+}
+
 /// Строка-заголовок раскрывающегося блока: название, подпись и шеврон, который
 /// поворачивается вместе с раскрытием (`openness`: 0 = закрыто, 1 = открыто).
 fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, openness: f32) -> egui::Response {
@@ -289,12 +306,10 @@ fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, open
     let rect = squish(ui, resp.id, &resp, base_rect, 0.015, 0.07);
     let painter = ui.painter();
     if theme.glass_active() {
-        if resp.hovered() || resp.is_pointer_button_down_on() || openness > 0.01 || resp.has_focus() {
-            let style = crate::theme::glass::control_style(theme, false, 14.0);
-            egui_glass::paint_glass(ui, rect, &style);
-            painter.rect_stroke(rect, 14.0, Stroke::new(0.8, with_alpha(p.on_surface, 38)), egui::StrokeKind::Inside);
+        if openness > 0.01 {
+            painter.rect_filled(rect, 16.0, theme.tonal_fill());
         }
-        painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(0.7, with_alpha(p.on_surface, 22)));
+        paint_row_state(painter, theme, rect, 16.0.into(), &resp);
     } else {
         painter.rect_filled(rect, 16.0, p.surface_container_high);
         state_layer(ui, theme, painter, &resp, rect, 16.0);
@@ -351,7 +366,6 @@ pub(super) fn theme_menu(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
             let menu_frame = if theme.glass_active() {
                 egui::Frame::new()
                     .fill(with_alpha(theme.palette.surface_container_high, if theme.palette.dark { 104 } else { 122 }))
-                    .stroke(Stroke::new(0.8, with_alpha(theme.palette.on_surface, 42)))
                     .corner_radius(CornerRadius { nw: 0, ne: 0, sw: MENU_CORNER, se: MENU_CORNER })
                     .inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 8 })
             } else {
@@ -389,13 +403,8 @@ fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, wid
     let radius = CornerRadius { nw: MENU_CORNER, ne: MENU_CORNER, sw: bottom, se: bottom };
     let fg = if theme.glass_active() { theme.palette.on_surface } else { theme.on_tonal() };
     if theme.glass_active() {
-        painter.rect_filled(rect, radius, with_alpha(theme.palette.surface_container_high, if resp.hovered() { 118 } else { 86 }));
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(0.8, with_alpha(theme.palette.on_surface, if openness > 0.01 { 66 } else { 38 })),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, radius, with_alpha(theme.palette.surface_container_high, 110));
+        paint_row_state(painter, theme, rect, radius, &resp);
     } else {
         painter.rect_filled(rect, radius, theme.tonal_fill());
         state_layer(ui, theme, painter, &resp, rect, MENU_CORNER as f32);
@@ -421,9 +430,8 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, s: &GraphicsSettings, preset: Them
     if theme.glass_active() {
         if selected {
             painter.rect_filled(rect, row_radius, with_alpha(theme.palette.primary, 34));
-        } else if resp.hovered() {
-            painter.rect_filled(rect, row_radius, with_alpha(theme.palette.on_surface, 18));
         }
+        paint_row_state(painter, theme, rect, row_radius.into(), &resp);
     } else if selected {
         painter.rect_filled(rect, row_radius, with_alpha(fg, 26));
     }
@@ -435,7 +443,9 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, s: &GraphicsSettings, preset: Them
     let swatch = Palette::from_settings(&swatch_settings, theme.design()).primary;
     let dot = pos2(rect.left() + 20.0, rect.center().y);
     painter.circle_filled(dot, 8.0, swatch);
-    painter.circle_stroke(dot, 8.0, Stroke::new(1.0, with_alpha(fg, 70)));
+    if !theme.glass_active() {
+        painter.circle_stroke(dot, 8.0, Stroke::new(1.0, with_alpha(fg, 70)));
+    }
     let label_size = if theme.glass_active() { 15.0 } else { theme.text_size(TextRole::LabelLarge) };
     painter.text(
         pos2(rect.left() + 40.0, rect.center().y),
@@ -521,27 +531,33 @@ fn design_card(ui: &mut Ui, theme: &Theme, design: Design, name: &str, selected:
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Фон и рамка карточки выбора дизайна: в Liquid Glass контур и подсветка наведения, в Material 3 заливка и слой состояния.
+/// Фон карточки выбора дизайна: в Liquid Glass заливка выбранной и посветление наведения, в Material 3 заливка и слой состояния.
 fn paint_design_card_frame(ui: &Ui, theme: &Theme, rect: Rect, resp: &egui::Response, selected: bool) {
     let p = &theme.palette;
     let painter = ui.painter();
-    let shape = if theme.glass_active() { 18.0 } else { theme.shape_radius(ShapeRole::Large) as f32 };
+    // Liquid Glass: радиус концентричен превью (12 + отступ 12).
+    let shape = if theme.glass_active() { 24.0 } else { theme.shape_radius(ShapeRole::Large) as f32 };
     if theme.glass_active() {
-        if resp.hovered() {
-            painter.rect_filled(rect, shape, with_alpha(p.on_surface, 14));
+        if selected {
+            painter.rect_filled(rect, shape, with_alpha(p.primary, 40));
         }
-        painter.rect_stroke(
-            rect,
-            shape,
-            Stroke::new(if selected { 1.4 } else { 0.8 }, if selected { with_alpha(p.primary, 220) } else { with_alpha(p.on_surface, 36) }),
-            egui::StrokeKind::Inside,
-        );
+        paint_row_state(painter, theme, rect, shape.into(), resp);
     } else {
         painter.rect_filled(rect, shape, p.surface_container_high);
         if selected {
             painter.rect_stroke(rect, shape, egui::Stroke::new(2.5, p.primary), egui::StrokeKind::Inside);
         }
         state_layer(ui, theme, painter, resp, rect, shape);
+    }
+}
+
+/// Liquid Glass: посветление строки или карточки под курсором и кольцо фокуса с клавиатуры.
+fn paint_row_state(painter: &egui::Painter, theme: &Theme, rect: Rect, radius: CornerRadius, resp: &egui::Response) {
+    if resp.hovered() || resp.is_pointer_button_down_on() {
+        painter.rect_filled(rect, radius, theme.hover_lift(0.7));
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect, radius, Stroke::new(1.5, theme.palette.primary), egui::StrokeKind::Inside);
     }
 }
 
@@ -595,9 +611,8 @@ fn paint_preview_glass(painter: &egui::Painter, theme: &Theme, pv: Rect) {
         let lens = painter.with_clip_rect(rr.intersect(pv));
         painter.rect_filled(rr, rad, p.surface_container_lowest);
         draw_blobs(&lens, rr.center(), 1.3, true);
-        // Плёнка стекла и контур.
+        // Плёнка стекла.
         painter.rect_filled(rr, rad, Color32::from_white_alpha(if p.dark { 26 } else { 90 }));
-        painter.rect_stroke(rr, rad, egui::Stroke::new(1.0, Color32::from_white_alpha(70)), egui::StrokeKind::Inside);
     };
     glass(Rect::from_min_size(pv.min + vec2(8.0, 8.0), vec2(pv.width() * 0.24, pv.height() - 38.0)), 9.0);
     glass(Rect::from_min_max(pos2(pv.left() + pv.width() * 0.32, pv.top() + 8.0), pos2(pv.right() - 8.0, pv.bottom() - 32.0)), 9.0);

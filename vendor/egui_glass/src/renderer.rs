@@ -25,8 +25,8 @@ struct Uniforms {
     chroma: f32,
     brightness: f32,
     saturation: f32,
-    specular: f32,
-    border: f32,
+    edge_light: f32,
+    edge_clarity: f32,
     shadow: f32,
     shadow_radius: f32,
     srgb_out: f32,
@@ -36,9 +36,7 @@ struct Uniforms {
     corner_a: [f32; 4], // p, a, b, c
     corner_b: [f32; 4], // d, r, theta3, 0
     fill: [f32; 4],     // colour outside the backdrop rect
-    shadow_geo: [f32; 4], // offset, spread, opacity, 0
-    lens_a: [f32; 4],     // lens_mix, refractive index, dome (px), curvature
-    lens_b: [f32; 4],     // edge sharpness (1/px), glow, pixels_per_point, 0
+    shadow_geo: [f32; 4], // offset, spread, opacity, pixels_per_point
 }
 
 /// Smoothed corner geometry in the corner's local frame (px), following the
@@ -343,8 +341,8 @@ impl GlassCallback {
             chroma: s.chromatic,
             brightness: s.brightness,
             saturation: s.saturation,
-            specular: s.specular,
-            border: s.border,
+            edge_light: s.edge_light.max(0.0),
+            edge_clarity: s.edge_clarity.clamp(0.0, 1.0),
             shadow: s.shadow,
             shadow_radius: s.shadow_radius * ppp,
             srgb_out: srgb_out as u32 as f32,
@@ -354,9 +352,7 @@ impl GlassCallback {
             corner_a: [corner[0], corner[1], corner[2], corner[3]],
             corner_b: [corner[4], corner[5], corner[6], 0.0],
             fill: unpremultiply(self.fill),
-            shadow_geo: [s.shadow_offset * ppp, s.shadow_spread * ppp, self.opacity, 0.0],
-            lens_a: [s.lens_mix.clamp(0.0, 1.0), s.refractive_index.max(1.0), s.dome * ppp, s.curvature],
-            lens_b: [s.edge_sharpness / ppp, s.glow, ppp, 0.0],
+            shadow_geo: [s.shadow_offset * ppp, s.shadow_spread * ppp, self.opacity, ppp],
         }
     }
 }

@@ -6,9 +6,12 @@ use mcrate_audio::RepeatMode;
 use super::format::{artists_text, fmt_time};
 use super::layout::bar_columns;
 use super::ripple;
-use super::widgets::{ButtonKind, IconButton, elided, icon_button, like_button, loading_outline, place_at, slider_bar, track_cover};
+use super::widgets::{
+    ButtonKind, IconButton, elided, icon_button, like_button, loading_outline, place_at, press_button, slider_bar, track_cover,
+};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
+use crate::theme::glass::PLAYER_COVER_RADIUS;
 use crate::theme::{Theme, with_alpha};
 
 /// Высота содержимого панели: ряд кнопок + зазор + строка перемотки.
@@ -54,7 +57,8 @@ impl McrateApp {
                 let compact = width < 220.0;
                 let cover_size = if compact { 40.0 } else { 52.0 };
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
-                let cover_radius = if compact { 10.0 } else { 14.0 };
+                // В стекле радиус один при любой ширине: он концентричен скруглению плеера.
+                let cover_radius = if compact && !theme.glass_active() { 10.0 } else { PLAYER_COVER_RADIUS };
                 track_cover(ui, theme, rect, &t, cover_radius);
                 // Пока трек грузится или докачивается, по периметру обложки бежит контур (без чисел).
                 if self.ctl.is_loading() || self.ctl.download_percent().is_some() {
@@ -206,16 +210,18 @@ impl McrateApp {
         let open = self.view == View::NowPlaying;
         let t = ui.ctx().animate_bool_with_time(Id::unique("np_toggle_arrow"), open, 0.30);
         let e = t * t * (3.0 - 2.0 * t); // smoothstep: плавный старт и остановка
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+        let (base_rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+        let (rect, scale) = press_button(ui, resp.id, &resp, base_rect); // кружок и стрелка сжимаются вместе
         let pressed = resp.is_pointer_button_down_on();
         if resp.hovered() && !pressed {
-            ui.painter().circle_filled(rect.center(), 18.0, with_alpha(p.on_surface, 20));
+            let fill = if theme.glass_active() { theme.hover_lift(1.0) } else { with_alpha(p.on_surface, 20) };
+            ui.painter().circle_filled(rect.center(), 18.0 * scale, fill);
         }
-        ripple::state_layer(ui, theme, ui.painter(), &resp, rect, 18.0);
+        ripple::state_layer(ui, theme, ui.painter(), &resp, rect, 18.0 * scale);
         let (s, c) = (e * std::f32::consts::PI).sin_cos();
         let pts: Vec<Pos2> = [vec2(-7.0, 3.5), vec2(0.0, -3.5), vec2(7.0, 3.5)]
             .iter()
-            .map(|v| rect.center() + vec2(v.x * c - v.y * s, v.x * s + v.y * c))
+            .map(|v| rect.center() + vec2(v.x * c - v.y * s, v.x * s + v.y * c) * scale)
             .collect();
         ui.painter().add(Shape::line(pts, Stroke::new(2.2, p.on_surface)));
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Сейчас играет");

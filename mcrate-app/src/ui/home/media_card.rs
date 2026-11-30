@@ -5,7 +5,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{Theme, with_alpha};
 use crate::ui::ripple;
 use crate::ui::widgets::{COVER_SCRIM_ALPHA, cover_tile, elided, row_hover, squish, track_cover};
-use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use mcrate_core::Track;
 
 /// Размер кнопки воспроизведения на обложке карточки, доля стороны обложки (у строки трека 0,5: там обложка мелкая).
@@ -84,9 +84,6 @@ pub(super) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
         None => cover_tile(ui, theme, cover, card.seed, cover_radius),
     }
     let painter = ui.painter();
-    if glass {
-        painter.rect_stroke(cover, cover_radius, Stroke::new(0.8, with_alpha(p.on_surface, 36)), egui::StrokeKind::Inside);
-    }
 
     // Как у строк треков: при наведении обложка плавно темнеет, по центру плавно появляется кнопка воспроизведения,
     // когда курсор уходит, всё так же гаснет. У играющего карточка затемнена всегда, эквалайзер сменяется кнопкой.
@@ -103,9 +100,6 @@ pub(super) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
     if is_current {
         let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
         icons::paint_equalizer(painter, cover.center(), 32.0, bars, time, is_playing);
-        if glass {
-            painter.rect_stroke(cover, cover_radius, Stroke::new(1.4, with_alpha(p.primary, 210)), egui::StrokeKind::Inside);
-        }
     }
     if hover > 0.0 {
         let icon = with_alpha(Color32::WHITE, (255.0 * hover).round() as u8);

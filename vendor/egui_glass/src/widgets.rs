@@ -184,24 +184,36 @@ impl GlassButton {
 
     /// Draws the button and returns its interaction response, including clicks.
     pub fn show(self, ui: &mut Ui) -> Response {
+        self.show_with(ui, |_, _, rect| rect).0
+    }
+
+    /// Публичная (для Mcrate): как `show`, но стекло рисуется не в выделенном прямоугольнике, а в том, что вернёт
+    /// `visual(ui, &response, rect)`, например в сжатом при нажатии. Раскладка и отклик остаются исходными.
+    /// Скругление масштабируется вместе с прямоугольником (бесконечное у капсулы остаётся бесконечным).
+    /// Возвращает отклик и прямоугольник, в котором нарисовано стекло (исходный, если кнопка вне кадра).
+    pub fn show_with(self, ui: &mut Ui, visual: impl FnOnce(&Ui, &Response, Rect) -> Rect) -> (Response, Rect) {
         let galley = self.text.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
         let size = (galley.size() + 2.0 * self.padding).max(self.min_size);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let accessible_name = self.accessible_name.as_deref().unwrap_or_else(|| galley.text());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible_name));
+        let mut shown = rect;
         if ui.is_rect_visible(rect) {
-            let style = crate::animation::interaction_style(ui, &response, self.style, self.animate);
-            paint_glass(ui, rect, &style);
+            shown = visual(ui, &response, rect);
+            let scale = (shown.width() / rect.width().max(1.0)).min(shown.height() / rect.height().max(1.0));
+            let mut style = crate::animation::interaction_style(ui, &response, self.style, self.animate);
+            style.corner_radius *= scale;
+            paint_glass(ui, shown, &style);
             let color = self.text_color.unwrap_or_else(|| text_color(ui, &style));
-            let pos = rect.center() - galley.size() / 2.0;
+            let pos = shown.center() - galley.size() / 2.0;
             ui.painter().galley(pos, galley, color);
             if response.has_focus() {
-                let radius = style.corner_radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+                let radius = style.corner_radius.min(shown.width() * 0.5).min(shown.height() * 0.5);
                 let stroke = egui::Stroke::new(ui.visuals().selection.stroke.width.max(2.0), ui.visuals().selection.stroke.color);
-                ui.painter().rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(shown, radius, stroke, egui::StrokeKind::Inside);
             }
         }
-        response
+        (response, shown)
     }
 }
 

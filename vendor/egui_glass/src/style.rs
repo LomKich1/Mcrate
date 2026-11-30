@@ -25,10 +25,12 @@ pub struct GlassStyle {
     pub brightness: f32,
     /// Backdrop saturation multiplier.
     pub saturation: f32,
-    /// Specular rim/sheen strength, 0..=1.
-    pub specular: f32,
-    /// Inner border strength, 0..=1.
-    pub border: f32,
+    /// Mcrate: strength of the light caught by the bevel. Its colour comes from the
+    /// backdrop under the edge; there is no painted outline.
+    pub edge_light: f32,
+    /// Mcrate: how much the blur is reduced towards the outline, 0..=1, so the bend
+    /// of the backdrop stays visible.
+    pub edge_clarity: f32,
     /// Drop shadow strength, 0..=1.
     pub shadow: f32,
     /// Drop shadow blur radius.
@@ -37,21 +39,6 @@ pub struct GlassStyle {
     pub shadow_offset: f32,
     /// How far the shadow shape grows beyond the glass before it is blurred.
     pub shadow_spread: f32,
-    // --- Mcrate: physical lens model ported from imggion/liquid-glass-generator (MIT) ---
-    /// 0 = original egui_glass lens, 1 = lens model of liquid-glass-generator
-    /// (dome refraction + edge-contour refraction by Snell's law). Values between blend both.
-    pub lens_mix: f32,
-    /// Refractive index of the glass (1.0 air .. 2.4 diamond; 1.33 water, 1.5 glass).
-    pub refractive_index: f32,
-    /// Strength of the dome (radial) refraction, logical points.
-    pub dome: f32,
-    /// Exponent of the dome profile: <1 flatter centre, >1 steeper edges.
-    pub curvature: f32,
-    /// How fast the edge-contour refraction fades with the distance from the edge,
-    /// per logical point (bigger = thinner bright rim). Generator default 0.3..0.6.
-    pub edge_sharpness: f32,
-    /// Soft inner glow along the edge, 0..=1.
-    pub glow: f32,
 }
 
 impl Default for GlassStyle {
@@ -73,19 +60,13 @@ impl GlassStyle {
             tint: Color32::from_rgba_unmultiplied_const(255, 255, 255, 52),
             brightness: 1.06,
             saturation: 1.2,
-            specular: 0.5,
-            border: 0.3,
+            edge_light: 0.9,
+            edge_clarity: 0.8,
             // iOS on a white page: no drop shadow, just a faint wide halo (Photos toolbar).
             shadow: 0.045,
             shadow_radius: 18.0,
             shadow_offset: 3.0,
             shadow_spread: 0.0,
-            lens_mix: 0.0,
-            refractive_index: 1.5,
-            dome: 10.0,
-            curvature: 1.0,
-            edge_sharpness: 0.4,
-            glow: 0.0,
         }
     }
 
@@ -102,8 +83,7 @@ impl GlassStyle {
     }
 
     /// Flat frosted panel for large surfaces (sidebars, sheets): a plain sheet of
-    /// frosted glass. Heavy blur, a whisper of lensing at the edge, no highlights,
-    /// no halo; only a faint edge separates it from a white page.
+    /// frosted glass. Heavy blur, a whisper of lensing and of light at the edge.
     pub const fn panel() -> Self {
         Self {
             corner_radius: 28.0,
@@ -114,8 +94,6 @@ impl GlassStyle {
             tint: Color32::from_rgba_unmultiplied_const(255, 255, 255, 80),
             brightness: 0.985, // a hair darker than a white page so the panel still reads on it
             saturation: 1.05,
-            specular: 0.08,
-            border: 0.15,
             // A tight, faint contact shadow: the iPad sidebar over white content shows a
             // few px of soft darkening at its edge, nothing wide.
             shadow: 0.06,
@@ -132,8 +110,6 @@ impl GlassStyle {
             tint: Color32::from_rgba_unmultiplied_const(255, 255, 255, 24),
             brightness: 0.72,
             saturation: 0.9,
-            specular: 0.1,
-            border: 0.15,
             shadow: 0.0,
             ..Self::panel()
         }
@@ -144,21 +120,8 @@ impl GlassStyle {
         Self {
             tint: Color32::from_rgba_unmultiplied_const(0, 0, 0, 90),
             brightness: 0.9,
-            specular: 0.5,
-            border: 0.5,
             ..Self::regular()
         }
-    }
-
-    /// Switches the surface to the liquid-glass-generator lens model (see `lens_mix`).
-    pub const fn physical(mut self, refractive_index: f32, dome: f32, curvature: f32, edge_sharpness: f32, glow: f32) -> Self {
-        self.lens_mix = 1.0;
-        self.refractive_index = refractive_index;
-        self.dome = dome;
-        self.curvature = curvature;
-        self.edge_sharpness = edge_sharpness;
-        self.glow = glow;
-        self
     }
 
     /// Sets the corner radius in logical points; infinity requests a capsule.
@@ -187,7 +150,7 @@ impl GlassStyle {
     /// Variant used while the pointer is over an interactive glass widget.
     pub fn hovered(mut self) -> Self {
         self.brightness *= 1.08;
-        self.specular = (self.specular + 0.15).min(1.0);
+        self.edge_light += 0.15;
         self
     }
 

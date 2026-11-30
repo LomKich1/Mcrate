@@ -3,51 +3,93 @@
 //! Рейка плавает над обоями; плеер — над содержимым страницы. Раскладка собрана в
 //! `app.rs` (glass_layout), здесь только материал и кирпичики фоновых поверхностей.
 
-use egui::{Color32, ColorImage, CornerRadius, Margin, Painter, Rect, Stroke, StrokeKind, TextureId, Ui, pos2, vec2};
+use egui::{Color32, ColorImage, CornerRadius, Margin, Painter, Rect, TextureId, Ui, layers::ShapeIdx, pos2, vec2};
 use egui_glass::{Glass, GlassStyle, LiveBackdropQuality};
 
 use super::{Palette, Surface, Theme, material3, with_alpha};
-use crate::settings::{GlassQuality, PaneFill};
+use crate::settings::GlassQuality;
+use crate::ui::window_layout::GLASS_PAGE_PAD;
 
-/// Стиль настоящего GPU Liquid Glass для отдельных интерактивных контролов в контенте.
-/// Используется только вне уже стеклянной поверхности: GlassButton не должен наслаиваться
-/// поверх Glass-рейки или PlayerBar. blur/refraction следуют настройкам активной темы.
-pub fn control_style(theme: &Theme, prominent: bool, corner_radius: f32) -> GlassStyle {
+/// Боковой внутренний отступ мини-плеера: на нём стоит обложка.
+const PLAYER_PAD_X: i8 = 24;
+/// Скругление обложки в мини-плеере.
+pub(crate) const PLAYER_COVER_RADIUS: f32 = 14.0;
+/// Скругление мини-плеера. Концентрично обложке: внешний радиус = внутренний + отступ между краями.
+const PLAYER_RADIUS: f32 = PLAYER_COVER_RADIUS + PLAYER_PAD_X as f32;
+
+/// Скругление больших поверхностей: рейки, контентной панели и карточек «Сейчас играет».
+/// Концентрично содержимому рейки: пункт меню (радиус 24) стоит в 12 точках от края.
+pub(crate) const PANE_RADIUS: f32 = 36.0;
+/// Скругление поля поиска: концентрично панели, от края которой его отделяет `GLASS_PAGE_PAD`.
+pub(crate) const SEARCH_RADIUS: f32 = PANE_RADIUS - GLASS_PAGE_PAD;
+/// Скругление меню Liquid Glass.
+pub(crate) const MENU_RADIUS: f32 = 20.0;
+/// Скругление окон Liquid Glass: кнопка-таблетка (радиус 22) стоит в 24 точках от края.
+pub(crate) const DIALOG_RADIUS: f32 = 46.0;
+/// Насколько плёнка выбранного пункта сдвинута к белому.
+const SELECTION_LIFT: f32 = 0.25;
+/// Непрозрачность плёнки у меню и окон: под ними чужой текст, он не должен спорить с их текстом.
+const FLOATING_ALPHA: u8 = 224;
+
+/// Размытие середины стекла относительно настройки «Радиус блюра».
+const BLUR_SCALE: f32 = 0.8;
+/// Смещение фона у самого края на единицу настройки «Преломление», точки.
+const BEND_SCALE: f32 = 4.4;
+/// Ширина фаски, внутри которой гнётся фон, точки.
+const BEVEL_WIDTH: f32 = 22.0;
+/// Насколько размытие слабеет к краю (см. `GlassStyle::edge_clarity`).
+const EDGE_CLARITY: f32 = 0.8;
+/// Радиус мягкой тени и её сдвиг вниз, точки.
+const SHADOW_RADIUS: f32 = 36.0;
+const SHADOW_OFFSET: f32 = 12.0;
+
+/// Общий материал всех стеклянных поверхностей: кромка из преломлённого фона и мягкая широкая тень,
+/// без обводки. Размеры фаски и тени у мелких элементов уменьшает сам шейдер.
+fn material(theme: &Theme, corner_radius: f32) -> GlassStyle {
+    let s = &theme.settings;
     let p = &theme.palette;
-    let tint = if prominent {
-        with_alpha(p.primary, if p.dark { 136 } else { 120 })
-    } else {
-        with_alpha(p.surface_container_high, if p.dark { 50 } else { 66 })
-    };
     GlassStyle {
         corner_radius,
-        blur: (theme.settings.blur_radius * 0.58).clamp(8.0, 24.0),
-        refraction: (theme.settings.refraction * 1.55).clamp(6.0, 20.0),
-        tint,
-        brightness: if p.dark { 0.96 } else { 1.04 },
-        saturation: 1.12,
-        specular: if prominent { 0.72 } else { 0.58 },
-        border: 0.42,
-        shadow: if prominent { 0.12 } else { 0.065 },
-        shadow_radius: 12.0,
-        shadow_offset: 2.0,
-        ..GlassStyle::regular().physical(1.48, 5.0, 1.0, 0.38, 0.20)
+        blur: s.blur_radius * BLUR_SCALE,
+        refraction: s.refraction * BEND_SCALE,
+        edge_width: BEVEL_WIDTH,
+        chromatic: 0.12,
+        // Настройка «Плотность стекла»: при нуле остаётся чистый блюр, при единице стекло почти глухое.
+        tint: with_alpha(p.surface_container_high, (s.glass_opacity.clamp(0.0, 1.0) * 255.0) as u8),
+        // На тёмной странице стекло чуть светлее фона, иначе оно с ним сливается.
+        brightness: if p.dark { 1.10 } else { 1.04 },
+        saturation: 1.35,
+        edge_light: if p.dark { 1.15 } else { 0.9 },
+        edge_clarity: EDGE_CLARITY,
+        shadow: if p.dark { 0.40 } else { 0.16 },
+        shadow_radius: SHADOW_RADIUS,
+        shadow_offset: SHADOW_OFFSET,
+        ..GlassStyle::regular()
     }
 }
 
-/// Выделение (пункт рейки, строка, карточка) в Liquid Glass: ТОЛЬКО эффекты стекла, как у мини-плеера
-/// (блюр, преломление, блик края). Заливки нет: `tint` прозрачный, поэтому фона у выделения не видно.
-/// Материал тот же, что у PlayerBar, чтобы выделение и плеер выглядели одинаково.
+/// Отдельная стеклянная кнопка в контенте (не поверх другого стекла: там элементы плоские).
+/// Главное действие отличается только цветом плёнки.
+pub fn control_style(theme: &Theme, prominent: bool, corner_radius: f32) -> GlassStyle {
+    let p = &theme.palette;
+    let base = material(theme, corner_radius);
+    if prominent { GlassStyle { tint: with_alpha(p.primary, if p.dark { 136 } else { 120 }), ..base } } else { base }
+}
+
+/// Выбранный пункт рейки: то же стекло, плёнка того же веса, но чуть светлее, чем у рейки под ним.
+/// Без плёнки пункт показывал бы голые обои, и на светлом пятне пропадала бы подпись.
 pub fn selection_style(theme: &Theme, corner_radius: f32) -> GlassStyle {
-    let s = &theme.settings;
-    let base = if theme.palette.dark { GlassStyle::dark() } else { GlassStyle::regular() };
-    GlassStyle {
-        corner_radius,
-        blur: s.blur_radius * 0.92,
-        refraction: s.refraction * 1.35,
-        tint: Color32::TRANSPARENT,
-        ..base.physical(1.50, 14.0, 1.2, 0.30, 0.38)
-    }
+    let base = material(theme, corner_radius);
+    let lighter = theme.palette.surface_container_high.lerp_to_gamma(Color32::WHITE, SELECTION_LIFT);
+    GlassStyle { tint: with_alpha(lighter, base.tint.a()), ..base }
+}
+
+/// Стеклянная подложка меню и окон: то же стекло с плотной плёнкой. `slot` зарезервирован в слое
+/// до содержимого (`Shape::Noop`), а `rect` известен только после него.
+pub(crate) fn paint_floating(ui: &Ui, theme: &Theme, slot: ShapeIdx, rect: Rect, corner_radius: f32) {
+    let base = material(theme, corner_radius);
+    let style = GlassStyle { tint: with_alpha(theme.palette.surface_container_high, FLOATING_ALPHA), ..base };
+    ui.painter().set(slot, egui_glass::glass_shape(ui, rect, &style));
 }
 
 /// Наши настройки качества -> перечисление библиотеки.
@@ -86,22 +128,30 @@ pub fn paint_wallpaper(painter: &Painter, rect: Rect, tex: Option<TextureId>, ba
 pub fn paint_pane(theme: &Theme, painter: &Painter, rect: Rect) {
     let p = &theme.palette;
     // Панель плавает с отступом от краёв окна (как рейка), поэтому скруглены все четыре угла.
-    // Радиус тот же, что у рейки (28, см. `surface` ниже).
-    let corners = CornerRadius::same(28);
+    let corners = CornerRadius::same(PANE_RADIUS as u8);
     // Большая рабочая область немного плотнее боковой стеклянной панели.
     // Это сохраняет визуальную связь с Liquid Glass, не снижая читаемость контента.
     let fill_alpha = if p.dark { 188 } else { 204 };
-    let outline_alpha = if p.dark { 34 } else { 48 };
     let solid = with_alpha(p.surface_container_low, fill_alpha);
     painter.rect_filled(rect, corners, theme.pane_color(solid, p.surface_container_low));
-    if theme.pane_fill() == PaneFill::Clear {
-        return; // без фона не нужна и кромка
-    }
-    painter.rect_stroke(rect, corners, Stroke::new(1.0, with_alpha(p.outline_variant, outline_alpha)), StrokeKind::Inside);
 }
 
 const W: usize = 512;
 const H: usize = 320;
+
+/// Переменная окружения с путём к тестовому фону стекла: сырые байты RGBA размером `W`×`H`.
+const TEST_BG_ENV: &str = "MCRATE_TEST_BG";
+
+/// Только отладочная сборка: картинка для `tools/screenshot.sh`, на ней видно, как стекло преломляет
+/// пёстрый фон. Сама картинка в репозитории не лежит, скрипт рисует её во временной папке.
+/// `None`: переменная не задана, файл не читается или не того размера.
+pub fn test_background() -> Option<ColorImage> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let bytes = std::fs::read(std::env::var_os(TEST_BG_ENV)?).ok()?;
+    (bytes.len() == W * H * 4).then(|| ColorImage::from_rgba_unmultiplied([W, H], &bytes))
+}
 
 /// Процедурные обои: приглушённые цветовые пятна на нейтральной основе.
 /// Фон поддерживает оптический эффект, но не перетягивает внимание с контента.
@@ -147,7 +197,8 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
         return material3::surface(theme, ui, role, add);
     }
 
-    let style = glass_style(theme, role);
+    let radius = if role == Surface::PlayerBar { PLAYER_RADIUS } else { PANE_RADIUS };
+    let style = material(theme, radius);
     let margin = glass_margin(role);
 
     // Не даём контейнеру стекла перезаписать палитру дочерних контролов приложения.
@@ -165,61 +216,12 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
         .inner
 }
 
-/// Материал стеклянной поверхности `role`: пресет, цвет плёнки, размытие и преломление из настроек.
-fn glass_style(theme: &Theme, role: Surface) -> GlassStyle {
-    let s = &theme.settings;
-    let p = &theme.palette;
-
-    let base = match (role, p.dark) {
-        // Dialog (карточки «Сейчас играет») берёт тот же материал, что мини-плеер.
-        (Surface::PlayerBar | Surface::Dialog, true) => GlassStyle::dark(),
-        (Surface::PlayerBar | Surface::Dialog, false) => GlassStyle::regular(),
-        (_, true) => GlassStyle::panel_dark(),
-        (_, false) => GlassStyle::panel(),
-    };
-    let tint_color = match role {
-        Surface::PlayerBar | Surface::Dialog => p.surface_container_high,
-        Surface::Rail => p.surface_container,
-        Surface::Content => unreachable!("content layer is never glass"),
-    };
-    // Большая рейка использует спокойный panel preset, а плеер — более оптический
-    // regular preset. У обоих остаётся один вариант материала (Regular), без Clear.
-    let (blur_scale, refraction_scale) = match role {
-        Surface::Rail => (1.18, 0.82),
-        Surface::PlayerBar | Surface::Dialog => (0.92, 1.35),
-        Surface::Content => unreachable!("content layer is never glass"),
-    };
-    // Физическая модель линзы из liquid-glass-generator (преломление по закону Снеллиуса:
-    // купол + контур края). Параметры: показатель преломления, сила купола (pt),
-    // кривизна, резкость края (1/pt), свечение края.
-    let base = match role {
-        Surface::Rail => base.physical(1.45, 6.0, 1.0, 0.35, 0.22),
-        Surface::PlayerBar | Surface::Dialog => base.physical(1.50, 14.0, 1.2, 0.30, 0.38),
-        Surface::Content => unreachable!("content layer is never glass"),
-    };
-    GlassStyle {
-        blur: s.blur_radius * blur_scale,
-        refraction: s.refraction * refraction_scale,
-        corner_radius: match role {
-            Surface::Rail => 28.0,
-            Surface::PlayerBar => 26.0,
-            // Как у контентной панели (`paint_pane`): карточка «Сейчас играет» закрывает её целиком.
-            Surface::Dialog => 28.0,
-            Surface::Content => unreachable!("content layer is never glass"),
-        },
-        // Значение настройки задаёт плотность цветной плёнки; при нуле остаётся
-        // чистый блюр, при единице пользователь может сделать поверхность почти глухой.
-        tint: with_alpha(tint_color, (s.glass_opacity.clamp(0.0, 1.0) * 255.0) as u8),
-        ..base
-    }
-}
-
 /// Внутренние отступы стеклянной поверхности `role`.
 fn glass_margin(role: Surface) -> Margin {
     match role {
         Surface::Rail => Margin::symmetric(12, 14),
         Surface::Content => Margin::same(20),
-        Surface::PlayerBar => Margin::symmetric(24, 12),
+        Surface::PlayerBar => Margin::symmetric(PLAYER_PAD_X, 12),
         Surface::Dialog => Margin::ZERO,
     }
 }

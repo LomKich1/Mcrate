@@ -1,7 +1,8 @@
 //! Поисковая строка, общая для всех экранов.
 
-use super::glide::squish;
+use super::glide::press_button;
 use crate::icons::{self, Icon};
+use crate::theme::glass::SEARCH_RADIUS;
 use crate::theme::{ShapeRole, Theme, with_alpha};
 use crate::ui::layout::Breakpoint;
 use crate::ui::ripple;
@@ -84,27 +85,21 @@ fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, 
         })
         .inner;
 
-    let focused = focused_before || response.has_focus();
-    let border = if focused {
-        with_alpha(p.primary, if p.dark { 150 } else { 135 })
-    } else {
-        with_alpha(p.on_surface, if hovered { 52 } else { 32 })
-    };
-    ui.painter().rect_stroke(rect, 17.0, Stroke::new(if focused { 1.4 } else { 0.8 }, border), StrokeKind::Inside);
+    // Обводка только как знак фокуса.
+    if focused_before || response.has_focus() {
+        let ring = Stroke::new(1.4, with_alpha(p.primary, if p.dark { 150 } else { 135 }));
+        ui.painter().rect_stroke(rect, SEARCH_RADIUS, ring, StrokeKind::Inside);
+    }
     response.accessible_name(hint)
 }
 
-/// Фон поля поиска в Liquid Glass: заливка, при наведении чуть плотнее.
+/// Фон поля поиска в Liquid Glass: заливка, при наведении чуть светлее.
 fn paint_glass_search_surface(ui: &Ui, theme: &Theme, rect: Rect, hovered: bool) {
     let p = &theme.palette;
-    let bg_alpha = if p.dark {
-        if hovered { 78 } else { 60 }
-    } else if hovered {
-        112
-    } else {
-        92
-    };
-    ui.painter().rect_filled(rect, 17.0, with_alpha(p.surface_container_high, bg_alpha));
+    let bg = with_alpha(p.surface_container_high, if p.dark { 96 } else { 128 });
+    ui.painter().rect_filled(rect, SEARCH_RADIUS, bg);
+    let t = ui.ctx().animate_bool_with_time(ui.make_persistent_id("search_hover"), hovered, 0.14);
+    ui.painter().rect_filled(rect, SEARCH_RADIUS, theme.hover_lift(t * 0.5));
 }
 
 /// Кнопка очистки справа в поле поиска Liquid Glass (круглая подсветка при наведении и нажатии).
@@ -112,13 +107,13 @@ fn glass_clear_button(ui: &mut Ui, theme: &Theme, value: &mut String) {
     let p = &theme.palette;
     ui.add_space(8.0);
     let (clear_base, clear_resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-    let clear_rect = squish(ui, clear_resp.id, &clear_resp, clear_base, 0.06, 0.06);
+    let (clear_rect, scale) = press_button(ui, clear_resp.id, &clear_resp, clear_base);
     let color = if clear_resp.hovered() { p.on_surface } else { p.on_surface_variant };
     if clear_resp.hovered() && !clear_resp.is_pointer_button_down_on() {
-        ui.painter().circle_filled(clear_rect.center(), 12.0, with_alpha(p.on_surface, 20));
+        ui.painter().circle_filled(clear_rect.center(), 12.0 * scale, theme.hover_lift(1.0));
     }
-    ripple::state_layer(ui, theme, ui.painter(), &clear_resp, clear_rect, 14.0);
-    icons::paint(theme, ui.painter(), Icon::Close, clear_rect.center(), 16.0, color);
+    ripple::state_layer(ui, theme, ui.painter(), &clear_resp, clear_rect, 14.0 * scale);
+    icons::paint(theme, ui.painter(), Icon::Close, clear_rect.center(), 16.0 * scale, color);
     if clear_resp.clicked() {
         value.clear();
     }
@@ -184,11 +179,11 @@ fn m3_clear_button(ui: &mut Ui, theme: &Theme, rect: Rect, hint: &str, value: &m
     let p = &theme.palette;
     let clear_rect = Rect::from_center_size(pos2(rect.right() - 32.0, rect.center().y), vec2(28.0, 28.0));
     let clear_resp = ui.interact(clear_rect, ui.make_persistent_id(("mcrate_search_clear", hint)), Sense::click());
-    let clear_rect = squish(ui, clear_resp.id, &clear_resp, clear_rect, 0.06, 0.06);
+    let (clear_rect, scale) = press_button(ui, clear_resp.id, &clear_resp, clear_rect);
     let color = if clear_resp.hovered() { p.on_surface } else { p.on_surface_variant };
-    ripple::state_layer(ui, theme, ui.painter(), &clear_resp, clear_rect, 14.0);
+    ripple::state_layer(ui, theme, ui.painter(), &clear_resp, clear_rect, 14.0 * scale);
     let c = clear_rect.center();
-    let d = 4.0;
+    let d = 4.0 * scale;
     ui.painter().line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], Stroke::new(1.6, color));
     ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.6, color));
     if clear_resp.clicked() {

@@ -9,12 +9,14 @@
 use crate::app::{McrateApp, View};
 use crate::controller::{DownloadVisual, LikeKey};
 use crate::icons::{self, Icon};
-use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
+use crate::theme::{ShapeRole, TextRole, Theme, glass, with_alpha};
 use crate::ui::widgets::status_snackbar;
 use crate::ui::playlists::PlaylistDialog;
 use crate::ui::ripple;
 use crate::ui::thanos::{self, RemovalKind};
-use egui::{Align2, Area, Color32, Context, FontId, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shadow, Stroke, Ui, Vec2, vec2};
+use egui::{
+    Align2, Area, Color32, Context, FontId, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shadow, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
+};
 use mcrate_core::{ProviderKind, Track};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -178,17 +180,22 @@ impl McrateApp {
         };
         let downloadable = open.track.provider != ProviderKind::Local && self.view != View::CollectionDownloaded;
         let items = menu_items(downloadable, removal);
-        let frame = if theme.glass_active() { glass_frame(theme) } else { m3_frame(theme) };
+        // В Liquid Glass рамка без заливки: под пунктами настоящее стекло.
+        let glassy = theme.glass_active();
+        let frame = if glassy { glass_frame(theme).fill(Color32::TRANSPARENT) } else { m3_frame(theme) };
         let pos = anchored_position(ctx.content_rect(), open.anchor, items.len(), &frame);
 
         let area = Area::new(Id::unique("track_menu")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
-            frame
-                .show(ui, |ui| {
-                    ui.set_width(MENU_WIDTH);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    items.iter().find_map(|&(action, icon, label)| menu_item(ui, theme, icon, label).then_some(action))
-                })
-                .inner
+            let slot = ui.painter().add(Shape::Noop);
+            let shown = frame.show(ui, |ui| {
+                ui.set_width(MENU_WIDTH);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                items.iter().find_map(|&(action, icon, label)| menu_item(ui, theme, icon, label).then_some(action))
+            });
+            if glassy {
+                glass::paint_floating(ui, theme, slot, shown.response.rect, glass::MENU_RADIUS);
+            }
+            shown.inner
         });
 
         let outside_press =
@@ -321,13 +328,13 @@ pub(super) fn m3_frame(theme: &Theme) -> Frame {
         .shadow(Shadow { offset: [0, SHADOW_OFFSET_Y], blur: SHADOW_BLUR, spread: 0, color: Color32::from_black_alpha(SHADOW_ALPHA) })
 }
 
-/// Карточка меню Liquid Glass: полупрозрачная заливка и тонкая светлая кромка.
+/// Карточка меню Liquid Glass без обводки. Меню строки кладёт под неё стекло и убирает заливку;
+/// меню трея живёт в отдельном окне без фона стекла, поэтому оставляет её.
 pub(super) fn glass_frame(theme: &Theme) -> Frame {
     let p = &theme.palette;
     Frame::new()
         .fill(with_alpha(p.surface_container, GLASS_FILL_ALPHA))
-        .stroke(Stroke::new(1.0, with_alpha(p.on_surface, if p.dark { 28 } else { 22 })))
-        .corner_radius(theme.shape_radius(ShapeRole::Medium))
+        .corner_radius(glass::MENU_RADIUS as u8)
         .inner_margin(Margin::symmetric(0, MENU_PADDING))
 }
 
@@ -335,10 +342,20 @@ pub(super) fn glass_frame(theme: &Theme) -> Frame {
 pub(super) fn menu_item(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str) -> bool {
     let p = &theme.palette;
     let (rect, resp) = ui.allocate_exact_size(vec2(MENU_WIDTH, ITEM_HEIGHT), Sense::click());
+    // Liquid Glass: подсветка отступает от краёв меню и скруглена концентрично ему.
+    let (plate, corner, hover) = if theme.glass_active() {
+        let inset = f32::from(MENU_PADDING);
+        (rect.shrink2(vec2(inset, 0.0)), glass::MENU_RADIUS - inset, theme.hover_lift(1.0))
+    } else {
+        (rect, 0.0, with_alpha(p.on_surface, HOVER_ALPHA))
+    };
     if resp.hovered() && !resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(rect, 0.0, with_alpha(p.on_surface, HOVER_ALPHA));
+        ui.painter().rect_filled(plate, corner, hover);
     }
-    ripple::state_layer(ui, theme, ui.painter(), &resp, rect, 0.0);
+    if resp.has_focus() && theme.glass_active() {
+        ui.painter().rect_stroke(plate, corner, Stroke::new(1.5, p.primary), StrokeKind::Inside);
+    }
+    ripple::state_layer(ui, theme, ui.painter(), &resp, plate, corner);
     let icon_center = Pos2::new(rect.left() + ITEM_ICON_INSET + ITEM_ICON_SIZE / 2.0, rect.center().y);
     icons::paint(theme, ui.painter(), icon, icon_center, ITEM_ICON_SIZE, p.on_surface_variant);
     ui.painter().text(

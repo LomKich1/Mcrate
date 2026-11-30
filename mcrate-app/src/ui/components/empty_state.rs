@@ -1,10 +1,10 @@
 //! Пустое состояние экрана: кольцо с иконкой, заголовок и пояснение по центру.
 //! Общее для библиотеки, поиска и заглушек коллекции; ветка темы (стекло / Material 3) выбирается здесь.
 
-use egui::{RichText, Sense, Stroke, Ui, Vec2};
+use egui::{RichText, Sense, Ui, Vec2};
 
 use crate::icons::{self, Icon};
-use crate::theme::{Theme, with_alpha};
+use crate::theme::Theme;
 
 /// Верхний отступ, при котором блок стоит чуть выше середины свободной области
 /// (22 % высоты за вычетом того, что снизу закрыто плеером), но не меньше 16 px.
@@ -33,7 +33,7 @@ pub(in crate::ui) fn empty_state_with(ui: &mut Ui, theme: &Theme, top_space: f32
         ui.add_space(top_space);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
         if theme.glass_active() {
-            ui.painter().circle_stroke(rect.center(), 42.0, Stroke::new(0.9, with_alpha(p.on_surface, 46)));
+            ui.painter().circle_filled(rect.center(), 42.0, theme.tonal_fill());
             icons::paint(theme, ui.painter(), icon, rect.center(), 40.0, p.on_surface);
         } else {
             ui.painter().circle_filled(rect.center(), 44.0, theme.tonal_fill());

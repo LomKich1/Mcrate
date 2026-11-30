@@ -130,7 +130,7 @@ impl<'a> GlassSlider<'a> {
         if ui.is_enabled() {
             paint_glass(ui, thumb, &GlassStyle {
                 tint: Color32::from_rgba_unmultiplied(255, 255, 255, 245),
-                specular: style.specular.min(0.12), border: style.border.min(0.08),
+                edge_light: style.edge_light.min(0.12),
                 shadow: style.shadow.max(0.10), shadow_radius: 6.0, shadow_offset: 2.0,
                 ..style.capsule()
             });

@@ -3,8 +3,10 @@
 Исходник: https://crates.io/crates/egui_glass (MIT, heonny). Подключён через `[patch.crates-io]` в корневом `Cargo.toml`.
 
 Что изменено:
-- `src/style.rs`: поля `lens_mix`, `refractive_index`, `dome`, `curvature`, `edge_sharpness`, `glow` и метод `physical(...)`. У всех готовых пресетов `lens_mix = 0`, то есть прежний вид не меняется.
-- `src/renderer.rs`: два новых `vec4` в `Uniforms` (`lens_a`, `lens_b`), размер 208 байт (слот 256).
-- `src/glass.wgsl`: блок «lens model» (купол + контур края по закону Снеллиуса) и внутреннее свечение края. Алгоритм портирован из https://github.com/imggion/liquid-glass-generator (MIT, © 2025 gdjohn4s), GLSL -> WGSL, единицы UV -> пиксели.
+- Кромка из преломлённого фона (30.11.2026). Из `GlassStyle` убраны `specular` и `border` (белая линия, блик и тёмный контур), добавлены `edge_light` (сила блика, цвет берётся из фона под стеклом) и `edge_clarity` (насколько размытие слабеет к краю). Прежних полей линзы и свечения (`lens_mix`, `refractive_index`, `dome`, `curvature`, `edge_sharpness`, `glow`, `physical()`) и портированной под них модели линзы больше нет.
+- `src/glass.wgsl`: фаска шириной `edge_width` гнёт фон внутрь; мягкий блик со стороны света и слабее с противоположной. У мелких элементов фаска и тень уменьшаются сами (`bevel_scale`, `shadow_scale`). Вне фигуры фон не читается (только тень), в плоской середине один отсчёт цвета вместо трёх.
+- `src/renderer.rs`: в `Uniforms` на месте `specular`/`border` стоят `edge_light`/`edge_clarity`, `pixels_per_point` в `shadow_geo.w`, размер 176 байт (слот 256).
+- `src/animation.rs`, `src/slider.rs`: вместо `specular` используется `edge_light`.
 - Удалена папка `tests/` оригинала (интеграционные тесты не нужны приложению).
 - `src/widgets.rs`: `glass_shape` стала `pub` (и реэкспортируется из `lib.rs`). Фигуру стекла можно положить в заранее зарезервированный слот (`painter.set`), чтобы выделение лежало под содержимым. Изменение 16.11.2026, для выделения в рейке и полках.
+- `src/widgets.rs`: у `GlassButton` добавлен `show_with(ui, visual)`: стекло рисуется в прямоугольнике, который вернёт `visual` (сжатом при нажатии), скругление масштабируется вместе с ним; `show` вызывает его с исходным прямоугольником. Изменение 30.11.2026, для сжатия кнопок при нажатии.

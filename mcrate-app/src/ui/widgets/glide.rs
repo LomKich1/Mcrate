@@ -4,12 +4,36 @@ use crate::theme::Theme;
 use crate::ui::anim::{PRESS, cubic_bezier, spring_step};
 use egui::{Id, Pos2, Rect, Response, Shape, Ui, Vec2, layers::ShapeIdx, pos2, vec2};
 
+/// Какую долю полного посветления наведения даёт скользящая подсветка (она крупнее кнопки).
+const GLIDE_LIFT: f32 = 0.7;
+
 /// Плавное «сжатие» при нажатии (в демо `scale(.88, .94)` у кнопки): прямоугольник уменьшается
 /// вокруг центра на `sx`/`sy` (доли) с перелётом при нажатии и отпускании.
 pub(in crate::ui) fn squish(ui: &Ui, id: Id, resp: &Response, rect: Rect, sx: f32, sy: f32) -> Rect {
     let t = ui.ctx().animate_bool_with_time(id.with("press"), resp.is_pointer_button_down_on(), 0.18);
     let k = cubic_bezier(PRESS, t);
     Rect::from_center_size(rect.center(), vec2(rect.width() * (1.0 - sx * k), rect.height() * (1.0 - sy * k)))
+}
+
+/// На сколько кнопка «вдавливается» при нажатии (доля размера). Одно значение для всех кнопок: его задали стрелки
+/// полки «Быстрый выбор» (круг 40 px сжимается примерно до 34 px).
+pub(in crate::ui) const BUTTON_PRESS: f32 = 0.16;
+/// Диаметр кнопки-стрелки, px: от него считается глубина нажатия у широких элементов (`press_body`).
+const PRESS_REFERENCE: f32 = 40.0;
+
+/// Нажатие кнопки как у стрелок полки: вся кнопка (подложка, значок, подпись) уменьшается вокруг центра на
+/// `BUTTON_PRESS`. Возвращает сжатый прямоугольник и масштаб: 1.0 в покое, около 0.84 при нажатии. Масштабом умножают
+/// всё, что рисуется внутри: размер значка и текста, отступы, радиусы. Иначе подложка уменьшится, а содержимое нет.
+pub(in crate::ui) fn press_button(ui: &Ui, id: Id, resp: &Response, rect: Rect) -> (Rect, f32) {
+    let shown = squish(ui, id, resp, rect, BUTTON_PRESS, BUTTON_PRESS);
+    (shown, shown.width() / rect.width().max(1.0))
+}
+
+/// Нажатие широкого элемента (строка трека): тот же сжим, что у стрелки, но в px, а не долей размера. Стрелка в 40 px
+/// теряет `BUTTON_PRESS * 40` px по каждой оси; 16% от строки шириной 700 px были бы 112 px.
+pub(in crate::ui) fn press_body(ui: &Ui, id: Id, resp: &Response, rect: Rect) -> Rect {
+    let depth = BUTTON_PRESS * PRESS_REFERENCE;
+    squish(ui, id, resp, rect, depth / rect.width().max(1.0), depth / rect.height().max(1.0))
 }
 
 /// Состояние скользящей подсветки (хранится в памяти egui).
@@ -102,7 +126,7 @@ fn glide_step(g: &mut Glide, has_target: bool, dt: f32) -> bool {
 /// строку пружина получает новую цель, сохраняя текущую скорость — даже при быстрых
 /// перемещениях курсора она не телепортируется и не начинает движение с нуля.
 ///
-/// Только Liquid Glass: стеклянная подложка. В Material 3 скользящей подсветки нет (нажатие рисует `ripple.rs`).
+/// Только Liquid Glass: светлая подложка. В Material 3 скользящей подсветки нет (нажатие рисует `ripple.rs`).
 pub(crate) fn glide_end(ui: &Ui, theme: &Theme, slot: ShapeIdx, salt: Id, target: Option<(u64, Rect)>, radius: f32) {
     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.064);
     let mut g: Glide = ui.ctx().data_mut(|d| d.get_temp(salt)).unwrap_or_default();
@@ -114,14 +138,9 @@ pub(crate) fn glide_end(ui: &Ui, theme: &Theme, slot: ShapeIdx, salt: Id, target
 
     if g.alive && g.alpha > 0.0 {
         let shown = Rect::from_min_max(g.min, g.max);
-        // В Liquid Glass анимируется не цветная подсветка, а сама стеклянная
-        // поверхность выбранной строки: материал остаётся настоящим GPU glass.
-        // Выделение = только эффекты стекла (как у мини-плеера), без заливки. Кладём в слот,
-        // который резервирует glide_begin: фигура оказывается ПОД текстом и обложками.
-        let mut style = crate::theme::glass::selection_style(theme, radius);
-        style.border *= g.alpha;
-        style.shadow *= g.alpha;
-        ui.painter().set(slot, egui_glass::glass_shape(ui, shown, &style));
+        // Наведение это лёгкое посветление без стекла и обводки. Кладём в слот, который
+        // резервирует glide_begin: фигура оказывается ПОД текстом и обложками.
+        ui.painter().set(slot, Shape::rect_filled(shown, radius, theme.hover_lift(g.alpha * GLIDE_LIFT)));
     }
     if moving {
         ui.ctx().request_repaint();

@@ -1,6 +1,6 @@
 //! Кнопки: иконочные и «пилюли» в Material 3 и Liquid Glass.
 
-use super::glide::squish;
+use super::glide::press_button;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple;
@@ -55,12 +55,13 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
 
     let p = &theme.palette;
     let prominent = kind == ButtonKind::Filled;
-    let response = egui_glass::GlassButton::new("")
+    // Стеклянная поверхность сжимается через `show_with`, как и значок: тот рисуется уже по сжатому прямоугольнику.
+    let (response, visual_rect) = egui_glass::GlassButton::new("")
         .style(crate::theme::glass::control_style(theme, prominent, diameter.max(44.0) * 0.5))
         .icon()
         .min_size(Vec2::splat(diameter.max(44.0)))
         .accessible_name(tip)
-        .show(ui);
+        .show_with(ui, |ui, resp, rect| press_button(ui, resp.id, resp, rect).0);
     let foreground = if prominent {
         p.on_primary
     } else if active {
@@ -68,11 +69,8 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
     } else {
         p.on_surface
     };
-    // GlassButton animates its own glass surface, but custom-painted glyphs are
-    // outside that widget. Apply the same press transform to the glyph itself.
-    let visual_rect = squish(ui, response.id, &response, response.rect, 0.055, 0.055);
-    let glyph_scale = (visual_rect.width() / response.rect.width()).clamp(0.8, 1.0);
-    icons::paint(theme, ui.painter(), icon, visual_rect.center(), diameter * 0.58 * glyph_scale, foreground);
+    let scale = visual_rect.width() / response.rect.width().max(1.0);
+    icons::paint(theme, ui.painter(), icon, visual_rect.center(), diameter * 0.58 * scale, foreground);
     response.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -91,30 +89,25 @@ struct PillContent<'a> {
 fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response {
     let PillContent { label, icon, kind, galley, size } = pill;
     let p = &theme.palette;
-    let response = egui_glass::GlassButton::new("")
+    let (response, visual_rect) = egui_glass::GlassButton::new("")
         .style(crate::theme::glass::control_style(theme, kind == ButtonKind::Filled, f32::INFINITY))
         .icon()
         .min_size(size.max(vec2(44.0, 44.0)))
         .accessible_name(label)
-        .show(ui);
+        .show_with(ui, |ui, resp, rect| press_button(ui, resp.id, resp, rect).0);
     let foreground = if kind == ButtonKind::Filled { p.on_primary } else { p.on_surface };
-    let visual_rect = squish(ui, response.id, &response, response.rect, 0.035, 0.075);
-    let glyph_scale = (visual_rect.width() / response.rect.width()).clamp(0.8, 1.0);
+    let scale = visual_rect.width() / response.rect.width().max(1.0);
     let icon_width = if icon.is_some() { 28.0 } else { 0.0 };
     let content_width = galley.size().x + icon_width;
     let original_left = response.rect.center().x - content_width * 0.5;
-    let mut x = visual_rect.center().x + (original_left - response.rect.center().x) * glyph_scale;
+    let mut x = visual_rect.center().x + (original_left - response.rect.center().x) * scale;
     if let Some(icon) = icon {
-        let icon_center =
-            visual_rect.center() + (pos2(original_left + 10.0, response.rect.center().y) - response.rect.center()) * glyph_scale;
-        icons::paint(theme, ui.painter(), icon, icon_center, 18.0 * glyph_scale, foreground);
-        x += icon_width * glyph_scale;
+        let icon_center = visual_rect.center() + (pos2(original_left + 10.0, response.rect.center().y) - response.rect.center()) * scale;
+        icons::paint(theme, ui.painter(), icon, icon_center, 18.0 * scale, foreground);
+        x += icon_width * scale;
     }
-    let text_galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        FontId::proportional(theme.text_size(TextRole::LabelLarge) * glyph_scale),
-        foreground,
-    );
+    let text_galley =
+        ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), foreground);
     ui.painter().galley(pos2(x, visual_rect.center().y - text_galley.size().y * 0.5), text_galley, foreground);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -125,7 +118,7 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
     let IconButton { icon, diameter, kind, active, tip } = spec;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     let glass = theme.glass_active();
-    let visual_rect = squish(ui, resp.id, &resp, rect, 0.055, 0.055);
+    let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
     let fg = icon_button_foreground(theme, kind, active, glass);
     if glass {
         icon_button_glass(ui, theme, &resp, visual_rect, kind, active);
@@ -133,12 +126,11 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
         icon_button_m3(ui, theme, &resp, visual_rect, kind, active);
     }
 
-    let glyph_scale = (visual_rect.width() / rect.width()).clamp(0.8, 1.0);
     let mut glyph_center = visual_rect.center();
     if icon == Icon::Play && theme.glass_active() {
         glyph_center.x += 1.2;
     }
-    icons::paint(theme, ui.painter(), icon, glyph_center, diameter * 0.6 * glyph_scale, fg);
+    icons::paint(theme, ui.painter(), icon, glyph_center, diameter * 0.6 * scale, fg);
     let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
@@ -167,43 +159,31 @@ fn icon_button_foreground(theme: &Theme, kind: ButtonKind, active: bool, glass: 
     }
 }
 
-/// Круглая кнопка в Liquid Glass: тихая оптическая поверхность, prominent tint только у главного действия.
+/// Круглая кнопка в Liquid Glass: заливка только у главной и включённой, без обводок и нарисованных
+/// бликов (на стекле элементы плоские). Наведение и нажатие светлят кнопку; кольцо фокуса с клавиатуры остаётся.
 fn icon_button_glass(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect, kind: ButtonKind, active: bool) {
     let p = &theme.palette;
     let painter = ui.painter();
+    let center = visual_rect.center();
     let r = visual_rect.width() / 2.0;
-    // В Liquid Glass кнопки не используют плотную M3 tonal-заливку:
-    // только важное действие получает prominent tint, остальные — тихую оптическую поверхность.
-    let pressed = resp.is_pointer_button_down_on();
-    let hovered = resp.hovered();
-    let state_t = ui.ctx().animate_bool_with_time(resp.id.with("glass_feedback"), pressed || hovered || resp.has_focus() || active, 0.14);
-    let (fill, stroke) = match kind {
-        ButtonKind::Filled => (Some(with_alpha(p.primary, if p.dark { 224 } else { 218 })), with_alpha(p.on_primary, 92)),
-        ButtonKind::Tonal => (
-            Some(with_alpha(p.surface_container_high, (82.0 + state_t * 60.0) as u8)),
-            with_alpha(p.on_surface, (42.0 + state_t * 38.0) as u8),
-        ),
-        ButtonKind::Outlined => (
-            Some(with_alpha(p.surface_container_high, (36.0 + state_t * 80.0) as u8)),
-            with_alpha(p.on_surface, (54.0 + state_t * 34.0) as u8),
-        ),
-        ButtonKind::Plain if active => (Some(with_alpha(p.primary, (54.0 + state_t * 30.0) as u8)), with_alpha(p.primary, 86)),
-        ButtonKind::Plain if hovered || pressed || resp.has_focus() => {
-            (Some(with_alpha(p.on_surface, (10.0 + state_t * 28.0) as u8)), with_alpha(p.on_surface, 48))
-        }
-        ButtonKind::Plain => (None, Color32::TRANSPARENT),
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("glass_hover"), hot, 0.14);
+    let fill = match kind {
+        ButtonKind::Filled => Some(with_alpha(p.primary, if p.dark { 224 } else { 218 })),
+        ButtonKind::Tonal | ButtonKind::Outlined => Some(with_alpha(p.surface_container_high, 82)),
+        ButtonKind::Plain => active.then(|| with_alpha(p.primary, 54)),
     };
     if kind == ButtonKind::Filled {
-        painter.circle_filled(visual_rect.center() + vec2(0.0, 1.2), r, Color32::from_black_alpha(if p.dark { 46 } else { 26 }));
+        painter.circle_filled(center + vec2(0.0, 1.2), r, Color32::from_black_alpha(if p.dark { 46 } else { 26 }));
     }
     if let Some(fill) = fill {
-        painter.circle_filled(visual_rect.center(), r, fill);
-        if !matches!(kind, ButtonKind::Plain) || active {
-            painter.circle_stroke(visual_rect.center(), r - 0.5, Stroke::new(0.9, stroke));
-        }
+        painter.circle_filled(center, r, fill);
+    }
+    if hover_t > 0.0 {
+        painter.circle_filled(center, r, theme.hover_lift(hover_t));
     }
     if resp.has_focus() {
-        painter.circle_stroke(visual_rect.center(), r + 2.0, Stroke::new(1.6, with_alpha(p.primary, 220)));
+        painter.circle_stroke(center, r + 2.0, Stroke::new(1.6, with_alpha(p.primary, 220)));
     }
 }
 
@@ -265,7 +245,7 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
         return glass_pill_button(ui, theme, PillContent { label, icon, kind, galley, size });
     }
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let visual_rect = squish(ui, resp.id, &resp, rect, 0.035, 0.075);
+    let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
     let pill_radius = (theme.shape_radius(ShapeRole::Full) as f32).min(visual_rect.height() * 0.5);
     let painter = ui.painter();
 
@@ -283,15 +263,13 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
         painter.rect_stroke(visual_rect.expand(2.0), pill_radius + 2.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
     }
 
-    let mut x = visual_rect.left() + 18.0;
+    // Отступы, значок и подпись уменьшаются вместе с кнопкой (`scale`), иначе содержимое вылезет за подложку.
+    let mut x = visual_rect.left() + 18.0 * scale;
     if let Some(icon) = icon {
-        let glyph_scale = (visual_rect.width() / size.x).clamp(0.8, 1.0);
-        icons::paint(theme, painter, icon, pos2(x + 10.0, visual_rect.center().y), 18.0 * glyph_scale, fg);
-        x += icon_w;
+        icons::paint(theme, painter, icon, pos2(x + 10.0 * scale, visual_rect.center().y), 18.0 * scale, fg);
+        x += icon_w * scale;
     }
-    let glyph_scale = (visual_rect.width() / size.x).clamp(0.8, 1.0);
-    let text_galley =
-        painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * glyph_scale), fg);
+    let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), fg);
     painter.galley(pos2(x, visual_rect.center().y - text_galley.size().y / 2.0), text_galley, fg);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));

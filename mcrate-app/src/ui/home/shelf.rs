@@ -3,18 +3,18 @@
 use crate::theme::{Theme, with_alpha};
 use crate::ui::layout::{Bleed, bleed_clip};
 use crate::ui::ripple;
-use crate::ui::widgets::{glide_begin, glide_end, squish};
+use crate::ui::widgets::{BUTTON_PRESS, glide_begin, glide_end, press_button};
 use egui::{
     Align, Color32, CursorIcon, Id, Layout, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
+/// Скругление подсветки карточки: концентрично обложке (радиус 10, отступ 4).
+const CARD_HOVER_RADIUS: f32 = 14.0;
 const SHELF_GAP: f32 = 12.0; // зазор между карточками на полке
 const SHELF_STEP: f32 = 420.0; // на сколько пикселей прокручивает стрелка
 const SHELF_HALO: f32 = 8.0; // запас подсветки вокруг выбранной карточки (виден как ореол)
 /// Ключ в памяти egui: карточка пишет сюда свой id и прямоугольник, если курсор на ней.
 pub(super) const SHELF_HOVER_KEY: &str = "mcrate_shelf_hover";
-/// Насколько стрелка «вдавливается» при нажатии (доля диаметра): круг и значок сжимаются вокруг центра.
-const ARROW_PRESS: f32 = 0.16;
 
 /// Прокрутка и анимация полки между кадрами (хранится в памяти egui).
 #[derive(Clone, Default)]
@@ -69,7 +69,7 @@ pub(super) fn shelf(ui: &mut Ui, theme: &Theme, bleed: Bleed, spec: &ShelfSpec, 
             if let Some(slot) = under_slot {
                 let salt = ui.scope_id().with(("glide_shelf", id));
                 let target = hovered.map(|(key, rect)| (key, rect.expand(SHELF_HALO)));
-                glide_end(ui, theme, slot, salt, target, 22.0);
+                glide_end(ui, theme, slot, salt, target, CARD_HOVER_RADIUS);
             }
         });
     });
@@ -121,14 +121,13 @@ fn shelf_forced_offset(ui: &Ui, st: &mut ShelfState, now: f64) -> Option<f32> {
 }
 
 /// Круглая кнопка-стрелка полки. Если прокручивать некуда, она бледная и не нажимается.
-/// При нажатии кнопка плавно «вдавливается»: уменьшается вокруг центра (`squish`, пружина с перелётом),
-/// в M3 к тому же появляется внутренняя тень и слой состояния 12%. Раньше `squish` считался, но радиус круга
-/// был константой 20 px и ничего не менялось: теперь все размеры берутся от сжатого прямоугольника.
+/// При нажатии кнопка плавно «вдавливается»: уменьшается вокруг центра (`press_button`, пружина с перелётом),
+/// в M3 к тому же появляется внутренняя тень и слой состояния 12%. Все размеры берутся от сжатого прямоугольника.
+/// Это образец сжатия для всех кнопок приложения (`BUTTON_PRESS` в `widgets/glide.rs`).
 fn arrow_button(ui: &mut Ui, theme: &Theme, right: bool, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), if enabled { Sense::click() } else { Sense::hover() });
-    let rect = squish(ui, resp.id, &resp, rect, ARROW_PRESS, ARROW_PRESS);
-    let scale = rect.width() / 40.0; // 1.0 в покое, около 0.84 при полном нажатии
-    let depth = ((1.0 - scale) / ARROW_PRESS).clamp(0.0, 1.0); // 0..1: насколько кнопка вдавлена
+    let (rect, scale) = press_button(ui, resp.id, &resp, rect); // scale: 1.0 в покое, около 0.84 при полном нажатии
+    let depth = ((1.0 - scale) / BUTTON_PRESS).clamp(0.0, 1.0); // 0..1: насколько кнопка вдавлена
     let pressed = enabled && resp.is_pointer_button_down_on();
     let center = rect.center();
     let painter = ui.painter();
@@ -136,9 +135,7 @@ fn arrow_button(ui: &mut Ui, theme: &Theme, right: bool, enabled: bool) -> Respo
     if theme.glass_active() {
         // В Liquid Glass стрелки это лёгкие toolbar-контролы: без постоянной M3-заливки.
         if enabled && (resp.hovered() || pressed) {
-            let alpha = if pressed { 58 } else { 38 };
-            painter.circle_filled(center, 19.0 * scale, with_alpha(theme.palette.on_surface, alpha));
-            painter.circle_stroke(center, 18.5 * scale, Stroke::new(0.8, with_alpha(theme.palette.on_surface, 66)));
+            painter.circle_filled(center, 19.0 * scale, theme.hover_lift(if pressed { 1.0 } else { 0.8 }));
         }
     } else {
         let radius = 20.0 * scale;
