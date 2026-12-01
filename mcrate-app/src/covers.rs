@@ -210,6 +210,7 @@ mod tests {
             artists: vec![],
             duration_secs: 1,
             cover_url: None,
+            ..Default::default()
         }
     }
 
@@ -285,6 +286,7 @@ mod tests {
             artists: vec![],
             duration_secs: 1,
             cover_url: Some("http://127.0.0.1:1/none.png".into()), // порт 1: соединение сразу отклоняется
+            ..Default::default()
         };
         let fx = fixture(Duration::from_millis(300), MAX_READY_BYTES);
         assert!(matches!(settle(&fx.hub, &dead, CoverSize::Small), CoverState::Failed));

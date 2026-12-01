@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn track(provider: ProviderKind, id: &str, cover_url: Option<&str>) -> Track {
-        Track { id: id.into(), provider, title: "т".into(), artists: vec![], duration_secs: 1, cover_url: cover_url.map(str::to_string) }
+        Track { id: id.into(), provider, title: "т".into(), artists: vec![], duration_secs: 1, cover_url: cover_url.map(str::to_string), ..Default::default() }
     }
 
     #[test]

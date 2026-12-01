@@ -275,7 +275,7 @@ impl Controller {
         });
     }
 
-    /// Фильтр экрана «Ваши загрузки»: только свои файлы. Поиск главной по всем источникам: поле `find`.
+    /// Фильтр экрана «Локальная коллекция»: только свои файлы. Поиск главной по всем источникам: поле `find`.
     pub fn search(&self, query: &str) -> Vec<Track> {
         self.rt().block_on(self.local.search(query)).unwrap_or_default()
     }
@@ -634,7 +634,7 @@ mod tests {
     use super::*;
 
     fn track(id: &str, provider: ProviderKind) -> Track {
-        Track { id: id.to_string(), provider, title: id.to_string(), artists: vec![], duration_secs: 1, cover_url: None }
+        Track { id: id.to_string(), provider, title: id.to_string(), artists: vec![], duration_secs: 1, cover_url: None, ..Default::default() }
     }
 
     #[test]

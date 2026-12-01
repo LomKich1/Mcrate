@@ -123,6 +123,22 @@ mod tests {
     }
 
     #[test]
+    fn artist_album_and_genres_survive_restart() {
+        use crate::{AlbumKind, AlbumRef, ArtistRef};
+        let path = temp_file("likes", "meta");
+        let mut likes = Likes::open(Some(path.clone()));
+        let mut t = track("m", ProviderKind::SoundCloud);
+        t.artist_refs = vec![ArtistRef::new("Кино", ProviderKind::SoundCloud, Some("42".into()))];
+        t.album = Some(AlbumRef { provider: ProviderKind::SoundCloud, id: "7".into(), title: "Группа крови".into(), kind: AlbumKind::Album });
+        t.genres = vec!["Rock".into()];
+        likes.toggle(&t);
+        let back = Likes::open(Some(path.clone()));
+        let got = &back.items()[0];
+        assert_eq!((&got.artist_refs, &got.album, &got.genres), (&t.artist_refs, &t.album, &t.genres));
+        cleanup(&path);
+    }
+
+    #[test]
     fn remove_like_persists_and_does_not_touch_same_id_from_other_provider() {
         let path = temp_file("likes", "remove");
         let mut likes = Likes::open(Some(path.clone()));

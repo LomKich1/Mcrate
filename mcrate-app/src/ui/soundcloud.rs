@@ -131,7 +131,7 @@ impl McrateApp {
             let clicked = track_list(ui, theme, rows, count, is_current, playing);
 
             if let Some(i) = clicked {
-                // Очередь = все найденные треки, старт с выбранного (как в «Ваших загрузках»).
+                // Очередь = все найденные треки, старт с выбранного (как в «Локальной коллекции»).
                 let items = self.ctl.sc.results.clone();
                 self.ctl.play_list(items, i);
             }

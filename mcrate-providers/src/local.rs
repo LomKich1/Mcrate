@@ -6,7 +6,7 @@ use std::sync::RwLock; // замок «много читают или один �
 use async_trait::async_trait;
 use lofty::file::{AudioFile, TaggedFileExt}; // AudioFile даёт properties() (длина), TaggedFileExt даёт primary_tag() и first_tag()
 use lofty::tag::{Accessor, ItemKey}; // Accessor даёт title(); ItemKey = «какое поле тега» (например, TrackArtist)
-use mcrate_core::{MusicProvider, ProviderError, ProviderKind, ProviderResult, StreamSource, Track};
+use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, MusicProvider, ProviderError, ProviderKind, ProviderResult, StreamSource, Track};
 
 /// Расширения, которые умеет проигрывать наш звуковой слой.
 /// Список проверим на практике, opus сейчас не включён.
@@ -137,7 +137,17 @@ impl LocalProvider {
             .map(|t| t.get_strings(ItemKey::TrackArtist).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
             .unwrap_or_default(); // нет тега = пустой список
 
-        let track = Track { id, provider: ProviderKind::Local, title, artists, duration_secs, cover_url: None }; // обложку берёт `covers` из самого файла
+        // Альбом и жанры из тегов. У своих файлов нет страниц на сервисе: id альбома это его название, id автора пуст
+        // (автора находят по имени).
+        let album = tag
+            .and_then(|t| t.album().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .map(|title| AlbumRef { provider: ProviderKind::Local, id: title.clone(), title, kind: AlbumKind::Album });
+        let genres = tag.map(|t| split_genres(t.get_strings(ItemKey::Genre))).unwrap_or_default();
+        let artist_refs = artists.iter().map(|name| ArtistRef::new(name.clone(), ProviderKind::Local, None)).collect();
+
+        // Обложку берёт `covers` из самого файла.
+        let track = Track { id, provider: ProviderKind::Local, title, artists, duration_secs, artist_refs, album, genres, ..Default::default() };
 
         // .write() = замок на запись
         self.entries
@@ -170,6 +180,18 @@ impl LocalProvider {
         }
         Ok(added)
     }
+}
+
+/// Жанры из значений тега: в одном поле их часто перечисляют через `;` или `/` (так пишут тегировщики), пустые отбрасываются,
+/// повторы (без учёта регистра) тоже.
+fn split_genres<'a>(values: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for genre in values.flat_map(|v| v.split([';', '/'])).map(str::trim).filter(|g| !g.is_empty()) {
+        if !out.iter().any(|seen| seen.to_lowercase() == genre.to_lowercase()) {
+            out.push(genre.to_owned());
+        }
+    }
+    out
 }
 
 impl Default for LocalProvider {
@@ -391,6 +413,39 @@ mod tests {
         let track = p.add_file(&wav).unwrap();
         assert_eq!(track.title, "Other Song");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn genres_are_split_trimmed_and_deduplicated() {
+        assert_eq!(split_genres(["Rock; Post-punk", " rock ", "", "Drum/Bass"].into_iter()), ["Rock", "Post-punk", "Drum", "Bass"]);
+        assert!(split_genres(std::iter::empty()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn album_genres_and_artist_refs_come_from_tags() {
+        let dir = temp_dir("meta");
+        let wav = dir.join("a.wav");
+        write_test_wav(&wav);
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Song".to_string());
+        tag.set_album("Группа крови".to_string());
+        tag.push(TagItem::new(ItemKey::TrackArtist, ItemValue::Text("Кино".to_string())));
+        tag.push(TagItem::new(ItemKey::Genre, ItemValue::Text("Rock".to_string())));
+        tag.save_to_path(&wav, WriteOptions::default()).unwrap();
+
+        let track = LocalProvider::new().add_file(&wav).unwrap();
+        let album = track.album.expect("альбом из тега");
+        assert_eq!((album.title.as_str(), album.id.as_str(), album.provider, album.kind), ("Группа крови", "Группа крови", ProviderKind::Local, AlbumKind::Album));
+        assert_eq!(track.genres, ["Rock"]);
+        assert_eq!(track.artist_refs, [ArtistRef::new("Кино", ProviderKind::Local, None)]);
+
+        // Файл без этих тегов: сведений нет, всё остаётся пустым.
+        let bare = dir.join("b.wav");
+        write_test_wav(&bare);
+        write_tags(&bare, Some("Bare"), &[]);
+        let track = LocalProvider::new().add_file(&bare).unwrap();
+        assert!(track.album.is_none() && track.genres.is_empty() && track.artist_refs.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

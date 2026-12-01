@@ -42,7 +42,7 @@ pub enum View {
     CollectionPlaylist,
     CollectionDownloaded,
     CollectionHistory,
-    /// «Ваши загрузки»: свои файлы (подэкран раздела «Библиотека»).
+    /// «Локальная коллекция»: свои файлы (подэкран раздела «Библиотека»).
     Library,
     NowPlaying,
     Settings,
@@ -173,7 +173,7 @@ pub struct McrateApp {
     pub frame_time: f64,
     /// Смена главной и результатов поиска (анимация под шапкой, см. `ui/home/search_swap.rs`).
     pub search_swap: crate::ui::home::SearchSwap,
-    /// Поле фильтра на экранах «Ваши загрузки» и «Скачанные».
+    /// Поле фильтра на экранах «Локальная коллекция» и «Скачанные».
     pub search: String,
     /// Поле поиска главной: по своим файлам и сервисам сразу.
     pub home_query: String,
@@ -656,6 +656,7 @@ mod tests {
             artists: vec![artist.into()],
             duration_secs: 1,
             cover_url: None,
+            ..Default::default()
         }
     }
 

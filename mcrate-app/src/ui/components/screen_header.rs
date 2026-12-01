@@ -33,7 +33,6 @@ const GAP: f32 = 16.0;
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct TitleRow<'a> {
     pub title: &'a str,
-    pub subtitle: &'a str,
     /// Рисовать перед заголовком кнопку «назад».
     pub back: bool,
     /// Подсказка в пустом поле поиска.
@@ -45,7 +44,7 @@ pub(in crate::ui) struct TitleRow<'a> {
     pub title_shown: f32,
 }
 
-/// Общая шапка экранов: слева заголовок с подписью (при `back` перед ним кнопка «назад»),
+/// Общая шапка экранов: слева заголовок (при `back` перед ним кнопка «назад»),
 /// правее поиск, а справа (если `trailing_w` > 0) блок кнопок, который рисует `trailing`.
 /// Всё стоит в одной строке фиксированной высоты и центрируется по ней: так «назад», заголовок,
 /// поиск и кнопки лежат на одной линии. Возвращает ответ поля поиска и признак нажатия «назад».
@@ -56,7 +55,7 @@ pub(in crate::ui) fn title_search_row(
     value: &mut String,
     trailing: &mut dyn FnMut(&mut Ui),
 ) -> (Response, bool) {
-    let TitleRow { title, subtitle, back, hint, trailing_w, title_shown } = *spec;
+    let TitleRow { title, back, hint, trailing_w, title_shown } = *spec;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let right_edge = if trailing_w > 0.0 { row.right() - trailing_w - 12.0 } else { row.right() };
     let centered = Layout::left_to_right(Align::Center);
@@ -70,8 +69,8 @@ pub(in crate::ui) fn title_search_row(
     let title_w = ((right_edge - x) * 0.45).clamp(80.0, 360.0);
     let shown = title_shown.clamp(0.0, 1.0);
     if shown > 0.0 {
-        let title_rect = Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(title_w, ROW_H - 2.0));
-        reveal_title(ui, theme, title_rect, (title, subtitle), shown);
+        let title_rect = Rect::from_min_size(pos2(x, row.top()), vec2(title_w, ROW_H));
+        reveal_title(ui, theme, title_rect, title, shown);
     }
     x += (title_w + GAP) * shown;
 
@@ -94,16 +93,17 @@ fn back_button(ui: &mut Ui, theme: &Theme, row: Rect) -> bool {
     .inner
 }
 
-/// Заголовок с подписью в `title_rect`. `shown` (0..1) < 1: заголовок выезжает и проявляется,
+/// Заголовок в `title_rect`, по середине его высоты (на одной линии с «назад» и поиском). `shown` (0..1) < 1: заголовок выезжает и проявляется,
 /// его обрезает по ширине, которую уже уступило соседнее поле.
-fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, (title, subtitle): (&str, &str), shown: f32) {
-    ui.scope_builder(UiBuilder::new().max_rect(title_rect).layout(Layout::top_down(Align::Min)), |ui| {
+fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, title: &str, shown: f32) {
+    ui.scope_builder(UiBuilder::new().max_rect(title_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
         if shown < 1.0 {
             let revealed = Rect::from_min_size(title_rect.min, vec2(title_rect.width() * shown, ROW_H));
             ui.set_clip_rect(ui.clip_rect().intersect(revealed));
             ui.set_opacity(shown);
         }
-        screen_title(ui, theme, title, subtitle);
+        let text = RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).strong();
+        ui.add(egui::Label::new(text).truncate());
     });
 }
 

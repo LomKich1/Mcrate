@@ -50,6 +50,11 @@ pub fn likes_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("likes.txt"))
 }
 
+/// Подписки на авторов: `subscriptions.txt`.
+pub fn subscriptions_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("subscriptions.txt"))
+}
+
 /// Плейлисты: `playlists.txt`.
 pub fn playlists_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("playlists.txt"))

@@ -1,8 +1,8 @@
 //! Раздел «Библиотека»: главный экран-список и его подэкраны.
 //!
 //! Главный экран (`View::Collection`): строки-переходы «Понравившиеся», «Плейлисты», «Скачанные»,
-//! «Ваши загрузки» и внизу блок «Недавно слушали» (последние `RECENT_COUNT` треков + «Смотреть все»).
-//! «Ваши загрузки» и «Скачанные» — два варианта общей страницы коллекции (`ui/library.rs`):
+//! «Локальная коллекция» и внизу блок «Недавно слушали» (последние `RECENT_COUNT` треков + «Смотреть все»).
+//! «Локальная коллекция» и «Скачанные» — два варианта общей страницы коллекции (`ui/library.rs`):
 //! первый показывает локальные файлы, второй — постоянные онлайн-загрузки с меткой сервиса на обложке.
 //! «Понравившиеся», «Плейлисты» и один плейлист (`View::CollectionPlaylist`) лежат здесь;
 //! история хранится на диске (`Controller::history`).
@@ -55,7 +55,7 @@ impl McrateApp {
         });
     }
 
-    /// Меню подразделов: «Понравившиеся», «Плейлисты», «Скачанные», «Ваши загрузки».
+    /// Меню подразделов: «Понравившиеся», «Плейлисты», «Скачанные», «Локальная коллекция».
     fn collection_menu(&mut self, ui: &mut Ui, theme: &Theme) {
         let uploads = format!("Своих файлов: {}", self.ctl.library.len());
         let liked = tracks_count_text(self.ctl.likes.items().len());
@@ -69,7 +69,7 @@ impl McrateApp {
                     (views[0], "Понравившиеся", liked),
                     (views[1], "Плейлисты", playlists),
                     (views[2], "Скачанные", downloaded),
-                    (views[3], "Ваши загрузки", uploads),
+                    (views[3], "Локальная коллекция", uploads),
                 ];
                 if let Some(view) = nav_list(ui, theme, &rows, SETTINGS_CONTENT_MAX_WIDTH, true) {
                     self.view = view;
@@ -79,7 +79,7 @@ impl McrateApp {
                     Row::new(mi::ICON_FAVORITE, "Понравившиеся", Trailing::Value(liked)),
                     Row::new(mi::ICON_QUEUE_MUSIC, "Плейлисты", Trailing::Value(playlists)),
                     Row::new(mi::ICON_DOWNLOAD, "Скачанные", Trailing::Value(downloaded)),
-                    Row::new(mi::ICON_FOLDER, "Ваши загрузки", Trailing::Value(uploads)),
+                    Row::new(mi::ICON_FOLDER, "Локальная коллекция", Trailing::Value(uploads)),
                 ];
                 if let Some(i) = settings_group(ui, theme, "collection", rows) {
                     self.view = views[i];

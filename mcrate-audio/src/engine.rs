@@ -1635,6 +1635,7 @@ mod tests {
             artists: vec![],
             duration_secs: 60,
             cover_url: None,
+            ..Default::default()
         }
     }
 
@@ -1798,6 +1799,7 @@ mod tests {
             artists: Vec::new(),
             duration_secs: 30,
             cover_url: None,
+            ..Default::default()
         };
         fx.engine.restore_track(track);
         fx.idle(300);

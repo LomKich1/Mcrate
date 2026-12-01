@@ -300,6 +300,7 @@ mod tests {
                 artists: vec![],
                 duration_secs: 1,
                 cover_url: None,
+                ..Default::default()
             };
             Ok(self.ids.iter().map(track).collect())
         }

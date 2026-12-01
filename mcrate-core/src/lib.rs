@@ -7,14 +7,18 @@ use thiserror::Error; // макрос для удобного описания �
 pub mod downloads; // метаданные скачанных онлайн-треков
 pub mod history; // история прослушивания на диске
 pub mod likes; // понравившиеся треки на диске
+pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
 pub mod secrets; // секреты (токены) в хранилище системы
+pub mod subscriptions; // подписки на авторов
 mod track_codec; // запись трека строкой и атомарная запись файла (общее для history/likes/playlists)
 pub use downloads::Downloads;
 pub use history::{HISTORY_MAX, History};
 pub use likes::Likes;
+pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists};
+pub use subscriptions::{PushOutcome, Scope, Subscription, Subscriptions, SyncPlan};
 
 /// Какой это сервис.
 /// `derive` автоматически даёт типу набор способностей:
@@ -30,6 +34,9 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Все сервисы (в том числе свои файлы).
+    pub const ALL: [ProviderKind; 5] = [Self::Yandex, Self::Vk, Self::SoundCloud, Self::Spotify, Self::Local];
+
     /// Короткое стабильное имя сервиса для имён файлов и сохранённых данных (не для показа пользователю).
     pub fn key(self) -> &'static str {
         match self {
@@ -43,7 +50,7 @@ impl ProviderKind {
 
     /// Обратно: сервис по короткому имени (`None`, если такого нет).
     pub fn from_key(key: &str) -> Option<Self> {
-        [Self::Yandex, Self::Vk, Self::SoundCloud, Self::Spotify, Self::Local].into_iter().find(|k| k.key() == key)
+        Self::ALL.into_iter().find(|k| k.key() == key)
     }
 }
 
@@ -58,6 +65,30 @@ pub struct Track {
     /// Адрес картинки обложки (http/https) у онлайн-треков; `None`, если сервис её не дал.
     /// У своих файлов всегда `None`: их обложка лежит внутри файла (или рядом с ним), см. `mcrate_providers::covers`.
     pub cover_url: Option<String>,
+    /// Авторы со ссылкой на сервис (для перехода на экран автора). Параллельны `artists` не обязаны быть: сервис может дать
+    /// одну строку «А, Б» и один id загрузившего. Пусто, если сервис ничего не дал.
+    pub artist_refs: Vec<ArtistRef>,
+    /// Альбом или плейлист трека; `None`, если неизвестен.
+    pub album: Option<AlbumRef>,
+    /// Жанры (теги файла или поле сервиса). Пусто, если неизвестны.
+    pub genres: Vec<String>,
+}
+
+impl Default for Track {
+    /// Пустой трек своего файла. Нужен только для записи `Track { поля, ..Default::default() }`: не настоящий трек (id пуст).
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            provider: ProviderKind::Local,
+            title: String::new(),
+            artists: Vec::new(),
+            duration_secs: 0,
+            cover_url: None,
+            artist_refs: Vec::new(),
+            album: None,
+            genres: Vec::new(),
+        }
+    }
 }
 
 /// Откуда брать звук. У сервисов это отличается:
@@ -104,4 +135,114 @@ pub trait MusicProvider: Send + Sync {
 
     /// Поставить или снять лайк.
     async fn set_like(&self, track: &Track, liked: bool) -> ProviderResult<()>;
+
+    // Авторы, плейлисты и похожие треки. Не каждый сервис это умеет: по умолчанию `Unsupported`,
+    // чтобы существующие провайдеры не пришлось менять. Кто умеет, переопределяет нужные методы.
+
+    /// Поиск авторов по строке.
+    async fn search_artists(&self, _query: &str) -> ProviderResult<Vec<ArtistInfo>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Страница автора по его id.
+    async fn artist(&self, _artist_id: &str) -> ProviderResult<ArtistInfo> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Плейлисты и альбомы автора.
+    async fn artist_playlists(&self, _artist_id: &str) -> ProviderResult<Vec<PlaylistInfo>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Лучшие (самые популярные) треки автора.
+    async fn artist_top_tracks(&self, _artist_id: &str) -> ProviderResult<Vec<Track>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Все треки автора от самого нового к самому старому (у больших каталогов сервис может отдать не всё: см. реализацию).
+    async fn artist_tracks(&self, _artist_id: &str) -> ProviderResult<Vec<Track>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Треки плейлиста или альбома по id в порядке плейлиста.
+    async fn playlist_tracks(&self, _playlist_id: &str) -> ProviderResult<Vec<Track>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Треки, похожие на данный.
+    async fn similar_tracks(&self, _track: &Track) -> ProviderResult<Vec<Track>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Авторы, на которых подписан аккаунт пользователя на сервисе. Без входа `NotAuthorized`.
+    async fn followings(&self) -> ProviderResult<Vec<ArtistInfo>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Подписаться на автора (`follow == true`) или отписаться на сервисе. Без входа `NotAuthorized`.
+    async fn set_follow(&self, _artist_id: &str, _follow: bool) -> ProviderResult<()> {
+        Err(ProviderError::Unsupported)
+    }
+}
+
+/// Общее для тестов ядра.
+#[cfg(test)]
+pub(crate) mod testutil {
+    /// Свой крошечный исполнитель: ядро не зависит от tokio, а тестовые провайдеры отвечают сразу.
+    pub(crate) fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+        fn noop(_: *const ()) {}
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &VTABLE)
+        }
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+        let mut cx = Context::from_waker(&waker);
+        let mut f = std::pin::pin!(f);
+        loop {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::block_on;
+    use super::*;
+
+    /// Провайдер, который умеет только обязательное: проверяем, что новые методы по умолчанию честно отвечают «не умею».
+    struct Minimal;
+
+    #[async_trait]
+    impl MusicProvider for Minimal {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Local
+        }
+        async fn search(&self, _: &str) -> ProviderResult<Vec<Track>> {
+            Ok(Vec::new())
+        }
+        async fn get_stream(&self, _: &Track) -> ProviderResult<StreamSource> {
+            Err(ProviderError::Unsupported)
+        }
+        async fn set_like(&self, _: &Track, _: bool) -> ProviderResult<()> {
+            Err(ProviderError::Unsupported)
+        }
+    }
+
+    #[test]
+    fn new_provider_methods_default_to_unsupported() {
+        let p = Minimal;
+        let t = Track::default();
+        assert!(matches!(block_on(p.search_artists("x")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.artist("1")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.artist_playlists("1")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.artist_top_tracks("1")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.artist_tracks("1")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.playlist_tracks("1")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.similar_tracks(&t)), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.followings()), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.set_follow("1", true)), Err(ProviderError::Unsupported)));
+    }
 }

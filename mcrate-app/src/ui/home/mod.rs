@@ -185,7 +185,7 @@ impl McrateApp {
         let p = &theme.palette;
         ui.label(RichText::new("Здесь пока пусто").size(theme.text_size(TextRole::TitleLarge)).strong());
         ui.add_space(4.0);
-        ui.label(RichText::new("Перетащите файлы в окно или добавьте музыку в «Библиотека → Ваши загрузки».").color(p.on_surface_variant));
+        ui.label(RichText::new("Перетащите файлы в окно или добавьте музыку в «Библиотека → Локальная коллекция».").color(p.on_surface_variant));
         ui.add_space(12.0);
         if pill_button(ui, theme, "Добавить музыку", Some(Icon::Plus), ButtonKind::Filled).clicked() {
             self.view = View::Library;

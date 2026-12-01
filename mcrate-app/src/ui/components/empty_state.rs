@@ -32,13 +32,11 @@ pub(in crate::ui) fn empty_state_with(ui: &mut Ui, theme: &Theme, top_space: f32
     ui.vertical_centered(|ui| {
         ui.add_space(top_space);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(88.0), Sense::hover());
-        if theme.glass_active() {
-            ui.painter().circle_filled(rect.center(), 42.0, theme.tonal_fill());
-            icons::paint(theme, ui.painter(), icon, rect.center(), 40.0, p.on_surface);
-        } else {
-            ui.painter().circle_filled(rect.center(), 44.0, theme.tonal_fill());
-            icons::paint(theme, ui.painter(), icon, rect.center(), 40.0, theme.on_tonal());
-        }
+        let (radius, color) = if theme.glass_active() { (42.0, p.on_surface) } else { (44.0, theme.on_tonal()) };
+        ui.painter().circle_filled(rect.center(), radius, theme.tonal_fill());
+        // Значок плейлиста несимметричен: обычная поправка по метрикам шрифта ставит его мимо центра круга.
+        let paint = if icon == Icon::Queue { icons::paint_centered } else { icons::paint };
+        paint(theme, ui.painter(), icon, rect.center(), 40.0, color);
         ui.add_space(14.0);
         ui.label(RichText::new(headline).size(20.0).strong());
         ui.label(RichText::new(text).size(14.0).color(p.on_surface_variant));

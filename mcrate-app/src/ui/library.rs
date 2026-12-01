@@ -1,4 +1,4 @@
-//! Экраны коллекций треков «Ваши загрузки» и «Скачанные».
+//! Экраны коллекций треков «Локальная коллекция» и «Скачанные».
 //! Оба используют одну компоновку и общий список; отличаются источником данных и меткой сервиса на обложке.
 
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2};
@@ -7,7 +7,6 @@ use super::components::{
     EmptyText, SIDE_COVER_SIZE, SplitPage, TitleRow, badged_track_list, empty_state, empty_state_top_space, empty_state_with,
     narrow_title_shown, split_page, title_scroll_page, title_search_row, track_list,
 };
-use super::format::tracks_word;
 use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding};
 use super::window_layout::EDGE;
 use super::widgets::{ButtonKind, apply_list_gap, collage_sample, error_banner, pill_button, playlist_cover, status_snackbar};
@@ -18,7 +17,7 @@ use mcrate_core::{ProviderKind, Track};
 
 /// Расширения для диалога выбора файлов. Список такой же, как в LocalProvider.
 const AUDIO_EXT: [&str; 6] = ["mp3", "flac", "ogg", "wav", "m4a", "aac"];
-/// Ключ общей прокрутки узкой страницы «Ваши загрузки».
+/// Ключ общей прокрутки узкой страницы «Локальная коллекция».
 const UPLOADS_SCROLL_KEY: &str = "uploads_page_scroll";
 /// Ключ общей прокрутки узкой страницы «Скачанные».
 const DOWNLOADS_SCROLL_KEY: &str = "downloaded_page_scroll";
@@ -37,17 +36,9 @@ enum TrackCollectionKind {
 impl TrackCollectionKind {
     fn title(self) -> &'static str {
         match self {
-            Self::Local => "Ваши загрузки",
+            Self::Local => "Локальная коллекция",
             Self::Downloaded => "Скачанные",
             Self::Liked => "Понравившиеся",
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            Self::Local => "Локальная коллекция",
-            Self::Downloaded => "Сохранённые онлайн-треки",
-            Self::Liked => "Треки с сердечком",
         }
     }
 
@@ -67,8 +58,6 @@ impl TrackCollectionKind {
 /// Что показывает боковая карточка коллекции.
 #[derive(Clone, Copy)]
 struct PanelInfo {
-    /// Всего треков в коллекции.
-    total: usize,
     /// Сколько осталось после поиска: от этого зависят кнопки воспроизведения.
     filtered: usize,
     /// Сторона обложки в px.
@@ -143,14 +132,14 @@ impl McrateApp {
                         self.track_collection_panel(
                             ui,
                             theme,
-                            PanelInfo { total, filtered: count, cover_size: SIDE_COVER_SIZE, vertical: true, kind },
+                            PanelInfo { filtered: count, cover_size: SIDE_COVER_SIZE, vertical: true, kind },
                         )
                     });
                     page.main(ui, |ui| {
                         clicked = self.track_collection_list(ui, theme, count, current.as_ref(), playing, kind);
                     });
                 } else {
-                    clicked = self.track_collection_narrow_page(ui, theme, page, (total, count), current.as_ref(), playing, kind);
+                    clicked = self.track_collection_narrow_page(ui, theme, page, count, current.as_ref(), playing, kind);
                 }
             });
             if let Some(index) = clicked {
@@ -166,7 +155,6 @@ impl McrateApp {
         let ctl = &mut self.ctl;
         let header = TitleRow {
             title: kind.title(),
-            subtitle: kind.subtitle(),
             back: true,
             hint: "Поиск по названию и исполнителю",
             trailing_w: if kind == TrackCollectionKind::Local { 250.0 } else { 0.0 },
@@ -193,22 +181,13 @@ impl McrateApp {
         }
     }
 
-    /// Левая карточка коллекции: обложка, подписи, число треков и действия воспроизведения.
+    /// Левая карточка коллекции: обложка, название и действия воспроизведения. Число треков показывает заголовок списка.
     fn track_collection_panel(&mut self, ui: &mut Ui, theme: &Theme, panel: PanelInfo) {
-        let PanelInfo { total, filtered, cover_size, vertical, kind } = panel;
-        let p = &theme.palette;
-        let (cover_key, summary, description) = match kind {
-            TrackCollectionKind::Local => (
-                "mcrate-local-uploads",
-                "файлы с устройства",
-                "Музыка, добавленная из файлов и папок на этом устройстве.",
-            ),
-            TrackCollectionKind::Downloaded => (
-                "mcrate-downloaded-tracks",
-                "сохранено из сервисов",
-                "Онлайн-треки, сохранённые на устройстве и доступные без повторной загрузки.",
-            ),
-            TrackCollectionKind::Liked => ("mcrate-liked-tracks", "с сердечком", "Треки, которые вы отметили сердечком: свежие сверху."),
+        let PanelInfo { filtered, cover_size, vertical, kind } = panel;
+        let cover_key = match kind {
+            TrackCollectionKind::Local => "mcrate-local-uploads",
+            TrackCollectionKind::Downloaded => "mcrate-downloaded-tracks",
+            TrackCollectionKind::Liked => "mcrate-liked-tracks",
         };
         // Обложка коллекции: коллаж из её треков (поиск по списку её не меняет). Пустая коллекция остаётся плиткой по ключу.
         let sample = collage_sample(self.collection_items(kind));
@@ -218,26 +197,14 @@ impl McrateApp {
             playlist_cover(ui, theme, rect, (cover_key, &sample), theme.shape_radius(crate::theme::ShapeRole::Large) as f32);
             ui.add_space(18.0);
             ui.label(RichText::new(kind.title()).size(theme.text_size(crate::theme::TextRole::HeadlineSmall)).strong());
-            ui.add_space(5.0);
-            ui.label(RichText::new(kind.subtitle()).size(13.0).color(p.on_surface_variant));
-            ui.add_space(8.0);
-            let meta = format!("{total} {} · {summary}", tracks_word(total));
-            ui.label(RichText::new(meta).size(13.0).color(p.on_surface_variant));
-            ui.add_space(12.0);
-            ui.add(egui::Label::new(RichText::new(description).size(13.0).color(p.on_surface_variant)).wrap());
             ui.add_space(18.0);
         } else {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
                 playlist_cover(ui, theme, rect, (cover_key, &sample), theme.shape_radius(crate::theme::ShapeRole::Medium) as f32);
                 ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(kind.title()).size(theme.text_size(crate::theme::TextRole::TitleLarge)).strong());
-                    ui.add_space(3.0);
-                    ui.label(RichText::new(kind.subtitle()).size(13.0).color(p.on_surface_variant));
-                    let meta = format!("{total} {} · {summary}", tracks_word(total));
-                    ui.label(RichText::new(meta).size(13.0).color(p.on_surface_variant));
-                });
+                let title = RichText::new(kind.title()).size(theme.text_size(crate::theme::TextRole::TitleLarge)).strong();
+                ui.add(egui::Label::new(title).truncate()); // по середине высоты обложки
             });
             ui.add_space(10.0);
         }
@@ -304,7 +271,7 @@ impl McrateApp {
         ui: &mut Ui,
         theme: &Theme,
         page: &SplitPage,
-        (total, count): (usize, usize),
+        count: usize,
         current: Option<&(String, ProviderKind)>,
         playing: bool,
         kind: TrackCollectionKind,
@@ -313,7 +280,7 @@ impl McrateApp {
         let mut clicked = None;
         title_scroll_page(ui, bleed, self.bottom_inset, kind.scroll_key(), |ui| {
             page.side(ui, |ui| {
-                self.track_collection_panel(ui, theme, PanelInfo { total, filtered: count, cover_size: 96.0, vertical: false, kind })
+                self.track_collection_panel(ui, theme, PanelInfo { filtered: count, cover_size: 96.0, vertical: false, kind })
             });
             page.main(ui, |ui| {
                 collection_list_header(ui, theme, count);

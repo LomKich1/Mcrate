@@ -6,11 +6,33 @@ use crate::theme::glass::SEARCH_RADIUS;
 use crate::theme::{ShapeRole, Theme, with_alpha};
 use crate::ui::layout::Breakpoint;
 use crate::ui::ripple;
-use egui::{Align, Align2, Frame, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, pos2, vec2};
 
-/// Material 3: на сколько px поднять поле ввода, чтобы середина строчных букв стояла на одной оси с лупой.
-/// (Шрифт сажает буквы ниже центра строки; `margin` здесь не работает: при `Frame::NONE` он игнорируется.)
-const M3_SEARCH_TEXT_LIFT: f32 = 5.0;
+/// На сколько px поднять поле ввода, чтобы середина видимых букв стояла на одной оси с лупой.
+/// Шрифт сажает буквы ниже середины строки, а на сколько, зависит от шрифта (Segoe UI в Windows, встроенный egui в других ОС),
+/// поэтому считаем по самому тексту, а не берём число с потолка. (`margin` здесь не работает: при `Frame::NONE` он игнорируется.)
+fn text_lift(ui: &Ui, hint: &str) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(hint.to_owned(), FontId::new(font.size, font.family), egui::Color32::WHITE);
+    (galley.mesh_bounds.center().y - galley.rect.center().y).max(0.0)
+}
+
+/// Вся область поля отзывается на нажатие: редактор занимает только часть (без лупы и отступов), а кликнуть
+/// хочется куда угодно внутри. Область регистрируется ДО редактора и крестика: они лежат выше и забирают свои нажатия себе.
+/// Фокус при нажатии запрашивает `press_focus` ПОСЛЕ редактора: сам редактор, не найдя курсор над собой, отдаёт фокус,
+/// и запрос, сделанный раньше, он бы тут же отменил (поле снимало выделение при клике по лупе и отступам).
+fn press_area(ui: &Ui, rect: Rect, edit_id: egui::Id) -> Response {
+    ui.interact(rect, edit_id.with("area"), Sense::click()).on_hover_cursor(CursorIcon::Text)
+}
+
+/// Вторая половина `press_area`: вызывается после того, как редактор уже добавлен в этом кадре.
+fn press_focus(ui: &Ui, area: &Response, edit_id: egui::Id) {
+    // И при нажатии, и при отпускании: в зависимости от настройки egui редактор отдаёт фокус на одном из двух.
+    if area.clicked() || (area.hovered() && ui.input(|i| i.pointer.primary_pressed())) {
+        ui.memory_mut(|m| m.request_focus(edit_id));
+        ui.request_repaint();
+    }
+}
 
 /// Максимальная ширина поиска Material 3 в зависимости от размера окна.
 const M3_SEARCH_MAX_WIDTH: f32 = 760.0;
@@ -55,6 +77,8 @@ fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, 
     // Не `Response::hovered`: редактор и крестик лежат поверх поля и забирали бы наведение себе.
     let hovered = ui.rect_contains_pointer(rect);
     paint_glass_search_surface(ui, theme, rect, hovered);
+    let area = press_area(ui, rect, edit_id);
+    let lift = text_lift(ui, hint);
 
     // Фиксированная геометрия: одинаковый вертикальный центр у лупы, текста и clear-кнопки.
     let response = ui
@@ -67,8 +91,9 @@ fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, 
             let show_clear = !value.is_empty();
             let clear_width = if show_clear { 28.0 } else { 0.0 };
             let field_width = (ui.available_width() - clear_width - if show_clear { 8.0 } else { 0.0 }).max(40.0);
-            let edit = ui.add_sized(
-                vec2(field_width, 36.0),
+            let (slot, _) = ui.allocate_exact_size(vec2(field_width, 36.0), Sense::hover());
+            let edit = ui.put(
+                slot.translate(vec2(0.0, -lift)),
                 egui::TextEdit::singleline(value)
                     .id(edit_id)
                     .frame(Frame::NONE)
@@ -84,6 +109,7 @@ fn search_bar_glass(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, 
             edit
         })
         .inner;
+    press_focus(ui, &area, edit_id);
 
     // Обводка только как знак фокуса.
     if focused_before || response.has_focus() {
@@ -136,17 +162,19 @@ fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, (ma
     // Не `Response::hovered`: редактор и крестик лежат поверх поля и забирали бы наведение себе.
     let hovered = ui.rect_contains_pointer(rect);
     ui.painter().rect_filled(rect, radius, p.surface_container_high);
+    let area = press_area(ui, rect, edit_id);
 
+    // Лупа по середине своего рисунка, текст по середине своих букв: обе на оси поля.
     let icon_center = pos2(rect.left() + 32.0, rect.center().y);
-    icons::paint(theme, ui.painter(), Icon::Search, icon_center, 24.0, p.on_surface_variant);
+    icons::paint_centered(theme, ui.painter(), Icon::Search, icon_center, 24.0, p.on_surface_variant);
 
     let show_clear = !value.is_empty();
     let clear_space = if show_clear { 40.0 } else { 0.0 };
     let field_left = rect.left() + 56.0;
     let field_right = (rect.right() - 20.0 - clear_space).max(field_left + 32.0);
-    // Редактор центрируем по геометрии поля (без скрытого смещения); оптическая ось подгоняется M3_SEARCH_TEXT_LIFT.
+    // Редактор центрируем по геометрии поля (без скрытого смещения); оптическая ось считается в `text_lift`.
     let field_rect = Rect::from_min_size(
-        pos2(field_left, rect.center().y - 18.0 - M3_SEARCH_TEXT_LIFT),
+        pos2(field_left, rect.center().y - 18.0 - text_lift(ui, hint)),
         vec2((field_right - field_left).max(32.0), 36.0),
     );
     let response = ui
@@ -164,6 +192,7 @@ fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, (ma
         })
         .inner
         .accessible_name(hint);
+    press_focus(ui, &area, edit_id);
 
     if show_clear {
         m3_clear_button(ui, theme, rect, hint, value);
@@ -218,4 +247,39 @@ fn paint_m3_search_border(ui: &Ui, theme: &Theme, (rect, radius): (Rect, u8), (f
         ),
         StrokeKind::Inside,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Design, GraphicsSettings};
+    use egui::{Event, PointerButton, RawInput};
+
+    /// Нажатие мыши по лупе (вне редактора) ставит фокус в поле, а не снимает его, в обоих оформлениях.
+    #[test]
+    fn press_on_the_icon_focuses_the_field() {
+        for design in [Design::Material3, Design::LiquidGlass] {
+            let ctx = egui::Context::default();
+            let theme = Theme::new(&GraphicsSettings { design, ..GraphicsSettings::default() });
+            let mut text = String::new();
+            let mut frame = |events: Vec<Event>| {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))),
+                    events,
+                    ..RawInput::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    search_bar_fixed(ui, &theme, &mut text, "Поиск", 600.0);
+                });
+                output.textures_delta.clear(); // egui требует явно отбросить текстуры шрифта
+            };
+            let icon = pos2(14.0, 30.0); // у самого левого края поля: лупа и отступ, до редактора далеко
+            frame(vec![Event::PointerMoved(icon)]);
+            frame(vec![Event::PointerButton { pos: icon, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            frame(vec![]);
+            frame(vec![Event::PointerButton { pos: icon, button: PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
+            frame(vec![]);
+            assert!(ctx.memory(|m| m.focused()).is_some(), "{design:?}: фокус не встал в поле после нажатия по лупе");
+        }
+    }
 }

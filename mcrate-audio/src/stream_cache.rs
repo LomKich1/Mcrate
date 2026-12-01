@@ -242,6 +242,7 @@ impl DownloadStore {
                     artists: Vec::new(),
                     duration_secs: 0,
                     cover_url: None,
+                    ..Default::default()
                 };
                 found.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), track));
             }
@@ -404,7 +405,7 @@ mod tests {
     use std::time::Duration;
 
     fn track(id: &str, provider: ProviderKind) -> Track {
-        Track { id: id.to_string(), provider, title: "t".into(), artists: vec![], duration_secs: 1, cover_url: None }
+        Track { id: id.to_string(), provider, title: "t".into(), artists: vec![], duration_secs: 1, cover_url: None, ..Default::default() }
     }
 
     /// Уникальная пустая папка для теста (без внешних крейтов).
@@ -588,6 +589,7 @@ mod tests {
             artists: vec!["Исполнитель".into()],
             duration_secs: 137,
             cover_url: None,
+            ..Default::default()
         };
         store.remember(&full);
         let listed = store.tracks();

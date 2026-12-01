@@ -225,14 +225,30 @@ pub fn paint(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, size: f
         // CENTER_CENTER центрирует строковый прямоугольник, из-за чего видимые контуры
         // разных иконок кажутся стоящими на разной высоте/ширине. Центрируем tight mesh
         // bounds самого глифа — так все иконки выравниваются по реальному рисунку.
-        let galley = painter.layout_no_wrap(character, font, color);
-        let mesh_center = galley.mesh_bounds.center();
-        painter.galley(center - mesh_center.to_vec2(), galley, color);
+        paint_glyph_centered(painter, character, font, center, color);
     } else {
         let glyph = icon.material_glyph();
         let shift_up = (0.05 + icon.material_nudge_up()) * size;
         painter.text(center - vec2(0.0, shift_up), Align2::CENTER_CENTER, glyph.codepoint, FontId::new(size, glyph.font_family()), color);
     }
+}
+
+/// Как `paint`, но в обеих темах по `center` встаёт середина самого рисунка, а не строки шрифта.
+/// Нужно там, где значок стоит в круге или на одной оси с текстом и сдвиг в пару пикселей виден.
+pub fn paint_centered(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
+    if theme.glass_active() {
+        paint(theme, painter, icon, center, size, color); // Fluent уже центрируется по рисунку
+        return;
+    }
+    let glyph = icon.material_glyph();
+    paint_glyph_centered(painter, glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), center, color);
+}
+
+/// Рисует символ так, что середина его видимого контура (`mesh_bounds`) совпадает с `center`.
+fn paint_glyph_centered(painter: &Painter, character: String, font: FontId, center: Pos2, color: Color32) {
+    let galley = painter.layout_no_wrap(character, font, color);
+    let mesh_center = galley.mesh_bounds.center();
+    painter.galley(center - mesh_center.to_vec2(), galley, color);
 }
 
 /// Анимированный «эквалайзер» для играющего трека. `t` = время в секундах.

@@ -36,7 +36,7 @@ impl McrateApp {
         let mut selected = None;
         let items = [(View::Home, Icon::Home, "Главная"), (View::Collection, Icon::Library, "Библиотека")];
         for (idx, (view, icon, label)) in items.into_iter().enumerate() {
-            // «Библиотека» подсвечена и на её подэкранах (в том числе «Ваши загрузки»).
+            // «Библиотека» подсвечена и на её подэкранах (в том числе «Локальная коллекция»).
             let is_sel = if view == View::Collection { nav_view.is_collection() } else { nav_view == view };
             let resp = nav_item(ui, theme, &NavItem { icon, label, selected: is_sel, enabled: true, trailing: None }, compact);
             if is_sel {

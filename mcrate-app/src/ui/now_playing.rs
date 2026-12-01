@@ -39,7 +39,16 @@ const TOGGLE_INSET_TOP: f32 = 16.0;
 /// 0,05 задан для пикселей, и на шкале 0..1 пружина «замирала» бы, не дойдя 5% до цели.
 const SPRING_SCALE: f32 = 100.0;
 
-/// Где лежат карточка экрана и две её области в этом кадре.
+/// Ширина ручки разделителя в физических пикселях. Нечётная, чтобы у неё была своя средняя линия пикселей:
+/// тогда ручка и тонкая линия-шов встают на одну ось (иначе они расходятся на полпикселя, а на масштабе 125–150 % и больше).
+const GRIP_WIDTH_PX: f32 = 5.0;
+
+/// Середина физического пикселя, в который попадает `x` (в логических единицах egui).
+fn pixel_center(x: f32, pixels_per_point: f32) -> f32 {
+    ((x * pixels_per_point).floor() + 0.5) / pixels_per_point
+}
+
+/// Где лежит карточка экрана и две её области в этом кадре.
 /// Страница считает их один раз, а рисует либо сама (обычные темы), либо стеклянный слой
 /// поверх страницы (Liquid Glass): стекло должно лежать НАД страницей, иначе ему нечего преломлять.
 #[derive(Clone, Copy, Debug)]
@@ -304,7 +313,8 @@ impl McrateApp {
                     let y = layout.lyrics.top();
                     [pos2(layout.card.left() + inset, y), pos2(layout.card.right() - inset, y)]
                 } else {
-                    let x = layout.lyrics.left();
+                    // Та же ось, что у ручки (см. ниже): шов и ручка стоят строго друг над другом.
+                    let x = pixel_center(layout.lyrics.left(), ui.ctx().pixels_per_point());
                     [pos2(x, layout.card.top() + inset), pos2(x, lyrics_rect.bottom())]
                 };
                 ui.painter().with_clip_rect(clip).line_segment(line, seam);
@@ -315,8 +325,10 @@ impl McrateApp {
         if let Some(divider) = layout.divider {
             let p = &theme.palette;
             let color = with_alpha(p.on_surface_variant.lerp_to_gamma(p.primary, grip_hot), (110.0 + 110.0 * grip_hot) as u8);
-            let grip = Rect::from_center_size(divider.center(), vec2(4.0, 36.0 + 20.0 * grip_hot));
-            ui.painter().rect_filled(grip, 2.0, color);
+            let ppp = ui.ctx().pixels_per_point();
+            let axis = pixel_center(divider.center().x, ppp);
+            let grip = Rect::from_center_size(pos2(axis, divider.center().y), vec2(GRIP_WIDTH_PX / ppp, 36.0 + 20.0 * grip_hot));
+            ui.painter().rect_filled(grip, GRIP_WIDTH_PX / ppp / 2.0, color);
         }
 
         let lyrics_open = self.np.lyrics_open;
@@ -565,6 +577,19 @@ mod tests {
         assert!((tiny.lyrics.width() - RIGHT_MIN).abs() < 0.01);
         let huge = np_layout(body(1100.0, 600.0), 1.0, 1300.0, 1.0);
         assert!((huge.left.width() - LEFT_MIN).abs() < 0.01);
+    }
+
+    #[test]
+    fn grip_and_seam_share_one_pixel_axis() {
+        // Ось лежит на середине пикселя, а ручка в нечётное число пикселей шириной: её края ложатся ровно на границы пикселей.
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            for x in [700.0_f32, 700.3, 700.5, 700.9] {
+                let axis = pixel_center(x, ppp);
+                assert!((axis - x).abs() <= 0.5 / ppp + 1e-4, "ось уехала от разделителя");
+                let left_px = (axis - GRIP_WIDTH_PX / ppp / 2.0) * ppp;
+                assert!((left_px - left_px.round()).abs() < 1e-3, "край ручки не на границе пикселя: ppp {ppp}, x {x}");
+            }
+        }
     }
 
     #[test]

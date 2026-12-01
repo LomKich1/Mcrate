@@ -235,6 +235,7 @@ mod tests {
             artists: vec![],
             duration_secs: 1,
             cover_url: cover.map(str::to_string),
+            ..Default::default()
         }
     }
 

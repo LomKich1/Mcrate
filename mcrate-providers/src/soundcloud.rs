@@ -5,6 +5,9 @@
 //! платную подписку Artist Pro, поэтому для личного плеера он не подходит.
 //! SoundCloud может в любой момент изменить или закрыть этот доступ.
 //!
+//! Без аккаунта работают поиск, воспроизведение, страницы авторов и похожие треки. Вход в аккаунт идёт по токену
+//! `oauth_token` с сайта (`login_with_token`): он идёт только на адреса soundcloud.com и в сообщения об ошибках не попадает.
+//!
 //! Что берём из поиска: только треки с policy=ALLOW (полное воспроизведение).
 //! Треки с policy=SNIP (30-секундные превью) не показываем.
 
@@ -13,7 +16,9 @@ use std::path::PathBuf;
 use std::sync::Mutex; // Mutex = «замок»: данные одновременно меняет только один поток
 
 use async_trait::async_trait;
-use mcrate_core::{MusicProvider, ProviderError, ProviderKind, ProviderResult, StreamSource, Track};
+use mcrate_core::{
+    AlbumKind, AlbumRef, ArtistInfo, ArtistRef, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track,
+};
 use reqwest::Url;
 use serde_json::Value; // Value = «любой JSON»
 
@@ -75,8 +80,23 @@ impl TrackCache {
     }
 }
 
+/// Адрес API сайта.
+const API_BASE: &str = "https://api-v2.soundcloud.com";
+/// Сколько страниц каталога автора читаем (по `PAGE_LIMIT` треков): у огромных каталогов хвост не нужен, а запросов было бы десятки.
+const CATALOG_PAGES: usize = 10;
+/// Сколько элементов просим на страницу.
+const PAGE_LIMIT: &str = "100";
+/// Сколько треков плейлиста сервис отдаёт за один запрос «по списку id».
+const IDS_CHUNK: usize = 50;
+
 pub struct SoundCloudProvider {
     client: reqwest::Client,
+    /// Адрес API; своим он бывает только в тестах (маленький сервер на своём компьютере).
+    api_base: String,
+    /// Токен входа в аккаунт (`None` = без входа). Идёт только на адреса SoundCloud, в сообщения об ошибках не попадает.
+    token: Mutex<Option<String>>,
+    /// Id аккаунта, под которым вошли (нужен для списка его подписок); узнаётся при входе или первым запросом «кто я».
+    account_id: Mutex<Option<String>>,
     format: StreamFormat,
     client_id: Mutex<Option<String>>, // добытый client_id (None = ещё не добывали)
     client_id_file: Option<PathBuf>,  // где хранить client_id между запусками (None = не хранить)
@@ -93,6 +113,9 @@ impl SoundCloudProvider {
     pub fn with_format(format: StreamFormat) -> ProviderResult<Self> {
         Ok(Self {
             client: build_client()?,
+            api_base: API_BASE.to_string(),
+            token: Mutex::new(None),
+            account_id: Mutex::new(None),
             format,
             client_id: Mutex::new(None),
             client_id_file: None,
@@ -174,29 +197,150 @@ impl SoundCloudProvider {
         Ok(id)
     }
 
-    /// GET-запрос с client_id, ответ как JSON. Если SoundCloud ответил 401 или 403, client_id
-    /// мог устареть (он периодически меняется): добываем новый и пробуем ещё раз.
+    /// GET-запрос с client_id (и с токеном входа, если он есть), ответ как JSON. Если SoundCloud ответил 401 или 403,
+    /// client_id мог устареть (он периодически меняется): добываем новый и пробуем ещё раз.
     async fn get_json(&self, base: &str, params: &[(&str, &str)]) -> ProviderResult<Value> {
+        let token = self.token.lock().unwrap().clone();
+        self.get_json_as(base, params, token.as_deref()).await
+    }
+
+    /// То же, но с заданным токеном: так проверяют токен до того, как его сохранят.
+    async fn get_json_as(&self, base: &str, params: &[(&str, &str)], token: Option<&str>) -> ProviderResult<Value> {
+        let body = self.request_text(reqwest::Method::GET, base, params, token).await?;
+        serde_json::from_str(&body).map_err(|e| ProviderError::UnexpectedResponse(format!("ответ не похож на JSON: {e}")))
+    }
+
+    /// Запрос любым методом; тело успешного ответа как текст. Про устаревший client_id и недействительный токен см. `get_json`.
+    async fn request_text(&self, method: reqwest::Method, base: &str, params: &[(&str, &str)], token: Option<&str>) -> ProviderResult<String> {
         for attempt in 0..2 {
             let id = self.client_id().await?;
-            let mut all: Vec<(&str, &str)> = params.to_vec(); // копия списка параметров
-            all.push(("client_id", id.as_str()));
             // parse_with_params сам кодирует русские буквы и пробелы
-            let url = Url::parse_with_params(base, &all).map_err(|e| ProviderError::UnexpectedResponse(format!("плохой адрес: {e}")))?;
+            let mut url = Url::parse_with_params(base, params).map_err(|e| ProviderError::UnexpectedResponse(format!("плохой адрес: {e}")))?;
+            set_client_id(&mut url, &id); // у адреса «следующей страницы» свой client_id уже может быть: заменяем
 
-            let resp = self.client.get(url).send().await.map_err(net_err)?;
+            let mut request = self.client.request(method.clone(), url.clone());
+            if let Some(token) = token.filter(|_| self.is_trusted_host(&url)) {
+                request = request.header("Authorization", format!("OAuth {token}"));
+            }
+            let resp = request.send().await.map_err(net_err)?;
             let status = resp.status();
             if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 {
                 self.forget_client_id(); // забываем старый (и в файле), на втором круге добудем новый
                 continue;
             }
+            if status.as_u16() == 401 && token.is_some() {
+                return Err(ProviderError::NotAuthorized); // client_id свежий, значит не принят токен
+            }
             let body = resp.text().await.map_err(net_err)?;
             if !status.is_success() {
                 return Err(ProviderError::Network(format!("код {status}: {}", short(&body, 150))));
             }
-            return serde_json::from_str(&body).map_err(|e| ProviderError::UnexpectedResponse(format!("ответ не похож на JSON: {e}")));
+            return Ok(body);
         }
         Err(ProviderError::NotAuthorized) // сюда не доходим, но Rust требует «выход» после цикла
+    }
+
+    /// Токен можно отправлять только самому SoundCloud (и тестовому серверу, если адрес API подменён).
+    fn is_trusted_host(&self, url: &Url) -> bool {
+        let host = url.host_str().unwrap_or("");
+        let own = Url::parse(&self.api_base).ok().and_then(|u| u.host_str().map(str::to_owned));
+        host == "soundcloud.com" || host.ends_with(".soundcloud.com") || own.as_deref() == Some(host)
+    }
+
+    fn api(&self, path: &str) -> String {
+        format!("{}{path}", self.api_base)
+    }
+
+    /// Разбирает треки из списка JSON и запоминает данные об их потоках (без этого `get_stream` их не найдёт).
+    /// Повторы по id убираются, порядок сохраняется.
+    fn collect_tracks(&self, items: &[Value]) -> Vec<Track> {
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut found = Vec::new();
+        for item in items {
+            if let Some((track, cached)) = parse_item(item)
+                && !tracks.iter().any(|t| t.id == track.id)
+            {
+                found.push((track.id.clone(), cached));
+                tracks.push(track);
+            }
+        }
+        // Замок берём ПОСЛЕ последнего .await и сразу отпускаем
+        let mut cache = self.cache.lock().unwrap();
+        for (id, cached) in found {
+            cache.insert(id, cached);
+        }
+        tracks
+    }
+
+    /// Одна страница списка: `collection` как есть и адрес следующей страницы (если есть).
+    async fn get_page(&self, base: &str, params: &[(&str, &str)]) -> ProviderResult<(Vec<Value>, Option<String>)> {
+        let json = self.get_json(base, params).await?;
+        let items = json["collection"]
+            .as_array()
+            .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет списка collection".to_string()))?
+            .clone();
+        let next = json["next_href"].as_str().filter(|n| !n.is_empty()).map(str::to_owned);
+        Ok((items, next))
+    }
+
+    /// Сырые элементы списка с несколькими страницами (не больше `CATALOG_PAGES`).
+    async fn get_pages(&self, path: &str) -> ProviderResult<Vec<Value>> {
+        let (mut all, mut next) = self.get_page(&self.api(path), &[("limit", PAGE_LIMIT), ("linked_partitioning", "1")]).await?;
+        for _ in 1..CATALOG_PAGES {
+            let Some(href) = next.take() else { break };
+            let (items, more) = self.get_page(&href, &[]).await?;
+            all.extend(items);
+            next = more;
+        }
+        Ok(all)
+    }
+
+    /// Вход по токену из браузера (значение `oauth_token` с сайта soundcloud.com). Токен проверяется запросом «кто я»;
+    /// пока проверка не прошла, прежнее состояние входа не меняется. Возвращает аккаунт, под которым вошли.
+    pub async fn login_with_token(&self, raw_token: &str) -> ProviderResult<ArtistInfo> {
+        let token = normalize_token(raw_token).ok_or(ProviderError::NotAuthorized)?;
+        let json = self.get_json_as(&self.api("/me"), &[], Some(&token)).await?;
+        let me = parse_user(&json).ok_or_else(|| ProviderError::UnexpectedResponse("в ответе «я» нет аккаунта".to_string()))?;
+        *self.token.lock().unwrap() = Some(token);
+        *self.account_id.lock().unwrap() = Some(me.id.clone());
+        Ok(me)
+    }
+
+    /// Возвращает токен без проверки: при запуске его берут из хранилища секретов. Недействительный токен выяснится при первом запросе.
+    pub fn set_token(&self, raw_token: Option<&str>) {
+        *self.token.lock().unwrap() = raw_token.and_then(normalize_token);
+        *self.account_id.lock().unwrap() = None; // аккаунт мог смениться: узнаем заново
+    }
+
+    /// Выход из аккаунта.
+    pub fn logout(&self) {
+        *self.token.lock().unwrap() = None;
+        *self.account_id.lock().unwrap() = None;
+    }
+
+    /// Выполнен ли вход (токен задан; действителен ли он, неизвестно до запроса).
+    pub fn has_token(&self) -> bool {
+        self.token.lock().unwrap().is_some()
+    }
+
+    /// Аккаунт, под которым вошли. Без входа `NotAuthorized`.
+    pub async fn me(&self) -> ProviderResult<ArtistInfo> {
+        if !self.has_token() {
+            return Err(ProviderError::NotAuthorized);
+        }
+        let json = self.get_json(&self.api("/me"), &[]).await?;
+        let me = parse_user(&json).ok_or_else(|| ProviderError::UnexpectedResponse("в ответе «я» нет аккаунта".to_string()))?;
+        *self.account_id.lock().unwrap() = Some(me.id.clone());
+        Ok(me)
+    }
+
+    /// Id аккаунта: запомненный или, если токен задан без входа (из хранилища при запуске), по запросу «кто я».
+    async fn account_id(&self) -> ProviderResult<String> {
+        let known = self.account_id.lock().unwrap().clone();
+        match known {
+            Some(id) => Ok(id),
+            None => Ok(self.me().await?.id),
+        }
     }
 }
 
@@ -207,25 +351,11 @@ impl MusicProvider for SoundCloudProvider {
     }
 
     async fn search(&self, query: &str) -> ProviderResult<Vec<Track>> {
-        let json = self.get_json("https://api-v2.soundcloud.com/search/tracks", &[("q", query), ("limit", "30")]).await?;
+        let json = self.get_json(&self.api("/search/tracks"), &[("q", query), ("limit", "30")]).await?;
         let items = json["collection"]
             .as_array()
             .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе поиска нет списка collection".to_string()))?;
-
-        let mut tracks = Vec::new();
-        let mut found = Vec::new();
-        for item in items {
-            if let Some((track, cached)) = parse_item(item) {
-                found.push((track.id.clone(), cached));
-                tracks.push(track);
-            }
-        }
-        // Замок берём ПОСЛЕ последнего .await и сразу отпускаем
-        let mut cache = self.cache.lock().unwrap();
-        for (id, cached) in found {
-            cache.insert(id, cached);
-        }
-        Ok(tracks)
+        Ok(self.collect_tracks(items))
     }
 
     async fn get_stream(&self, track: &Track) -> ProviderResult<StreamSource> {
@@ -250,6 +380,193 @@ impl MusicProvider for SoundCloudProvider {
     async fn set_like(&self, _track: &Track, _liked: bool) -> ProviderResult<()> {
         Err(ProviderError::Unsupported) // без входа в аккаунт лайкать нельзя
     }
+
+    async fn search_artists(&self, query: &str) -> ProviderResult<Vec<ArtistInfo>> {
+        let json = self.get_json(&self.api("/search/users"), &[("q", query), ("limit", "20")]).await?;
+        let items = json["collection"]
+            .as_array()
+            .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе поиска авторов нет списка collection".to_string()))?;
+        Ok(items.iter().filter_map(parse_user).collect())
+    }
+
+    async fn artist(&self, artist_id: &str) -> ProviderResult<ArtistInfo> {
+        let id = numeric_id(artist_id)?;
+        let json = self.get_json(&self.api(&format!("/users/{id}")), &[]).await?;
+        parse_user(&json).ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет автора".to_string()))
+    }
+
+    async fn artist_playlists(&self, artist_id: &str) -> ProviderResult<Vec<PlaylistInfo>> {
+        let id = numeric_id(artist_id)?;
+        // Альбомы и обычные плейлисты лежат в разных списках; если один не ответил, показываем хотя бы другой.
+        let albums = self.get_page(&self.api(&format!("/users/{id}/albums")), &[("limit", "50")]).await;
+        let sets = self.get_page(&self.api(&format!("/users/{id}/playlists_without_albums")), &[("limit", "50")]).await;
+        let (albums, sets) = match (albums, sets) {
+            (Err(e), Err(_)) => return Err(e),
+            (a, s) => (a.map(|p| p.0).unwrap_or_default(), s.map(|p| p.0).unwrap_or_default()),
+        };
+        let mut out: Vec<PlaylistInfo> = Vec::new();
+        for (items, kind) in [(&albums, AlbumKind::Album), (&sets, AlbumKind::Playlist)] {
+            for info in items.iter().filter_map(|i| parse_playlist(i, kind)) {
+                if !out.iter().any(|seen| seen.id == info.id) {
+                    out.push(info);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn artist_top_tracks(&self, artist_id: &str) -> ProviderResult<Vec<Track>> {
+        let id = numeric_id(artist_id)?;
+        let (items, _) = self.get_page(&self.api(&format!("/users/{id}/toptracks")), &[("limit", "20")]).await?;
+        Ok(self.collect_tracks(&items))
+    }
+
+    async fn artist_tracks(&self, artist_id: &str) -> ProviderResult<Vec<Track>> {
+        let id = numeric_id(artist_id)?;
+        let mut items = self.get_pages(&format!("/users/{id}/tracks")).await?;
+        // Порядок «от нового к старому» не оставляем на совести сервиса: сортируем по дате выхода сами (стабильно).
+        items.sort_by(|a, b| item_date(b).cmp(item_date(a)));
+        Ok(self.collect_tracks(&items))
+    }
+
+    async fn playlist_tracks(&self, playlist_id: &str) -> ProviderResult<Vec<Track>> {
+        let id = numeric_id(playlist_id)?;
+        let json = self.get_json(&self.api(&format!("/playlists/{id}")), &[]).await?;
+        let listed = json["tracks"]
+            .as_array()
+            .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе плейлиста нет списка tracks".to_string()))?;
+        // Сервис отдаёт полные данные только про первые треки, у остальных только id: их докачиваем пачками.
+        let stubs = stub_ids(listed);
+        let mut fetched: Vec<Value> = Vec::new();
+        for chunk in stubs.chunks(IDS_CHUNK) {
+            let ids = chunk.join(",");
+            let page = self.get_json(&self.api("/tracks"), &[("ids", ids.as_str())]).await?;
+            if let Some(list) = page.as_array() {
+                fetched.extend(list.iter().cloned());
+            }
+        }
+        Ok(self.collect_tracks(&fill_stubs(listed, &fetched)))
+    }
+
+    async fn followings(&self) -> ProviderResult<Vec<ArtistInfo>> {
+        let me = self.account_id().await?; // без входа сразу NotAuthorized, без единого запроса
+        let items = self.get_pages(&format!("/users/{me}/followings")).await?;
+        Ok(items.iter().filter_map(parse_user).collect())
+    }
+
+    async fn set_follow(&self, artist_id: &str, follow: bool) -> ProviderResult<()> {
+        let id = numeric_id(artist_id)?;
+        let token = self.token.lock().unwrap().clone().ok_or(ProviderError::NotAuthorized)?;
+        let method = if follow { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+        // Ответ нужен только как «получилось»: тело (профиль автора или пустое) не разбираем.
+        self.request_text(method, &self.api(&format!("/me/followings/{id}")), &[], Some(&token)).await.map(|_| ())
+    }
+
+    async fn similar_tracks(&self, track: &Track) -> ProviderResult<Vec<Track>> {
+        if track.provider != ProviderKind::SoundCloud {
+            return Err(ProviderError::Unsupported);
+        }
+        let id = numeric_id(&track.id)?;
+        let (items, _) = self.get_page(&self.api(&format!("/tracks/{id}/related")), &[("limit", "30")]).await?;
+        // Сам исходный трек в «похожих» не нужен.
+        Ok(self.collect_tracks(&items).into_iter().filter(|t| t.id != track.id).collect())
+    }
+}
+
+/// Идентификатор SoundCloud это число; всё остальное в адрес не подставляем (чтобы из id нельзя было сделать другой путь).
+fn numeric_id(id: &str) -> ProviderResult<&str> {
+    if !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit()) {
+        Ok(id)
+    } else {
+        Err(ProviderError::UnexpectedResponse(format!("«{}» не похоже на id SoundCloud", short(id, 30))))
+    }
+}
+
+/// Ставит в адрес `client_id`, заменяя прежний: адрес следующей страницы от сервиса может уже содержать свой.
+fn set_client_id(url: &mut Url, id: &str) {
+    let kept: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| k != "client_id").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let mut pairs = url.query_pairs_mut();
+    pairs.clear();
+    pairs.extend_pairs(kept.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    pairs.append_pair("client_id", id);
+}
+
+/// Приводит вставленный пользователем токен к чистому виду: без пробелов, кавычек и приставки `OAuth `.
+/// `None`, если после этого не осталось ничего похожего на токен.
+fn normalize_token(raw: &str) -> Option<String> {
+    let t = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    // Приставка `OAuth` (как в заголовке запроса) отбрасывается, если за ней пробел или конец строки: «OAuth» одно не токен.
+    let t = match t.get(..5) {
+        Some(head) if head.eq_ignore_ascii_case("oauth") && t[5..].chars().next().is_none_or(char::is_whitespace) => t[5..].trim(),
+        _ => t,
+    };
+    let valid = !t.is_empty() && t.len() <= 300 && t.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
+    valid.then(|| t.to_string())
+}
+
+/// Дата, по которой упорядочиваем каталог: как на сайте, сначала `display_date`, потом дата релиза, потом загрузки.
+/// Строки ISO 8601 сравниваются как текст правильно. Нет даты: пустая строка (такие уходят в конец).
+fn item_date(item: &Value) -> &str {
+    ["display_date", "release_date", "created_at"].iter().filter_map(|k| item[k].as_str()).find(|d| !d.is_empty()).unwrap_or("")
+}
+
+/// Id треков плейлиста, у которых в ответе только id (нет названия): их надо запросить отдельно.
+fn stub_ids(listed: &[Value]) -> Vec<String> {
+    listed.iter().filter(|t| t["title"].is_null()).filter_map(|t| t["id"].as_u64()).map(|id| id.to_string()).collect()
+}
+
+/// Список плейлиста с подставленными полными данными вместо заглушек; порядок плейлиста сохраняется.
+/// Заглушка, которую сервис не вернул (удалён, закрыт), пропускается.
+fn fill_stubs(listed: &[Value], fetched: &[Value]) -> Vec<Value> {
+    listed
+        .iter()
+        .filter_map(|t| {
+            if !t["title"].is_null() {
+                return Some(t.clone());
+            }
+            let id = t["id"].as_u64()?;
+            fetched.iter().find(|f| f["id"].as_u64() == Some(id)).cloned()
+        })
+        .collect()
+}
+
+/// Автор из JSON пользователя. `None`, если нет id или имени.
+fn parse_user(item: &Value) -> Option<ArtistInfo> {
+    let id = item["id"].as_u64()?.to_string();
+    let name = ["username", "full_name"].iter().filter_map(|k| item[k].as_str()).map(str::trim).find(|n| !n.is_empty())?;
+    let avatar_url = item["avatar_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|url| (url.starts_with("https://") || url.starts_with("http://")) && !url.contains("default_avatar"))
+        .map(|url| url.replacen("-large.", COVER_SIZE_SUFFIX, 1));
+    Some(ArtistInfo {
+        provider: ProviderKind::SoundCloud,
+        id,
+        name: name.to_string(),
+        avatar_url,
+        followers: item["followers_count"].as_u64(),
+        track_count: item["track_count"].as_u64().map(|n| n as u32),
+    })
+}
+
+/// Плейлист или альбом из JSON. `kind` задаёт список, из которого он пришёл; `is_album` в самом ответе его уточняет.
+fn parse_playlist(item: &Value, kind: AlbumKind) -> Option<PlaylistInfo> {
+    let id = item["id"].as_u64()?.to_string();
+    let title = item["title"].as_str().map(str::trim).filter(|t| !t.is_empty())?;
+    let kind = if item["is_album"].as_bool() == Some(true) { AlbumKind::Album } else { kind };
+    let cover_url = item["artwork_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .map(|url| url.replacen("-large.", COVER_SIZE_SUFFIX, 1));
+    Some(PlaylistInfo {
+        provider: ProviderKind::SoundCloud,
+        id,
+        title: title.to_string(),
+        kind,
+        track_count: item["track_count"].as_u64().unwrap_or(0) as u32,
+        cover_url,
+    })
 }
 
 /// Превращает один найденный трек из JSON в наш Track. None = трек нам не подходит.
@@ -277,9 +594,34 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
         artists: artist.map(|a| vec![a.to_string()]).unwrap_or_default(),
         duration_secs: (item["duration"].as_u64().unwrap_or(0) / 1000) as u32, // в JSON миллисекунды
         cover_url: parse_cover_url(item),
+        artist_refs: parse_artist_refs(item, artist),
+        album: parse_album(item),
+        genres: parse_genres(item),
     };
     let cached = CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string() };
     Some((track, cached))
+}
+
+/// Автор со ссылкой на страницу: показываем имя из метаданных (или имя загрузившего), а id берём у загрузившего:
+/// на SoundCloud у «исполнителя из метаданных» своей страницы нет, страница есть у аккаунта, с которого залит трек.
+/// Строку исполнителей по запятым не делим: «А, Б» у SoundCloud бывает и названием группы. Без id получается пустой список.
+fn parse_artist_refs(item: &Value, display_name: Option<&str>) -> Vec<ArtistRef> {
+    let Some(id) = item["user"]["id"].as_u64() else { return Vec::new() };
+    let Some(name) = display_name else { return Vec::new() };
+    vec![ArtistRef::new(name, ProviderKind::SoundCloud, Some(id.to_string()))]
+}
+
+/// Альбом из метаданных издателя. В ответе нет id альбома (только название), поэтому `id` пуст:
+/// открыть такой альбом можно только поиском по названию.
+fn parse_album(item: &Value) -> Option<AlbumRef> {
+    let meta = &item["publisher_metadata"];
+    let title = ["album_title", "release_title"].iter().filter_map(|k| meta[k].as_str()).map(str::trim).find(|t| !t.is_empty())?;
+    Some(AlbumRef { provider: ProviderKind::SoundCloud, id: String::new(), title: title.to_string(), kind: AlbumKind::Album })
+}
+
+/// Жанр: одно поле `genre` (пустое и пробельное считаются отсутствием).
+fn parse_genres(item: &Value) -> Vec<String> {
+    item["genre"].as_str().map(str::trim).filter(|g| !g.is_empty()).map(|g| vec![g.to_string()]).unwrap_or_default()
 }
 
 /// Размер картинки, который просим у SoundCloud вместо стандартных 100 на 100 (`-large`): хватает и для большой
@@ -430,6 +772,34 @@ mod tests {
     }
 
     #[test]
+    fn artist_album_and_genre_are_parsed() {
+        let mut item = sample("ALLOW");
+        item["user"]["id"] = json!(777u64);
+        item["genre"] = json!(" Rock ");
+        item["publisher_metadata"]["album_title"] = json!("Группа крови");
+        let (track, _) = parse_item(&item).unwrap();
+        assert_eq!(track.artist_refs, [ArtistRef::new("Кино", ProviderKind::SoundCloud, Some("777".into()))]);
+        assert_eq!(track.genres, ["Rock"]);
+        let album = track.album.unwrap();
+        assert_eq!((album.title.as_str(), album.id.as_str(), album.kind), ("Группа крови", "", AlbumKind::Album));
+    }
+
+    #[test]
+    fn missing_artist_album_and_genre_leave_everything_empty() {
+        let (track, _) = parse_item(&sample("ALLOW")).unwrap(); // в образце нет ни user.id, ни альбома, ни жанра
+        assert!(track.artist_refs.is_empty() && track.album.is_none() && track.genres.is_empty());
+        let mut item = sample("ALLOW");
+        item["user"]["id"] = json!(1u64);
+        item["user"]["username"] = json!("");
+        item["publisher_metadata"] = json!({ "album_title": "  ", "release_title": "Релиз" });
+        item["genre"] = json!("   ");
+        let (track, _) = parse_item(&item).unwrap();
+        assert!(track.artist_refs.is_empty(), "без имени ссылку на автора не строим: показывать нечего");
+        assert_eq!(track.album.unwrap().title, "Релиз", "пустой album_title пропускается, берётся release_title");
+        assert!(track.genres.is_empty());
+    }
+
+    #[test]
     fn cover_is_artwork_in_big_size() {
         let (track, _) = parse_item(&sample("ALLOW")).unwrap();
         assert_eq!(track.cover_url.as_deref(), Some("https://i1.sndcdn.com/artworks-000111-abc-t500x500.jpg"));
@@ -567,4 +937,294 @@ mod tests {
         assert_eq!(second.unwrap(), "a".repeat(32));
         assert_eq!(fetches.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
+
+    // ---- авторы, плейлисты, похожие, вход по токену ----
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    /// Крошечный HTTP-сервер на своём компьютере: на i-е соединение отвечает i-м телом, запросы запоминает целиком (с заголовками).
+    fn serve(bodies: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                log.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), seen)
+    }
+
+    fn provider_at(base: &str) -> SoundCloudProvider {
+        let mut p = SoundCloudProvider::new().unwrap();
+        p.api_base = base.to_string();
+        *p.client_id.lock().unwrap() = Some("a".repeat(32)); // чтобы не идти за client_id на настоящий сайт
+        p
+    }
+
+    /// Трек в JSON: образец из `sample` с другим id, названием и датой.
+    fn track_json(id: u64, date: &str) -> Value {
+        let mut item = sample("ALLOW");
+        item["id"] = json!(id);
+        item["title"] = json!(format!("Трек {id}"));
+        item["display_date"] = json!(date);
+        item
+    }
+
+    fn ids(tracks: &[Track]) -> Vec<&str> {
+        tracks.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+        request.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+    }
+
+    #[tokio::test]
+    async fn artist_catalog_is_paged_deduplicated_and_newest_first() {
+        // Вторая страница приходит по адресу `next_href`, в котором уже есть чужой client_id.
+        let page2 = json!({ "collection": [track_json(2, "2021-05-01T00:00:00Z"), track_json(3, "2022-01-01T00:00:00Z")], "next_href": null });
+        let (base2, seen2) = serve(vec![page2.to_string()]);
+        let page1 = json!({
+            "collection": [track_json(1, "2020-01-01T00:00:00Z"), track_json(3, "2022-01-01T00:00:00Z")],
+            "next_href": format!("{base2}/users/5/tracks?offset=2&limit=100&client_id=OLDOLD")
+        });
+        let (base1, seen1) = serve(vec![page1.to_string()]);
+        let p = provider_at(&base1);
+
+        let tracks = p.artist_tracks("5").await.unwrap();
+        assert_eq!(ids(&tracks), ["3", "2", "1"], "от нового к старому, повтор (3) убран");
+
+        let first = seen1.lock().unwrap()[0].clone();
+        assert!(first.starts_with("GET /users/5/tracks?"), "{first}");
+        assert!(first.contains("limit=100") && first.contains("linked_partitioning=1"));
+        let second = seen2.lock().unwrap()[0].clone();
+        assert!(second.contains("offset=2"), "{second}");
+        assert_eq!(second.matches("client_id=").count(), 1, "прежний client_id заменён нашим");
+        assert!(second.contains(&format!("client_id={}", "a".repeat(32))));
+        // Треки из каталога можно воспроизводить: данные о потоках запомнены.
+        assert!(p.cache.lock().unwrap().get("3").is_some());
+    }
+
+    #[tokio::test]
+    async fn token_is_sent_to_the_service_but_not_to_other_hosts() {
+        // Первая страница на адресе API (127.0.0.1), следующая на другом имени (localhost): токен туда уходить не должен.
+        let (other, seen_other) = serve(vec![json!({ "collection": [], "next_href": null }).to_string()]);
+        let other = other.replace("127.0.0.1", "localhost");
+        let page1 = json!({ "collection": [track_json(1, "2020-01-01T00:00:00Z")], "next_href": format!("{other}/users/5/tracks?offset=1") });
+        let (base, seen) = serve(vec![page1.to_string()]);
+        let p = provider_at(&base);
+        p.set_token(Some(" \"OAuth 2-12345-678-abcDEF\" "));
+        assert!(p.has_token());
+
+        p.artist_tracks("5").await.unwrap();
+        let own = seen.lock().unwrap()[0].clone();
+        assert_eq!(header(&own, "authorization"), Some("OAuth 2-12345-678-abcDEF"), "{own}");
+        let foreign = seen_other.lock().unwrap()[0].clone();
+        assert!(header(&foreign, "authorization").is_none(), "токен ушёл на чужой адрес: {foreign}");
+    }
+
+    #[tokio::test]
+    async fn no_token_means_no_authorization_header() {
+        let (base, seen) = serve(vec![json!({ "id": 5, "username": "Кино" }).to_string()]);
+        let artist = provider_at(&base).artist("5").await.unwrap();
+        assert_eq!(artist.name, "Кино");
+        assert!(header(&seen.lock().unwrap()[0], "authorization").is_none());
+    }
+
+    #[tokio::test]
+    async fn login_checks_the_token_and_remembers_it_only_on_success() {
+        let (base, seen) = serve(vec![json!({ "id": 99, "username": "Я", "followers_count": 3 }).to_string()]);
+        let p = provider_at(&base);
+        assert!(matches!(p.me().await, Err(ProviderError::NotAuthorized)), "без входа «я» недоступно");
+
+        // Мусор вместо токена: отказ без единого запроса, вход не меняется.
+        assert!(matches!(p.login_with_token("не токен!").await, Err(ProviderError::NotAuthorized)));
+        assert!(matches!(p.login_with_token("   ").await, Err(ProviderError::NotAuthorized)));
+        assert!(!p.has_token() && seen.lock().unwrap().is_empty());
+
+        let me = p.login_with_token("OAuth 2-1-2-abc").await.unwrap();
+        assert_eq!((me.id.as_str(), me.name.as_str(), me.followers), ("99", "Я", Some(3)));
+        assert!(p.has_token());
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.starts_with("GET /me?"), "{request}");
+        assert_eq!(header(&request, "authorization"), Some("OAuth 2-1-2-abc"));
+
+        p.logout();
+        assert!(!p.has_token());
+    }
+
+    #[tokio::test]
+    async fn playlist_stubs_are_filled_in_playlist_order() {
+        let listed = json!({ "tracks": [track_json(1, "d"), { "id": 2u64, "kind": "track" }, { "id": 3u64, "kind": "track" }, { "id": 4u64, "kind": "track" }] });
+        // Сервис вернул заглушки в другом порядке и без четвёртого (удалён).
+        let fetched = json!([track_json(3, "d"), track_json(2, "d")]);
+        let (base, seen) = serve(vec![listed.to_string(), fetched.to_string()]);
+        let tracks = provider_at(&base).playlist_tracks("9").await.unwrap();
+        assert_eq!(ids(&tracks), ["1", "2", "3"]);
+        let ids_request = seen.lock().unwrap()[1].clone();
+        assert!(ids_request.starts_with("GET /tracks?") && ids_request.contains("ids=2%2C3%2C4"), "{ids_request}");
+    }
+
+    #[tokio::test]
+    async fn similar_tracks_skip_the_source_and_other_services() {
+        let body = json!({ "collection": [track_json(10, "d"), track_json(11, "d")] });
+        let (base, seen) = serve(vec![body.to_string()]);
+        let p = provider_at(&base);
+        let source = Track { id: "10".into(), provider: ProviderKind::SoundCloud, ..Default::default() };
+        assert_eq!(ids(&p.similar_tracks(&source).await.unwrap()), ["11"]);
+        assert!(seen.lock().unwrap()[0].starts_with("GET /tracks/10/related?"));
+
+        let foreign = Track { id: "10".into(), provider: ProviderKind::Vk, ..Default::default() };
+        assert!(matches!(p.similar_tracks(&foreign).await, Err(ProviderError::Unsupported)));
+    }
+
+    #[tokio::test]
+    async fn artist_playlists_merge_albums_and_sets_and_survive_one_failing_list() {
+        let albums = json!({ "collection": [{ "id": 1u64, "title": "Альбом", "track_count": 9u64, "is_album": true }] });
+        let sets = json!({ "collection": [
+            { "id": 2u64, "title": "Подборка", "track_count": 4u64, "artwork_url": "https://i1.sndcdn.com/artworks-x-large.jpg" },
+            { "id": 1u64, "title": "Альбом (повтор)", "track_count": 9u64 },
+            { "id": 3u64, "title": "   " }
+        ] });
+        let (base, _) = serve(vec![albums.to_string(), sets.to_string()]);
+        let list = provider_at(&base).artist_playlists("5").await.unwrap();
+        let summary: Vec<_> = list.iter().map(|p| (p.id.as_str(), p.kind, p.track_count)).collect();
+        assert_eq!(summary, [("1", AlbumKind::Album, 9), ("2", AlbumKind::Playlist, 4)]);
+        assert_eq!(list[1].cover_url.as_deref(), Some("https://i1.sndcdn.com/artworks-x-t500x500.jpg"));
+        assert_eq!(list[0].to_ref().kind, AlbumKind::Album);
+    }
+
+    #[tokio::test]
+    async fn non_numeric_ids_never_reach_the_network() {
+        let (base, seen) = serve(vec![]);
+        let p = provider_at(&base);
+        for bad in ["", "../me", "5/tracks", "5?x=1", "١٢٣"] {
+            assert!(matches!(p.artist(bad).await, Err(ProviderError::UnexpectedResponse(_))), "{bad}");
+            assert!(p.artist_tracks(bad).await.is_err());
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn artist_search_parses_users_and_skips_broken_ones() {
+        let body = json!({ "collection": [
+            { "id": 7u64, "username": " Кино ", "avatar_url": "https://i1.sndcdn.com/avatars-1-large.jpg", "followers_count": 1000u64, "track_count": 12u64 },
+            { "id": 8u64, "username": "", "full_name": "Полное имя", "avatar_url": "https://a/default_avatar_large.png" },
+            { "username": "без id" },
+            { "id": 9u64 }
+        ] });
+        let (base, seen) = serve(vec![body.to_string()]);
+        let found = provider_at(&base).search_artists("кино").await.unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].name.as_str(), found[0].followers, found[0].track_count), ("Кино", Some(1000), Some(12)));
+        assert_eq!(found[0].avatar_url.as_deref(), Some("https://i1.sndcdn.com/avatars-1-t500x500.jpg"));
+        assert_eq!((found[1].name.as_str(), found[1].avatar_url.clone()), ("Полное имя", None), "серый аватар по умолчанию не берём");
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.starts_with("GET /search/users?") && request.contains("q=%D0%BA%D0%B8%D0%BD%D0%BE"), "{request}");
+    }
+
+    #[test]
+    fn token_normalization() {
+        assert_eq!(normalize_token("  OAuth 2-1-2-abc  ").as_deref(), Some("2-1-2-abc"));
+        assert_eq!(normalize_token("oauth\t2-1-2-abc").as_deref(), Some("2-1-2-abc"));
+        assert_eq!(normalize_token("OAuthy-token").as_deref(), Some("OAuthy-token"), "приставкой считается только отдельное слово");
+        assert_eq!(normalize_token("\"2-1-2-abc\"").as_deref(), Some("2-1-2-abc"));
+        assert_eq!(normalize_token("2-1-2-abc_DEF.~+/=").as_deref(), Some("2-1-2-abc_DEF.~+/="));
+        for bad in ["", "   ", "OAuth ", "oauth", "\"OAuth\"", "два слова", "токен", "a\nb", &"x".repeat(301)] {
+            assert_eq!(normalize_token(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn client_id_is_replaced_not_duplicated() {
+        let mut url = Url::parse("https://api-v2.soundcloud.com/users/1/tracks?offset=5&client_id=old&limit=100").unwrap();
+        set_client_id(&mut url, "new");
+        assert_eq!(url.query(), Some("offset=5&limit=100&client_id=new"));
+        let mut bare = Url::parse("https://api-v2.soundcloud.com/me").unwrap();
+        set_client_id(&mut bare, "new");
+        assert_eq!(bare.query(), Some("client_id=new"));
+    }
+
+    #[test]
+    fn catalog_date_prefers_display_date_and_missing_goes_last() {
+        assert_eq!(item_date(&json!({ "display_date": "2024", "release_date": "2023", "created_at": "2022" })), "2024");
+        assert_eq!(item_date(&json!({ "display_date": "", "release_date": "2023" })), "2023");
+        assert_eq!(item_date(&json!({})), "");
+        let mut items = [json!({ "id": 1 }), json!({ "id": 2, "created_at": "2020" }), json!({ "id": 3, "created_at": "2021" })];
+        items.sort_by(|a, b| item_date(b).cmp(item_date(a)));
+        assert_eq!(items.iter().map(|i| i["id"].as_u64().unwrap()).collect::<Vec<_>>(), [3, 2, 1]);
+    }
+
+
+    // ---- подписки аккаунта ----
+
+    #[tokio::test]
+    async fn followings_use_the_account_id_and_page_through() {
+        let page2 = json!({ "collection": [{ "id": 3u64, "username": "В" }], "next_href": null });
+        let (base2, seen2) = serve(vec![page2.to_string()]);
+        let page1 = json!({
+            "collection": [{ "id": 1u64, "username": "А" }, { "id": 2u64, "username": "Б" }, { "username": "без id" }],
+            "next_href": format!("{base2}/users/99/followings?offset=3")
+        });
+        let (base, seen) = serve(vec![json!({ "id": 99u64, "username": "Я" }).to_string(), page1.to_string()]);
+        let p = provider_at(&base);
+        assert!(matches!(p.followings().await, Err(ProviderError::NotAuthorized)), "без входа запросов нет");
+        assert!(seen.lock().unwrap().is_empty());
+
+        p.set_token(Some("2-1-2-abc")); // токен из хранилища: id аккаунта ещё неизвестен, узнаётся запросом «кто я»
+        let list = p.followings().await.unwrap();
+        let got: Vec<&str> = list.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(got, ["1", "2", "3"], "автор без id пропущен");
+        let requests = seen.lock().unwrap().clone();
+        assert!(requests[0].starts_with("GET /me?") && requests[1].starts_with("GET /users/99/followings?"), "{requests:?}");
+        assert!(seen2.lock().unwrap()[0].contains("offset=3"));
+        // Второй раз «кто я» не спрашиваем: сервер больше ответов не даёт, а id запомнен.
+        assert_eq!(p.account_id.lock().unwrap().as_deref(), Some("99"));
+    }
+
+    #[tokio::test]
+    async fn follow_and_unfollow_use_put_and_delete_with_the_token() {
+        let (base, seen) = serve(vec!["{}".into(), String::new()]);
+        let p = provider_at(&base);
+        assert!(matches!(p.set_follow("5", true).await, Err(ProviderError::NotAuthorized)));
+        assert!(seen.lock().unwrap().is_empty(), "без входа запрос не уходит");
+
+        p.set_token(Some("2-1-2-abc"));
+        p.set_follow("5", true).await.unwrap();
+        p.set_follow("5", false).await.unwrap(); // пустое тело ответа тоже успех
+        let requests = seen.lock().unwrap().clone();
+        assert!(requests[0].starts_with("PUT /me/followings/5?"), "{}", requests[0]);
+        assert!(requests[1].starts_with("DELETE /me/followings/5?"), "{}", requests[1]);
+        assert!(requests.iter().all(|r| header(r, "authorization") == Some("OAuth 2-1-2-abc")));
+        assert!(matches!(p.set_follow("../me", true).await, Err(ProviderError::UnexpectedResponse(_))));
+    }
+
+    #[tokio::test]
+    async fn login_remembers_the_account_for_followings() {
+        let (base, seen) = serve(vec![
+            json!({ "id": 77u64, "username": "Я" }).to_string(),
+            json!({ "collection": [{ "id": 1u64, "username": "А" }], "next_href": null }).to_string(),
+        ]);
+        let p = provider_at(&base);
+        p.login_with_token("2-1-2-abc").await.unwrap();
+        assert_eq!(p.followings().await.unwrap().len(), 1);
+        assert!(seen.lock().unwrap()[1].starts_with("GET /users/77/followings?"));
+        p.logout();
+        assert!(p.account_id.lock().unwrap().is_none());
+    }
+
 }
