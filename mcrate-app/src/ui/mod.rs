@@ -14,6 +14,7 @@ pub(crate) mod layout;
 pub(crate) mod library;
 mod metrics;
 pub(crate) mod nav_history;
+pub(crate) mod panel_reveal;
 pub(crate) mod now_playing;
 pub(crate) mod player_bar;
 pub(crate) mod playlists;

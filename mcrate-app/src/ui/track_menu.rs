@@ -31,8 +31,8 @@ pub(super) const MENU_PADDING: i8 = 8;
 const ITEM_ICON_INSET: f32 = 16.0;
 /// Размер значка в пункте меню.
 const ITEM_ICON_SIZE: f32 = 20.0;
-/// Расстояние от левого края значка до начала подписи.
-const ITEM_LABEL_INSET: f32 = ITEM_ICON_INSET + ITEM_ICON_SIZE + 12.0;
+/// Расстояние от правого края значка до начала подписи.
+const ITEM_ICON_LABEL_GAP: f32 = 12.0;
 /// Зазор между кнопкой «три точки» и меню.
 const ANCHOR_GAP: f32 = 4.0;
 /// Прозрачность слоя наведения на пункте (Material 3: 8 % от 255); нажатие рисует `ripple`.
@@ -338,10 +338,33 @@ pub(super) fn glass_frame(theme: &Theme) -> Frame {
         .inner_margin(Margin::symmetric(0, MENU_PADDING))
 }
 
-/// Один пункт: слой наведения/нажатия, значок и подпись. Возвращает true, если по нему кликнули.
+/// Размеры пункта меню: у меню трека и у меню трея они разные.
+#[derive(Clone, Copy)]
+pub(super) struct ItemSize {
+    pub width: f32,
+    pub height: f32,
+    /// Размер значка.
+    pub icon: f32,
+    /// Отступ значка от левого края.
+    pub inset: f32,
+    /// Размер подписи; `None`: крупный основной текст темы (`TextRole::BodyLarge`).
+    pub text: Option<f32>,
+}
+
+impl ItemSize {
+    /// Размеры пункта в меню трека (Material 3).
+    pub(super) const TRACK: Self = Self { width: MENU_WIDTH, height: ITEM_HEIGHT, icon: ITEM_ICON_SIZE, inset: ITEM_ICON_INSET, text: None };
+}
+
+/// Один пункт меню трека: слой наведения/нажатия, значок и подпись. Возвращает true, если по нему кликнули.
 pub(super) fn menu_item(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str) -> bool {
+    menu_item_sized(ui, theme, icon, label, ItemSize::TRACK)
+}
+
+/// Пункт меню заданного размера (`menu_item` это он же с размерами меню трека).
+pub(super) fn menu_item_sized(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str, size: ItemSize) -> bool {
     let p = &theme.palette;
-    let (rect, resp) = ui.allocate_exact_size(vec2(MENU_WIDTH, ITEM_HEIGHT), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(size.width, size.height), Sense::click());
     // Liquid Glass: подсветка отступает от краёв меню и скруглена концентрично ему.
     let (plate, corner, hover) = if theme.glass_active() {
         let inset = f32::from(MENU_PADDING);
@@ -356,13 +379,13 @@ pub(super) fn menu_item(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str) -> 
         ui.painter().rect_stroke(plate, corner, Stroke::new(1.5, p.primary), StrokeKind::Inside);
     }
     ripple::state_layer(ui, theme, ui.painter(), &resp, plate, corner);
-    let icon_center = Pos2::new(rect.left() + ITEM_ICON_INSET + ITEM_ICON_SIZE / 2.0, rect.center().y);
-    icons::paint(theme, ui.painter(), icon, icon_center, ITEM_ICON_SIZE, p.on_surface_variant);
+    let icon_center = Pos2::new(rect.left() + size.inset + size.icon / 2.0, rect.center().y);
+    icons::paint(theme, ui.painter(), icon, icon_center, size.icon, p.on_surface_variant);
     ui.painter().text(
-        Pos2::new(rect.left() + ITEM_LABEL_INSET, rect.center().y),
+        Pos2::new(rect.left() + size.inset + size.icon + ITEM_ICON_LABEL_GAP, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(theme.text_size(TextRole::BodyLarge)),
+        FontId::proportional(size.text.unwrap_or_else(|| theme.text_size(TextRole::BodyLarge))),
         p.on_surface,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()

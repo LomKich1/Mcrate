@@ -5,3 +5,5 @@ members = ["mcrate-core", "mcrate-app", "mcrate-audio", "mcrate-providers", "mcr
 # Liquid Glass: копия egui_glass 0.2.0 (MIT) с кромкой из преломлённого фона (см. vendor/egui_glass/MCRATE.md)
 [patch.crates-io]
 egui_glass = { path = "vendor/egui_glass" }
+# Меню трея: окно без рамки и тени (копия egui-winit 0.37.0 с одной правкой, см. vendor/egui-winit/MCRATE.md)
+egui-winit = { path = "vendor/egui-winit" }
