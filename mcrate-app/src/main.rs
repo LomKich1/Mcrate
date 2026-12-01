@@ -10,6 +10,7 @@ mod covers; // хаб обложек: фоновая загрузка и пам�
 mod fonts;
 mod icons;
 mod media_keys;
+mod occlusion; // перекрыто ли окно другим окном целиком (интерфейс тогда не строится)
 mod platform;
 mod settings;
 mod single_instance;

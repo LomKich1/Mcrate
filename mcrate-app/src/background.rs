@@ -16,6 +16,9 @@
 //!
 //! Пока окно скрыто, никто не зовёт `ui`, а значит и `Controller::tick`, который забирает события движка. Его
 //! вызывает `background_logic` по таймеру (`HIDDEN_TICK`), пока окно скрыто.
+//!
+//! Окно, перекрытое другим окном целиком (`occlusion.rs`), ведёт себя так же, только eframe про него не знает и
+//! зовёт `ui` сам: `McrateApp::ui` сразу выходит, а `background_logic` тикает движок по таймеру (`COVERED_TICK`).
 
 use std::time::Duration;
 
@@ -29,14 +32,24 @@ use crate::ui::shortcuts::Shortcut;
 /// Как часто пробуждаем скрытое окно, чтобы забрать события движка и обновить подсказку иконки.
 const HIDDEN_TICK: Duration = Duration::from_millis(500);
 
+/// То же для окна, перекрытого другим окном. Короче, чем `HIDDEN_TICK`: у перекрытого окна eframe выводит пустой
+/// кадр на каждом проходе, и если перекрытие снимут без единого события окну (закрыли верхнее окно), на экране
+/// остаётся пустой кадр, пока не пройдёт следующий тик. Чем короче тик, тем меньше это заметно.
+const COVERED_TICK: Duration = Duration::from_millis(250);
+
 impl McrateApp {
     /// Всё, что должно работать независимо от того, видно ли окно. Вызывается из `App::logic` перед каждым кадром
     /// и, пока окно скрыто, по `request_repaint`.
-    pub(crate) fn background_logic(&mut self, ctx: &Context) {
+    pub(crate) fn background_logic(&mut self, ctx: &Context, frame: &eframe::Frame) {
         self.handle_close_request(ctx);
         self.run_background_commands(ctx);
         self.handle_relaunches(ctx);
         self.update_tray_tooltip();
+        if !self.hidden_to_tray {
+            // Перекрытие проверяем до `ui` в том же проходе: перекрытое окно `ui` пропустит. Скрытому в трей окну
+            // проверять нечего.
+            self.occlusion.poll(frame);
+        }
         if self.hidden_to_tray && self.tray_menu_is_open() {
             // Меню трея рисуется из `App::ui`, а у скрытого окна его не зовут: просим один кадр на каждый проход.
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
@@ -45,6 +58,10 @@ impl McrateApp {
             // Окно скрыто: `ui` не вызывается, движок опрашиваем сами и просим разбудить нас снова.
             self.ctl.tick();
             ctx.request_repaint_after(HIDDEN_TICK);
+        } else if self.occlusion.is_occluded() {
+            // Окно перекрыто: `ui` выйдет сразу и не опросит движок и не закажет следующий проход, делаем это здесь.
+            self.ctl.tick();
+            ctx.request_repaint_after(COVERED_TICK);
         }
     }
 
@@ -116,6 +133,7 @@ impl McrateApp {
     /// Возвращает окно из трея на передний план (и разворачивает, если оно было свёрнуто).
     fn show_from_tray(&mut self, ctx: &Context) {
         self.hidden_to_tray = false;
+        self.occlusion.reset(); // за время в трее перекрытие могло смениться: проверим заново
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);

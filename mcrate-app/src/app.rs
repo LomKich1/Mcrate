@@ -13,6 +13,7 @@ use mcrate_core::Track;
 use crate::controller::Controller;
 use crate::icons;
 use crate::media_keys::MediaKeys;
+use crate::occlusion::OcclusionWatch;
 use crate::settings::{Design, GraphicsSettings, PREFS_KEY, PaneFill, Preferences, STORAGE_KEY, ThemePreset, WindowBackdrop};
 use crate::single_instance::SingleInstance;
 use crate::theme::{Surface, Theme, glass, with_alpha};
@@ -202,6 +203,8 @@ pub struct McrateApp {
     pub tray_menu: Option<OpenTrayMenu>,
     /// Окно сейчас скрыто в трей (интерфейс не рисуется, работает только `App::logic`).
     pub hidden_to_tray: bool,
+    /// Окно перекрыто другим окном целиком: интерфейс не строится, как у окна в трее (см. `occlusion.rs`).
+    pub occlusion: OcclusionWatch,
     /// Пользователь выбрал «Выход» в меню иконки: закрытие окна больше не прячет его в трей.
     pub quitting: bool,
     /// Повторные запуски приложения и их пути (`single_instance.rs`; `None`: не Windows).
@@ -277,6 +280,7 @@ impl McrateApp {
             tray: Tray::new(&cc.egui_ctx),
             tray_menu: None,
             hidden_to_tray: false,
+            occlusion: OcclusionWatch::new(),
             quitting: false,
             relaunches: instance.listen(&cc.egui_ctx),
         }
@@ -555,11 +559,16 @@ fn filter_tracks(items: &[Track], query: &str) -> Vec<Track> {
 
 impl eframe::App for McrateApp {
     /// Работа, которая нужна и при скрытом окне: закрытие, трей, медиаклавиши (см. `background.rs`).
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.background_logic(ctx);
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.background_logic(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Окно перекрыто другим окном целиком: интерфейса всё равно не видно. Ничего не строим и не просим
+        // перерисовку; движок опрашивает и следующий проход заказывает `background_logic`.
+        if self.occlusion.is_occluded() {
+            return;
+        }
         let ctx = ui.ctx().clone();
         self.sync_theme(&ctx, frame);
         // «Размер текста» из настроек: масштаб всего интерфейса. Ставим только при изменении.
