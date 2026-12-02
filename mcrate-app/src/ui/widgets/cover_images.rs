@@ -75,6 +75,13 @@ pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: Corn
     true
 }
 
+/// Рисует готовую картинку (аватарку профиля) в `rect`. Картинка должна жить в одном и том же `Arc`: по его адресу ищется
+/// текстура в кэше контекста, а новый `Arc` на каждый кадр загружал бы текстуру заново.
+pub(crate) fn paint_image(ui: &Ui, rect: Rect, image: &Arc<CoverImage>, radius: CornerRadius) {
+    let texture = texture_id(ui.ctx(), image);
+    ui.painter().add(RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, cover_uv(rect)));
+}
+
 /// Текстура для картинки в этом контексте: из кэша, а если нет, загружаем.
 fn texture_id(ctx: &Context, image: &Arc<CoverImage>) -> TextureId {
     let cache = cache_of(ctx);

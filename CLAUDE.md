@@ -10,12 +10,12 @@
 Логика звука, очереди, кэша, хранения, сети и токенов живёт в крейтах и пишется с тестами; `mcrate-app` только подключает и рисует. Не хватает метода: добавь в движок, не обходи в UI. Если просьба идёт против этого, скажи до кода.
 
 ## Где что лежит
-- `mcrate-core`: общие типы, `MusicProvider`, `TokenStore`, лайки, плейлисты, история, пути.
+- `mcrate-core`: общие типы, `MusicProvider`, `TokenStore`, лайки, плейлисты, история, профиль (`profile.rs`: никнейм и дата создания, файл `profile.txt`), пути.
 - `mcrate-audio`: `PlaybackEngine` (контракт в комментариях `engine.rs`), очередь, кэш.
 - `mcrate-net`: HTTP, скачивание, HLS.
-- `mcrate-providers`: локальные файлы, SoundCloud, `covers.rs` (загрузка и разбор картинок обложек, кэш `%APPDATA%\Mcrate\covers`).
-- `mcrate-app/src`: `controller.rs` (связь с движком), `covers.rs` (хаб обложек: запросы, память), `theme/`, `ui/`.
-- `ui/widgets/`: одиночные виджеты; `ui/components/`: общие блоки; `ui/home/`, `ui/settings/`: экраны.
+- `mcrate-providers`: локальные файлы, SoundCloud, `covers.rs` (загрузка и разбор картинок обложек, кэш `%APPDATA%\Mcrate\covers`), `avatar.rs` (аватарка профиля: обрезка до квадрата 256 на 256, файл `avatar.png`).
+- `mcrate-app/src`: `controller.rs` (связь с движком), `account.rs` (состояние входа в SoundCloud; токен лежит в хранилище паролей Windows через `TokenStore`), `covers.rs` (хаб обложек: запросы, память), `theme/`, `ui/`.
+- `ui/widgets/`: одиночные виджеты; `ui/components/`: общие блоки; `ui/home/`, `ui/settings/`: экраны (профиль: `ui/settings/profile.rs`).
 - `vendor/egui_glass`: изменённая копия (см. `MCRATE.md` внутри).
 
 Стек: eframe/egui 0.37 (wgpu), egui_glass 0.2, material-colors, rodio 0.23, Rust 1.95+.

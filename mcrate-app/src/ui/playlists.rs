@@ -2,7 +2,7 @@
 //! Окно живёт в `McrateApp::playlist_dialog`; рисует и выполняет его `show_playlist_dialog` (раз за кадр).
 //! Экраны плейлистов лежат в `ui/collection.rs`.
 
-use super::components::{ConfirmDialog, DialogChoice, TextDialog, confirm_dialog, modal_card, text_dialog};
+use super::components::{ConfirmDialog, DialogChoice, NAME_MAX_CHARS, TextDialog, confirm_dialog, modal_card, text_dialog};
 use super::format::tracks_word;
 use super::ripple;
 use super::widgets::{ButtonKind, SegmentPos, collage_sample, dialog_button, playlist_cover, ripple_corner, segment_radius};
@@ -77,7 +77,7 @@ impl McrateApp {
 
     fn create_dialog(&mut self, ctx: &Context, theme: &Theme, mut text: String, then_add: Option<Track>) -> Option<PlaylistDialog> {
         let spec = TextDialog {
-            key: "playlist_create", title: "Новый плейлист", hint: "Название плейлиста", confirm_label: "Создать"
+            key: "playlist_create", title: "Новый плейлист", hint: "Название плейлиста", confirm_label: "Создать", max_chars: NAME_MAX_CHARS
         };
         match text_dialog(ctx, theme, &spec, &mut text) {
             Some(DialogChoice::Confirm) => {
@@ -94,7 +94,7 @@ impl McrateApp {
     fn rename_dialog(&mut self, ctx: &Context, theme: &Theme, id: u64, mut text: String) -> Option<PlaylistDialog> {
         let spec =
             TextDialog {
-                key: "playlist_rename", title: "Переименовать плейлист", hint: "Название плейлиста", confirm_label: "Сохранить"
+                key: "playlist_rename", title: "Переименовать плейлист", hint: "Название плейлиста", confirm_label: "Сохранить", max_chars: NAME_MAX_CHARS
             };
         match text_dialog(ctx, theme, &spec, &mut text) {
             Some(DialogChoice::Confirm) => {

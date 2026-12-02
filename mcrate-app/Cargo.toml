@@ -10,7 +10,7 @@ mcrate-audio = { path = "../mcrate-audio" }
 mcrate-providers = { path = "../mcrate-providers" }
 
 # UI: egui поверх wgpu (GPU). persistence = сохранение настроек оформления в файл.
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "persistence", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu", "persistence", "wayland", "x11"] }
 # Liquid Glass: рефракция + блюр шейдерами wgpu (MIT). 0.2.x требует egui 0.37; есть LiveBackdrop (стекло видит живой контент). API может меняться
 egui = "0.37"
 # Собственный GPU-эффект удаления строк через paint callbacks egui-wgpu.

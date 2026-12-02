@@ -1,5 +1,6 @@
 //! mcrate-providers: реализации MusicProvider для конкретных сервисов и объединённый поиск по ним.
 
+pub mod avatar; // аватарка профиля: выбор файла, обрезка до квадрата, сохранение
 pub mod covers; // картинки обложек: из сети и из файлов
 pub mod local;
 pub mod search;

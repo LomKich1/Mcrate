@@ -14,9 +14,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mcrate_audio::{CacheStats, PlaybackEngine, PlaybackEvent, PlaybackSettings, RepeatMode, VisualizerFrame, Volume};
-use mcrate_core::{History, Likes, MusicProvider, Playlists, ProviderKind, Track, paths};
-use mcrate_providers::{CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch};
+use mcrate_core::secrets::TokenStore;
+use mcrate_core::{History, Likes, MusicProvider, Playlists, Profile, ProviderKind, Track, paths};
+use mcrate_providers::{CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch, avatar as avatar_store};
 
+use crate::account::{Account, AccountEvent, AccountState};
 use crate::covers::{CoverHub, MAX_CACHED_FILES};
 
 /// Как назвать сервис в интерфейсе («Свои файлы · в очереди: 3»).
@@ -98,6 +100,13 @@ pub struct Controller {
     rt: Option<tokio::runtime::Runtime>,
     /// Свои файлы. Arc (общий владелец): им пользуются и Controller (добавление, поиск), и движок.
     local: Arc<LocalProvider>,
+    /// SoundCloud (`None`, если не создался сетевой клиент). Тот же объект, что у поиска и движка.
+    soundcloud: Option<Arc<SoundCloudProvider>>,
+    /// Вход в аккаунт SoundCloud: что показывать в настройках.
+    account: Account,
+    /// Ответы фоновых задач входа (их шлют задачи в среде tokio, читает `tick`).
+    account_tx: std::sync::mpsc::Sender<AccountEvent>,
+    account_rx: std::sync::mpsc::Receiver<AccountEvent>,
     /// Обложки (`None`, если не вышло создать HTTP-клиент: тогда везде заглушки).
     covers: Option<Arc<CoverHub>>,
     engine: Option<PlaybackEngine>,
@@ -128,6 +137,18 @@ pub struct Controller {
     liked: Arc<HashSet<LikeKey>>,
     /// Плейлисты владельца (хранятся на диске, см. `mcrate_core::Playlists`).
     pub playlists: Playlists,
+    /// Профиль владельца: никнейм и дата создания (хранится на диске, см. `mcrate_core::Profile`).
+    pub profile: Profile,
+    /// Аватарка профиля (`None`: не задана или не прочиталась). `Arc`, потому что текстуру ищут по адресу картинки:
+    /// пока аватарка не заменена, адрес остаётся тем же (см. `ui/widgets/cover_images.rs`).
+    avatar: Option<Arc<CoverImage>>,
+    /// Идёт ли разбор выбранной картинки (он в фоне: большое фото разбирается заметное время).
+    avatar_busy: bool,
+    /// Почему аватарку не удалось поставить или убрать (для экрана профиля).
+    avatar_error: Option<String>,
+    /// Ответы фоновых задач разбора аватарки (шлёт задача в среде tokio, читает `tick`).
+    avatar_tx: std::sync::mpsc::Sender<Result<Arc<CoverImage>, String>>,
+    avatar_rx: std::sync::mpsc::Receiver<Result<Arc<CoverImage>, String>>,
     /// Поиск главной: свои файлы и сервисы одним списком (`mcrate_providers::UnifiedSearch`).
     pub find: UnifiedSearch,
 
@@ -190,9 +211,11 @@ impl Controller {
 
         // Движок получает всех провайдеров и сам просит у нужного ссылку на звук (по `Track.provider`).
         // Нет звукового устройства: UI всё равно запускаем, ошибку покажем пользователю.
+        let (account_tx, account_rx) = std::sync::mpsc::channel();
+        let account = restore_account(&rt, soundcloud.as_ref(), &account_tx);
         let mut providers: Vec<Arc<dyn MusicProvider>> = vec![local.clone()];
-        if let Some(sc) = soundcloud {
-            providers.push(sc);
+        if let Some(sc) = &soundcloud {
+            providers.push(sc.clone());
         }
         let (engine, audio_error) = match PlaybackEngine::new(providers) {
             Ok(e) => (Some(e), None),
@@ -206,12 +229,20 @@ impl Controller {
         let history = History::open(paths::history_file());
         let likes = Likes::open(paths::likes_file());
         let playlists = Playlists::open(paths::playlists_file());
+        let profile = Profile::open(paths::profile_file());
+        // Сохранённая аватарка маленькая (до 256 на 256), читается сразу; нет файла или он испорчен: будет буква имени.
+        let avatar = paths::avatar_file().and_then(|path| avatar_store::load_avatar(&path)).map(Arc::new);
+        let (avatar_tx, avatar_rx) = std::sync::mpsc::channel();
         let mut downloaded = PlaybackEngine::list_downloaded_tracks();
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
         let now = restore_last_track(engine.as_ref(), &history);
         Self {
             rt: Some(rt),
             local,
+            soundcloud,
+            account,
+            account_tx,
+            account_rx,
             covers,
             engine,
             audio_error,
@@ -228,6 +259,12 @@ impl Controller {
             liked: Arc::new(liked_keys(likes.items())),
             likes,
             playlists,
+            profile,
+            avatar,
+            avatar_busy: false,
+            avatar_error: None,
+            avatar_tx,
+            avatar_rx,
             find,
             playing: false,
             loading: false,
@@ -322,6 +359,8 @@ impl Controller {
     pub fn tick(&mut self) {
         // Здесь, а не в отрисовке: отложенный запрос в сеть и приём ответов не зависят от числа проходов кадра.
         self.find.poll(Instant::now());
+        self.poll_account();
+        self.poll_avatar();
         let Some(engine) = &self.engine else { return };
         let events = engine.poll_events();
         let state = engine.state();
@@ -412,7 +451,131 @@ impl Controller {
 
     /// Нужна ли перерисовка без участия мыши: играет, грузится или идёт поиск.
     pub fn needs_repaint(&self) -> bool {
-        self.is_playing() || self.loading || self.find.is_busy()
+        self.is_playing() || self.loading || self.find.is_busy() || self.account.is_busy() || self.avatar_busy
+    }
+
+    // ---------- профиль ----------
+
+    /// Аватарка профиля, если она есть.
+    pub fn avatar(&self) -> Option<&Arc<CoverImage>> {
+        self.avatar.as_ref()
+    }
+
+    /// Идёт ли разбор выбранной картинки.
+    pub fn avatar_busy(&self) -> bool {
+        self.avatar_busy
+    }
+
+    /// Почему аватарку не удалось поставить или убрать.
+    pub fn avatar_error(&self) -> Option<&str> {
+        self.avatar_error.as_deref()
+    }
+
+    /// Делает аватарку из выбранного файла: обрезка до квадрата и сохранение идут в фоне, итог придёт в `tick`.
+    /// Пока прошлый выбор разбирается, новый игнорируется. Прежняя аватарка остаётся, если картинка не подошла.
+    pub fn set_avatar_from(&mut self, source: PathBuf) {
+        if self.avatar_busy {
+            return;
+        }
+        let Some(dest) = paths::avatar_file() else {
+            self.avatar_error = Some("Не найдена папка приложения: аватарку некуда сохранить.".to_string());
+            return;
+        };
+        self.avatar_busy = true;
+        self.avatar_error = None;
+        let tx = self.avatar_tx.clone();
+        // spawn_blocking: чтение и разбор картинки это работа процессора и диска, а не ожидание сети.
+        self.rt().spawn_blocking(move || {
+            let result = avatar_store::import_avatar(&source, &dest).map(Arc::new).map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+    }
+
+    /// Убирает аватарку (файл удаляется): снова показывается буква имени.
+    pub fn remove_avatar(&mut self) {
+        self.avatar = None;
+        self.avatar_error = paths::avatar_file()
+            .and_then(|path| avatar_store::remove_avatar(&path).err())
+            .map(|e| format!("Не удалось удалить файл аватарки: {e}"));
+    }
+
+    /// Забирает ответы фоновых задач аватарки.
+    fn poll_avatar(&mut self) {
+        while let Ok(result) = self.avatar_rx.try_recv() {
+            self.avatar_busy = false;
+            match result {
+                Ok(image) => {
+                    self.avatar = Some(image);
+                    self.avatar_error = None;
+                }
+                Err(e) => self.avatar_error = Some(e),
+            }
+        }
+    }
+
+    // ---------- аккаунт SoundCloud ----------
+
+    /// Вошёл ли пользователь и под каким именем.
+    pub fn soundcloud_state(&self) -> &AccountState {
+        self.account.state()
+    }
+
+    /// Почему не удалось войти (для окна ввода токена).
+    pub fn soundcloud_error(&self) -> Option<&str> {
+        self.account.error()
+    }
+
+    /// Предупреждение вне окна: токен не сохранился или вход устарел.
+    pub fn soundcloud_notice(&self) -> Option<&str> {
+        self.account.notice()
+    }
+
+    /// Окно ввода токена закрыли без входа: прежняя ошибка больше не нужна.
+    pub fn soundcloud_dismiss_error(&mut self) {
+        self.account.clear_error();
+    }
+
+    /// Войти по токену (значение `oauth_token` с сайта). Проверка идёт в фоне, итог придёт в `tick`.
+    /// Принятый токен сохраняется в хранилище паролей Windows, а не в файле.
+    pub fn soundcloud_sign_in(&mut self, raw_token: &str) {
+        let Some(sc) = self.soundcloud.clone() else {
+            self.account.fail("SoundCloud сейчас недоступен: не создался сетевой клиент.");
+            return;
+        };
+        if !self.account.begin_sign_in() {
+            return;
+        }
+        let (raw, tx) = (raw_token.to_owned(), self.account_tx.clone());
+        self.rt().spawn(async move {
+            let result = sc.login_with_token(&raw).await;
+            let storage_error = match (&result, sc.current_token()) {
+                (Ok(_), Some(token)) => TokenStore::new().save(ProviderKind::SoundCloud, &token).err().map(|e| e.to_string()),
+                _ => None,
+            };
+            let _ = tx.send(AccountEvent::SignIn { result, storage_error });
+        });
+    }
+
+    /// Выйти: токен забывается в приложении и удаляется из хранилища паролей.
+    pub fn soundcloud_sign_out(&mut self) {
+        if let Some(sc) = &self.soundcloud {
+            sc.logout();
+        }
+        let storage_error = TokenStore::new().delete(ProviderKind::SoundCloud).err().map(|e| e.to_string());
+        self.account.sign_out(storage_error);
+    }
+
+    /// Забирает ответы фоновых задач входа.
+    fn poll_account(&mut self) {
+        while let Ok(event) = self.account_rx.try_recv() {
+            if self.account.apply(event) {
+                // Сервис отказал в сохранённом токене: перестаём его отправлять и стираем из хранилища.
+                if let Some(sc) = &self.soundcloud {
+                    sc.logout();
+                }
+                let _ = TokenStore::new().delete(ProviderKind::SoundCloud);
+            }
+        }
     }
 
     /// Неблокирующий снимок последних уровней сигнала для фонового визуализатора.
@@ -593,6 +756,22 @@ fn start_soundcloud(rt: &tokio::runtime::Runtime) -> Result<Arc<SoundCloudProvid
         let _ = warm.prepare().await;
     });
     Ok(provider)
+}
+
+/// Вход при запуске: если в хранилище паролей есть токен, отдаём его SoundCloud и в фоне узнаём имя аккаунта.
+/// Хранилище недоступно или пусто: просто нет входа (ошибку не показываем, окно ввода всегда под рукой).
+fn restore_account(rt: &tokio::runtime::Runtime, soundcloud: Option<&Arc<SoundCloudProvider>>, tx: &std::sync::mpsc::Sender<AccountEvent>) -> Account {
+    let Some(sc) = soundcloud else { return Account::default() };
+    let Ok(Some(token)) = TokenStore::new().load(ProviderKind::SoundCloud) else { return Account::default() };
+    sc.set_token(Some(&token));
+    if !sc.has_token() {
+        return Account::default(); // в хранилище лежит что-то непохожее на токен
+    }
+    let (sc, tx) = (Arc::clone(sc), tx.clone());
+    rt.spawn(async move {
+        let _ = tx.send(AccountEvent::Name(sc.me().await));
+    });
+    Account::restored()
 }
 
 /// Ключ лайкнутого трека: сервис и id (у разных сервисов id могут совпасть).

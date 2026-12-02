@@ -10,15 +10,17 @@ use egui::{ScrollArea, Ui};
 use egui_material_icons::icons as mi;
 
 use super::controls::{Glyph, Row, Tile, Trailing, group_label, profile_card, settings_group, settings_tiles};
+use super::profile::profile_subtitle;
 use crate::app::{McrateApp, View};
 use crate::settings::{GraphicsSettings, Preferences};
 use crate::theme::Theme;
 use crate::ui::layout::{centered_column, pane_scroll, responsive_column, scroll_end_padding};
 use crate::ui::widgets::{ButtonKind, pill_button};
 
-/// Имя для карточки профиля: имя пользователя операционной системы. Показывается только на экране,
+/// Имя профиля по умолчанию: имя пользователя операционной системы. Показывается только на экране,
 /// никуда не сохраняется и не отправляется (учётных записей в приложении нет). Без имени: «Гость».
-fn local_user_name() -> &'static str {
+/// Пока владелец не задал свой никнейм (`mcrate_core::Profile`), показывается это имя.
+pub(super) fn local_user_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         std::env::var("USERNAME") // Windows
@@ -62,8 +64,9 @@ impl McrateApp {
     /// Карточка профиля и четыре плитки быстрого доступа.
     fn main_profile_and_tiles(&mut self, ui: &mut Ui, theme: &Theme) {
         // ---------- профиль ----------
-        if profile_card(ui, theme, local_user_name(), "Локальный профиль · аккаунт не подключён").clicked()
-        {
+        let name = self.ctl.profile.display_name(local_user_name()).to_string();
+        let subtitle = profile_subtitle(self.ctl.soundcloud_state());
+        if profile_card(ui, theme, &name, &subtitle, self.ctl.avatar()).clicked() {
             self.view = View::SettingsProfile;
         }
         ui.add_space(12.0);

@@ -10,6 +10,7 @@ pub mod likes; // понравившиеся треки на диске
 pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
+pub mod profile; // никнейм и дата создания профиля владельца
 pub mod secrets; // секреты (токены) в хранилище системы
 pub mod subscriptions; // подписки на авторов
 mod track_codec; // запись трека строкой и атомарная запись файла (общее для history/likes/playlists)
@@ -18,6 +19,7 @@ pub use history::{HISTORY_MAX, History};
 pub use likes::Likes;
 pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists};
+pub use profile::{NICKNAME_MAX_CHARS, Profile};
 pub use subscriptions::{PushOutcome, Scope, Subscription, Subscriptions, SyncPlan};
 
 /// Какой это сервис.

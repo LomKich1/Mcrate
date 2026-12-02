@@ -60,6 +60,16 @@ pub fn playlists_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("playlists.txt"))
 }
 
+/// Профиль владельца (никнейм, дата создания): `profile.txt`.
+pub fn profile_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("profile.txt"))
+}
+
+/// Аватарка профиля, уже уменьшенная до квадрата: `avatar.png`. Оригинал пользователя не копируется.
+pub fn avatar_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("avatar.png"))
+}
+
 /// Файл с публичным `client_id` SoundCloud: `soundcloud_client_id.txt`.
 pub fn soundcloud_client_id_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("soundcloud_client_id.txt"))

@@ -198,7 +198,7 @@ fn store_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Разбирает байты картинки: обрезает до квадрата по центру и уменьшает до `side` (больше исходника не растягивает).
-fn decode_cover(bytes: &[u8], side: u32) -> ProviderResult<CoverImage> {
+pub(crate) fn decode_cover(bytes: &[u8], side: u32) -> ProviderResult<CoverImage> {
     let bad = |e: &dyn std::fmt::Display| ProviderError::UnexpectedResponse(format!("не удалось разобрать обложку: {e}"));
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| bad(&e))?;
     let mut limits = Limits::default();

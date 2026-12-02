@@ -1,6 +1,7 @@
 //! Остальные подэкраны настроек в Material 3: «Язык», «Производительность», «Интеграции»,
 //! «Хранилище и кеш», «О приложении», «Поддержка» и экраны-«скоро» (профиль, сессии, подписка,
 //! семья, AI-память: им нужен сервер, а проект «только клиент», поэтому это только вид).
+//! Экран «Профиль» теперь настоящий, он в `profile.rs`.
 
 use egui::{ScrollArea, Ui, vec2};
 use egui_material_icons::MaterialIcon;
@@ -11,7 +12,8 @@ use crate::app::{McrateApp, View};
 use crate::platform;
 use crate::settings::{GlassQuality, GraphicsSettings, Language, PaneFill, WindowBackdrop};
 use crate::theme::{TextRole, Theme};
-use crate::ui::components::{ConfirmDialog, DialogChoice, back_header, confirm_dialog};
+use crate::account::AccountState;
+use crate::ui::components::{ConfirmDialog, DialogChoice, TokenDialog, back_header, confirm_dialog, token_dialog};
 use crate::ui::layout::{centered_column, pane_scroll, responsive_column, scroll_end_padding};
 use crate::ui::widgets::error_banner;
 
@@ -27,10 +29,19 @@ fn pane_fill_group(ui: &mut Ui, theme: &Theme, settings: &mut GraphicsSettings) 
     settings.pane_fill = fills[idx];
 }
 
+/// Какое окно аккаунта SoundCloud открыто (хранится в памяти egui).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccountDialog {
+    Closed,
+    /// Ввод токена.
+    Token,
+    /// «Выйти из SoundCloud?»
+    SignOut,
+}
+
 /// Какой экран-«скоро» показать.
 #[derive(Clone, Copy)]
 pub(crate) enum SoonKind {
-    Profile,
     AiMemory,
     Sessions,
     Subscription,
@@ -40,7 +51,6 @@ pub(crate) enum SoonKind {
 impl SoonKind {
     fn icon(self) -> MaterialIcon {
         match self {
-            Self::Profile => mi::ICON_PERSON,
             Self::AiMemory => mi::ICON_AUTO_AWESOME,
             Self::Sessions => mi::ICON_SHIELD,
             Self::Subscription => mi::ICON_WORKSPACE_PREMIUM,
@@ -50,7 +60,6 @@ impl SoonKind {
 
     fn text(self) -> &'static str {
         match self {
-            Self::Profile => "Аккаунт и публичный профиль появятся вместе с учётными записями. Сейчас профиль локальный.",
             Self::AiMemory => "Музыкальная память запоминает вкусы и подбирает музыку. Ей нужен сервер, которого у Mcrate пока нет.",
             Self::Sessions => "Здесь будут устройства, на которых выполнен вход. Входа в аккаунт пока нет.",
             Self::Subscription => "Подписка не нужна: Mcrate бесплатный клиент без сервера.",
@@ -74,7 +83,7 @@ fn format_size(bytes: u64) -> String {
 
 impl McrateApp {
     /// Общий каркас подэкрана: шапка «назад», прокрутка, ограничение ширины.
-    fn settings_page(&mut self, ui: &mut Ui, theme: &Theme, title: &str, body: impl FnOnce(&mut Self, &mut Ui)) {
+    pub(super) fn settings_page(&mut self, ui: &mut Ui, theme: &Theme, title: &str, body: impl FnOnce(&mut Self, &mut Ui)) {
         centered_column(ui, f32::INFINITY, |ui| {
             responsive_column(ui, |ui| {
                 if back_header(ui, theme, title) {
@@ -163,19 +172,99 @@ impl McrateApp {
         });
     }
 
-    /// «Интеграции»: какие источники музыки доступны.
+    /// «Интеграции»: какие источники музыки доступны. Нажатие на SoundCloud открывает окно входа (ввод токена)
+    /// или, если вход уже есть, окно выхода.
     pub(crate) fn settings_integrations_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        self.settings_page(ui, theme, "Интеграции", |_, ui| {
+        let dialog_id = egui::Id::unique("soundcloud_account_dialog");
+        self.settings_page(ui, theme, "Интеграции", |app, ui| {
             group_label(ui, theme, "Источники музыки");
+            let soundcloud_value = match app.ctl.soundcloud_state() {
+                AccountState::SignedOut => "Войти".to_string(),
+                AccountState::Checking => "Проверка…".to_string(),
+                AccountState::SignedIn { name: Some(name) } => name.clone(),
+                AccountState::SignedIn { name: None } => "Вы вошли".to_string(),
+            };
             let rows = vec![
                 Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
-                Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Label("Доступно, вход не нужен".into())),
+                Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
                 Row::new(mi::ICON_LIBRARY_MUSIC, "VK Музыка", Trailing::Label("Скоро".into())),
                 Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Label("Скоро".into())),
             ];
-            settings_group(ui, theme, "integrations", rows);
+            if settings_group(ui, theme, "integrations", rows) == Some(1) {
+                // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
+                let mode = if matches!(app.ctl.soundcloud_state(), AccountState::SignedIn { .. }) { AccountDialog::SignOut } else { AccountDialog::Token };
+                ui.ctx().data_mut(|d| d.insert_temp(dialog_id, mode));
+            }
             hint_text(ui, theme, "Музыка из SoundCloud ищется на главной вместе со своими файлами.");
+            if let Some(notice) = app.ctl.soundcloud_notice() {
+                ui.add_space(8.0);
+                error_banner(ui, theme, notice);
+            }
+            app.soundcloud_account_dialog(ui.ctx(), theme, dialog_id);
         });
+    }
+
+    /// Окно аккаунта SoundCloud, если оно открыто (`dialog_id` хранит, какое именно, во временной памяти egui).
+    fn soundcloud_account_dialog(&mut self, ctx: &egui::Context, theme: &Theme, dialog_id: egui::Id) {
+        let mode = ctx.data(|d| d.get_temp::<AccountDialog>(dialog_id)).unwrap_or(AccountDialog::Closed);
+        let text_id = dialog_id.with("token_text");
+        let close = |ctx: &egui::Context| {
+            ctx.data_mut(|d| {
+                d.insert_temp(dialog_id, AccountDialog::Closed);
+                d.insert_temp(text_id, String::new()); // введённый токен в памяти не оставляем
+            });
+        };
+        match mode {
+            AccountDialog::Closed => {}
+            AccountDialog::Token => {
+                if matches!(self.ctl.soundcloud_state(), AccountState::SignedIn { .. }) {
+                    close(ctx); // вход выполнен: окно своё дело сделало
+                    return;
+                }
+                let mut text = ctx.data(|d| d.get_temp::<String>(text_id)).unwrap_or_default();
+                let busy = matches!(self.ctl.soundcloud_state(), AccountState::Checking);
+                let spec = TokenDialog {
+                    key: "soundcloud_token",
+                    title: "Вход в SoundCloud",
+                    instructions: "Войдите в аккаунт на soundcloud.com, откройте инструменты разработчика браузера (F12), вкладку \
+                                   «Application» (в Firefox «Storage»), раздел Cookies. Скопируйте значение oauth_token и вставьте его сюда.",
+                    hint: "Значение oauth_token",
+                    error: self.ctl.soundcloud_error(),
+                    busy,
+                    confirm_label: "Войти",
+                };
+                match token_dialog(ctx, theme, &spec, &mut text) {
+                    Some(DialogChoice::Confirm) => {
+                        self.ctl.soundcloud_sign_in(&text);
+                        ctx.data_mut(|d| d.insert_temp(text_id, text));
+                    }
+                    Some(DialogChoice::Cancel) => {
+                        self.ctl.soundcloud_dismiss_error();
+                        close(ctx);
+                    }
+                    None => {
+                        ctx.data_mut(|d| d.insert_temp(text_id, text));
+                    }
+                }
+            }
+            AccountDialog::SignOut => {
+                let AccountState::SignedIn { name } = self.ctl.soundcloud_state().clone() else {
+                    close(ctx); // вход пропал (устарел): выходить не из чего
+                    return;
+                };
+                let who = name.map_or_else(|| "под сохранённым токеном".to_string(), |n| format!("как {n}"));
+                let text = format!("Вы вошли {who}. После выхода токен будет удалён с этого компьютера.");
+                let spec = ConfirmDialog { key: "soundcloud_sign_out", title: "Выйти из SoundCloud?", text: &text, confirm_label: "Выйти" };
+                match confirm_dialog(ctx, theme, &spec) {
+                    Some(DialogChoice::Confirm) => {
+                        self.ctl.soundcloud_sign_out();
+                        close(ctx);
+                    }
+                    Some(DialogChoice::Cancel) => close(ctx),
+                    None => {}
+                }
+            }
+        }
     }
 
     /// «Хранилище и кеш»: где лежит кэш онлайн-треков и сколько он занимает. Данные даёт движок

@@ -88,6 +88,9 @@ const CATALOG_PAGES: usize = 10;
 const PAGE_LIMIT: &str = "100";
 /// Сколько треков плейлиста сервис отдаёт за один запрос «по списку id».
 const IDS_CHUNK: usize = 50;
+/// Самый длинный токен входа (в символах). Новые токены сайта это JWT (формат из трёх частей через точку, начинается с `eyJ`)
+/// длиной около 860 символов; старые были короче сотни. Запас вдвое: токен может вырасти.
+const TOKEN_MAX_LEN: usize = 2048;
 
 pub struct SoundCloudProvider {
     client: reqwest::Client,
@@ -229,10 +232,13 @@ impl SoundCloudProvider {
                 continue;
             }
             if status.as_u16() == 401 && token.is_some() {
+                // Только путь без `?...` и код ответа: токен и client_id в консоль не попадают.
+                eprintln!("SoundCloud: 401 на {} при свежем client_id, токен не принят", url.path());
                 return Err(ProviderError::NotAuthorized); // client_id свежий, значит не принят токен
             }
             let body = resp.text().await.map_err(net_err)?;
             if !status.is_success() {
+                eprintln!("SoundCloud: код {status} на {}", url.path()); // 403 здесь часто значит антибот (DataDome), а не токен
                 return Err(ProviderError::Network(format!("код {status}: {}", short(&body, 150))));
             }
             return Ok(body);
@@ -298,7 +304,11 @@ impl SoundCloudProvider {
     /// Вход по токену из браузера (значение `oauth_token` с сайта soundcloud.com). Токен проверяется запросом «кто я»;
     /// пока проверка не прошла, прежнее состояние входа не меняется. Возвращает аккаунт, под которым вошли.
     pub async fn login_with_token(&self, raw_token: &str) -> ProviderResult<ArtistInfo> {
-        let token = normalize_token(raw_token).ok_or(ProviderError::NotAuthorized)?;
+        let Some(token) = normalize_token(raw_token) else {
+            // Сам токен не печатаем: только длина и сколько символов недопустимы (а не ошибка сети или отказ сервиса).
+            eprintln!("SoundCloud: токен не прошёл проверку формата ({})", describe_bad_token(raw_token));
+            return Err(ProviderError::NotAuthorized);
+        };
         let json = self.get_json_as(&self.api("/me"), &[], Some(&token)).await?;
         let me = parse_user(&json).ok_or_else(|| ProviderError::UnexpectedResponse("в ответе «я» нет аккаунта".to_string()))?;
         *self.token.lock().unwrap() = Some(token);
@@ -316,6 +326,11 @@ impl SoundCloudProvider {
     pub fn logout(&self) {
         *self.token.lock().unwrap() = None;
         *self.account_id.lock().unwrap() = None;
+    }
+
+    /// Токен в чистом виде, как его надо сохранить в хранилище секретов (после успешного входа).
+    pub fn current_token(&self) -> Option<String> {
+        self.token.lock().unwrap().clone()
     }
 
     /// Выполнен ли вход (токен задан; действителен ли он, неизвестно до запроса).
@@ -500,8 +515,17 @@ fn normalize_token(raw: &str) -> Option<String> {
         Some(head) if head.eq_ignore_ascii_case("oauth") && t[5..].chars().next().is_none_or(char::is_whitespace) => t[5..].trim(),
         _ => t,
     };
-    let valid = !t.is_empty() && t.len() <= 300 && t.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
+    let valid = !t.is_empty() && t.len() <= TOKEN_MAX_LEN && t.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
     valid.then(|| t.to_string())
+}
+
+/// Почему `normalize_token` отверг строку, без самого токена: длина, число недопустимых символов, есть ли не-ASCII.
+/// Для консоли: по нему видно, что в вставленный текст попал невидимый символ или лишнее слово.
+fn describe_bad_token(raw: &str) -> String {
+    let bad = |c: &char| !(c.is_ascii_alphanumeric() || "-_.~+/=".contains(*c));
+    let t = raw.trim();
+    let (len, invalid, non_ascii) = (t.chars().count(), t.chars().filter(bad).count(), t.chars().any(|c| !c.is_ascii()));
+    format!("длина {len}, недопустимых символов {invalid}, не-ASCII: {non_ascii}")
 }
 
 /// Дата, по которой упорядочиваем каталог: как на сайте, сначала `display_date`, потом дата релиза, потом загрузки.
@@ -1144,9 +1168,25 @@ mod tests {
         assert_eq!(normalize_token("OAuthy-token").as_deref(), Some("OAuthy-token"), "приставкой считается только отдельное слово");
         assert_eq!(normalize_token("\"2-1-2-abc\"").as_deref(), Some("2-1-2-abc"));
         assert_eq!(normalize_token("2-1-2-abc_DEF.~+/=").as_deref(), Some("2-1-2-abc_DEF.~+/="));
-        for bad in ["", "   ", "OAuth ", "oauth", "\"OAuth\"", "два слова", "токен", "a\nb", &"x".repeat(301)] {
+        for bad in ["", "   ", "OAuth ", "oauth", "\"OAuth\"", "два слова", "токен", "a\nb", &"x".repeat(TOKEN_MAX_LEN + 1)] {
             assert_eq!(normalize_token(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn long_jwt_token_is_accepted() {
+        // Выдуманный токен формата JWT нынешней длины: раньше отвергался из-за лимита в 300 символов.
+        let jwt = format!("eyJ{}.{}.{}", "a".repeat(300), "B".repeat(400), "c-_".repeat(50));
+        assert!(jwt.len() > 800);
+        assert_eq!(normalize_token(&format!("\"{jwt}\"")).as_deref(), Some(jwt.as_str()));
+        assert_eq!(normalize_token(&format!("OAuth {jwt}")).as_deref(), Some(jwt.as_str()));
+    }
+
+    #[test]
+    fn bad_token_description_has_no_token_text() {
+        let text = describe_bad_token(" 2-1-2-abc\u{a0}def ");
+        assert_eq!(text, "длина 13, недопустимых символов 1, не-ASCII: true");
+        assert!(!text.contains("abc"));
     }
 
     #[test]

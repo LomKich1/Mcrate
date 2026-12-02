@@ -303,7 +303,7 @@ impl McrateApp {
             View::SettingsAppearance => self.settings_appearance_view(ui, theme),
             View::SettingsWindow => self.settings_window_view(ui, theme),
             View::SettingsAbout => self.settings_about_view(ui, theme),
-            View::SettingsProfile => self.settings_soon_view(ui, theme, "Профиль", SoonKind::Profile),
+            View::SettingsProfile => self.settings_profile_view(ui, theme),
             View::SettingsLanguage => self.settings_language_view(ui, theme),
             View::SettingsPlayback => self.settings_playback_view(ui, theme),
             View::SettingsPrivacy => self.settings_privacy_view(ui, theme),

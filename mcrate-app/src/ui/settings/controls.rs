@@ -13,15 +13,16 @@ use std::sync::Arc;
 
 use egui::epaint::Mesh;
 use egui::{
-    Align2, Color32, CursorIcon, FontFamily, FontId, Frame, Galley, Id, Margin, Painter, Pos2, Rect, Response, RichText, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley, Id, Margin, Painter, Pos2, Rect, Response, RichText,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
+use mcrate_providers::CoverImage;
 
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
-use crate::ui::widgets::{SEGMENT_GAP, SegmentPos, glide_begin, ripple_corner, segment_radius, segment_shape, squish};
+use crate::ui::widgets::{SEGMENT_GAP, SegmentPos, glide_begin, paint_image, ripple_corner, segment_radius, segment_shape, squish};
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
 /// строка шрифта иконок центрируется по метрикам шрифта, а не по самому рисунку (так же в `icons::paint`).
@@ -632,8 +633,31 @@ fn paint_gradient_x(painter: &Painter, rect: Rect, radius: f32, color_at: impl F
     painter.add(Shape::mesh(mesh));
 }
 
-/// Карточка профиля: кружок с инициалом, имя, подпись и шеврон.
-pub(crate) fn profile_card(ui: &mut Ui, theme: &Theme, name: &str, subtitle: &str) -> Response {
+/// Круглая аватарка с центром `center`: картинка владельца, а без неё буква имени на цветном круге.
+/// `initial_size` это размер буквы (подбирается под радиус, у карточки и экрана профиля он свой).
+pub(crate) fn paint_avatar(
+    ui: &Ui,
+    theme: &Theme,
+    center: Pos2,
+    radius: f32,
+    initial_size: f32,
+    name: &str,
+    image: Option<&Arc<CoverImage>>,
+) {
+    let p = &theme.palette;
+    if let Some(image) = image {
+        let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+        // CornerRadius хранит u8: радиус до 255 точек, дальше egui всё равно обрезал бы до половины стороны.
+        paint_image(ui, rect, image, CornerRadius::same(radius.round().min(255.0) as u8));
+        return;
+    }
+    ui.painter().circle_filled(center, radius, p.primary_container);
+    let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    ui.painter().text(center, Align2::CENTER_CENTER, initial, FontId::proportional(initial_size), p.on_primary_container);
+}
+
+/// Карточка профиля: аватарка (или кружок с инициалом), имя, подпись и шеврон.
+pub(crate) fn profile_card(ui: &mut Ui, theme: &Theme, name: &str, subtitle: &str, avatar_image: Option<&Arc<CoverImage>>) -> Response {
     let p = &theme.palette;
     let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::click());
     let rect = squish(ui, resp.id, &resp, base, 0.012, 0.05);
@@ -648,9 +672,7 @@ pub(crate) fn profile_card(ui: &mut Ui, theme: &Theme, name: &str, subtitle: &st
     let avatar_radius = if compact { 24.0 } else { 28.0 };
     let avatar_left = if compact { 16.0 } else { 20.0 };
     let avatar = pos2(rect.left() + avatar_left + avatar_radius, rect.center().y);
-    painter.circle_filled(avatar, avatar_radius, p.primary_container);
-    let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    painter.text(avatar, Align2::CENTER_CENTER, initial, FontId::proportional(if compact { 21.0 } else { 24.0 }), p.on_primary_container);
+    paint_avatar(ui, theme, avatar, avatar_radius, if compact { 21.0 } else { 24.0 }, name, avatar_image);
 
     let text_gap = if compact { 12.0 } else { 16.0 };
     let x = avatar.x + avatar_radius + text_gap;

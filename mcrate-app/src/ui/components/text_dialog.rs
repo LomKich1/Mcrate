@@ -20,6 +20,8 @@ pub(crate) struct TextDialog<'a> {
     pub hint: &'a str,
     /// Подпись кнопки действия («Создать»).
     pub confirm_label: &'a str,
+    /// Сколько символов можно ввести (названия: `NAME_MAX_CHARS`, никнейм короче).
+    pub max_chars: usize,
 }
 
 /// Показывает окно. `None`, пока пользователь ничего не выбрал; клик по затемнению и Esc это отмена.
@@ -29,7 +31,7 @@ pub(crate) fn text_dialog(ctx: &Context, theme: &Theme, spec: &TextDialog, text:
         let p = &theme.palette;
         ui.label(RichText::new(spec.title).size(theme.text_size(TextRole::HeadlineSmall)).color(p.on_surface));
         ui.add_space(16.0);
-        let field = ui.add(TextEdit::singleline(text).hint_text(spec.hint).desired_width(f32::INFINITY).char_limit(NAME_MAX_CHARS));
+        let field = ui.add(TextEdit::singleline(text).hint_text(spec.hint).desired_width(f32::INFINITY).char_limit(spec.max_chars));
         // Курсор сразу в поле: окно открыто ради ввода.
         if !field.has_focus() {
             field.request_focus();

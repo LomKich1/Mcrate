@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account; // вход в аккаунт SoundCloud: состояние для интерфейса (без сети и окон)
 mod app;
 mod background;
 mod controller;
