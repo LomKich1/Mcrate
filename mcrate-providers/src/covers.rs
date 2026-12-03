@@ -1,8 +1,8 @@
 //! Обложки треков: достаёт картинку (из сети или из самого аудиофайла), разбирает её и отдаёт готовые пиксели.
 //!
 //! Откуда берётся картинка:
-//! - онлайн-трек: по `Track.cover_url`. Скачанные байты кладутся в папку кэша (`%APPDATA%\Mcrate\covers`),
-//!   поэтому повторный показ идёт с диска, без сети;
+//! - онлайн-трек или альбом: по `Track.cover_url` / `PlaylistInfo.cover_url`. Скачанные байты кладутся в папку кэша
+//!   (`%APPDATA%\Mcrate\covers`), поэтому повторный показ идёт с диска, без сети;
 //! - свой файл: из тегов файла (встроенная обложка), а если её нет, из картинки рядом (`cover.jpg`, `folder.png`...).
 //!
 //! Что получает вызывающий: квадрат RGBA нужного размера (`CoverSize`). Неквадратная картинка обрезается
@@ -102,13 +102,25 @@ impl CoverStore {
 
     /// Обложка трека в нужном размере. Ошибка значит «обложки нет или не вышло»: вызывающий оставляет заглушку.
     pub async fn load(&self, track: &Track, size: CoverSize) -> ProviderResult<CoverImage> {
-        let (bytes, origin) = match track.provider {
-            ProviderKind::Local => (read_local_cover(PathBuf::from(&track.id)).await?, Origin::Local),
-            _ => {
-                let url = track.cover_url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://"));
-                self.remote_bytes(url.ok_or(ProviderError::Unsupported)?).await?
-            }
-        };
+        if track.provider != ProviderKind::Local {
+            let url = track.cover_url.as_deref().filter(|u| Self::is_http_url(u)).ok_or(ProviderError::Unsupported)?;
+            return self.load_url(url, size).await;
+        }
+        let bytes = read_local_cover(PathBuf::from(&track.id)).await?;
+        Self::decode_loaded(bytes, Origin::Local, size).await
+    }
+
+    /// Загружает обложку по прямому HTTP(S)-адресу, например обложку альбома без отдельного трека.
+    pub async fn load_url(&self, url: &str, size: CoverSize) -> ProviderResult<CoverImage> {
+        if !Self::is_http_url(url) {
+            return Err(ProviderError::Unsupported);
+        }
+        let (bytes, origin) = self.remote_bytes(url).await?;
+        Self::decode_loaded(bytes, origin, size).await
+    }
+
+    /// Разбирает полученные байты и сохраняет успешно разобранную сетевую картинку в кэш.
+    async fn decode_loaded(bytes: Vec<u8>, origin: Origin, size: CoverSize) -> ProviderResult<CoverImage> {
         let side = size.side();
         let joined = tokio::task::spawn_blocking(move || (decode_cover(&bytes, side), bytes)).await;
         let (decoded, bytes) = joined.map_err(|e| ProviderError::UnexpectedResponse(format!("разбор обложки прервался: {e}")))?;
@@ -126,7 +138,12 @@ impl CoverStore {
         decoded
     }
 
-    /// Байты картинки по адресу: из кэша на диске, а если там нет, из сети. Кэш сам здесь не пишется: см. `load`.
+    /// Разрешены только HTTP(S): другие схемы не должны попадать в сетевой загрузчик.
+    fn is_http_url(url: &str) -> bool {
+        url.starts_with("https://") || url.starts_with("http://")
+    }
+
+    /// Байты картинки по адресу: из кэша на диске, а если там нет, из сети. Кэш сам здесь не пишется: см. `load_url`.
     async fn remote_bytes(&self, url: &str) -> ProviderResult<(Vec<u8>, Origin)> {
         let file = self.dir.as_ref().map(|dir| dir.join(cache_file_name(url)));
         if let Some(file) = &file {
@@ -289,6 +306,14 @@ mod tests {
         let a = track(ProviderKind::SoundCloud, "1", Some("https://x/album.jpg"));
         let b = track(ProviderKind::SoundCloud, "2", Some("https://x/album.jpg"));
         assert_eq!(cover_key(&a), cover_key(&b));
+    }
+
+    #[test]
+    fn direct_cover_urls_accept_only_http_schemes() {
+        assert!(CoverStore::is_http_url("https://example.com/cover.png"));
+        assert!(CoverStore::is_http_url("http://example.com/cover.png"));
+        assert!(!CoverStore::is_http_url("file:///cover.png"));
+        assert!(!CoverStore::is_http_url("data:image/png;base64,abc"));
     }
 
     #[test]

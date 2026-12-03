@@ -199,6 +199,8 @@ pub struct McrateApp {
     pub open_playlist: Option<u64>,
     /// Какой автор открыт на экране `View::Artist`.
     pub open_artist: Option<mcrate_core::ArtistRef>,
+    /// Выбранная вкладка страницы автора (состояние представления, не данные движка).
+    pub(crate) artist_section: crate::ui::artist::ArtistSection,
     /// Какой альбом или плейлист сервиса открыт на экране `View::TrackCollection`.
     pub open_album: Option<mcrate_core::AlbumRef>,
     /// История экранов для кнопок мыши «Назад»/«Вперёд», Alt+стрелок и Esc (см. `ui/nav_history.rs`, `ui/shortcuts.rs`).
@@ -290,6 +292,7 @@ impl McrateApp {
             playlist_dialog: None,
             open_playlist: None,
             open_artist: None,
+            artist_section: crate::ui::artist::ArtistSection::default(),
             open_album: None,
             nav: NavHistory::new(Place::at(View::Home)),
             media_keys: MediaKeys::new(&cc.egui_ctx),

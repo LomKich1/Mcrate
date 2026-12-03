@@ -187,6 +187,9 @@ impl McrateApp {
 
     /// Открыть экран автора. Прежний экран попадёт в историю сам (`record_navigation`), «назад» вернёт на него.
     pub(crate) fn open_artist(&mut self, artist: mcrate_core::ArtistRef) {
+        if self.open_artist.as_ref() != Some(&artist) {
+            self.artist_section = crate::ui::artist::ArtistSection::All;
+        }
         self.open_artist = Some(artist);
         self.view = View::Artist;
     }

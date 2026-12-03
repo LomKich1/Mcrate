@@ -1,4 +1,4 @@
-//! Хаб обложек: единое место, куда интерфейс приходит за обложкой трека.
+//! Хаб обложек: единое место, куда интерфейс приходит за обложкой трека, альбома или плейлиста.
 //!
 //! Что делает: по ключу обложки (`mcrate_providers::cover_key`) и размеру запускает загрузку в фоне (её ведёт
 //! `CoverStore`: сеть, кэш на диске, теги файлов, разбор картинки), помнит результат и сообщает окну, что пора перерисоваться.
@@ -12,6 +12,7 @@
 //! - готовые картинки хранятся в пределах `MAX_READY_BYTES`, дальше вытесняются самые давние по показу.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,7 @@ const MAX_READY_BYTES: usize = 48 * 1024 * 1024;
 /// Сколько обложек оставляем на диске (см. `CoverStore::prune_cache`): около 50 КБ каждая, то есть до 100 МБ.
 pub(crate) const MAX_CACHED_FILES: usize = 2000;
 
-/// Что хаб знает про обложку трека прямо сейчас.
+/// Что хаб знает об обложке прямо сейчас.
 pub(crate) enum CoverState {
     /// Обложки у трека нет (нет адреса, в файле и рядом с ним пусто): рисуем заглушку.
     Missing,
@@ -90,7 +91,34 @@ impl CoverHub {
     /// Обложка трека в нужном размере. Если её ещё не просили (или пора повторить), запускает загрузку в фоне.
     pub(crate) fn get(self: &Arc<Self>, track: &Track, size: CoverSize) -> CoverState {
         let Some(key) = cover_key(track) else { return CoverState::Missing };
-        let slot_key = (key, size);
+        self.get_or_spawn((key, size), |loader| {
+            let track = track.clone();
+            async move { loader.store.load(&track, size).await }
+        })
+    }
+
+    /// Обложка по прямому адресу. Ключ совпадает с ключом трековой обложки, чтобы картинки не загружались дважды.
+    pub(crate) fn get_url(self: &Arc<Self>, url: &str, size: CoverSize) -> CoverState {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return CoverState::Missing;
+        }
+        let key = format!("url:{url}");
+        self.get_or_spawn((key, size), |loader| {
+            let url = url.to_owned();
+            async move { loader.store.load_url(&url, size).await }
+        })
+    }
+
+    /// Общая очередь кэша: одинаковые ключи загружаются один раз независимо от того, пришёл URL из трека или альбома.
+    fn get_or_spawn<F, Fut>(
+        self: &Arc<Self>,
+        slot_key: SlotKey,
+        load: F,
+    ) -> CoverState
+    where
+        F: FnOnce(Arc<Self>) -> Fut,
+        Fut: Future<Output = ProviderResult<CoverImage>> + Send + 'static,
+    {
         let mut inner = self.lock();
         inner.tick += 1;
         let tick = inner.tick;
@@ -106,10 +134,10 @@ impl CoverHub {
         }
         inner.slots.insert(slot_key.clone(), Slot::Pending);
         drop(inner);
+        let future = load(Arc::clone(self));
         let hub = Arc::clone(self);
-        let track = track.clone();
         self.runtime.spawn(async move {
-            let result = hub.store.load(&track, size).await;
+            let result = future.await;
             hub.finish(slot_key, result);
         });
         CoverState::Pending
@@ -119,7 +147,19 @@ impl CoverHub {
     /// показывать уже готовую маленькую вместо пустой заглушки.
     pub(crate) fn peek(&self, track: &Track, size: CoverSize) -> Option<Arc<CoverImage>> {
         let key = (cover_key(track)?, size);
-        match self.lock().slots.get(&key) {
+        self.peek_key(&key)
+    }
+
+    /// Готовая картинка по URL без запуска новой загрузки.
+    pub(crate) fn peek_url(&self, url: &str, size: CoverSize) -> Option<Arc<CoverImage>> {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
+        self.peek_key(&(format!("url:{url}"), size))
+    }
+
+    fn peek_key(&self, key: &SlotKey) -> Option<Arc<CoverImage>> {
+        match self.lock().slots.get(key) {
             Some(Slot::Ready { image, .. }) => Some(Arc::clone(image)),
             _ => None,
         }
@@ -263,6 +303,13 @@ mod tests {
         let online = Track { provider: ProviderKind::SoundCloud, ..online };
         assert!(matches!(fx.hub.get(&online, CoverSize::Small), CoverState::Missing));
         assert!(fx.hub.lock().slots.is_empty(), "для трека без адреса записи не заводим");
+    }
+
+    #[test]
+    fn direct_cover_url_rejects_non_http_schemes() {
+        let fx = fixture(RETRY_AFTER, MAX_READY_BYTES);
+        assert!(matches!(fx.hub.get_url("file:///cover.png", CoverSize::Small), CoverState::Missing));
+        assert!(fx.hub.lock().slots.is_empty(), "неподдерживаемая схема не запускает загрузку");
     }
 
     #[test]

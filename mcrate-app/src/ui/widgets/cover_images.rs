@@ -75,6 +75,22 @@ pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: Corn
     true
 }
 
+/// Рисует обложку альбома или плейлиста по адресу из `PlaylistInfo`.
+pub(crate) fn paint_remote_image(ui: &Ui, rect: Rect, url: &str, radius: CornerRadius) -> bool {
+    let Some(hub) = HUB.get() else { return false };
+    let ctx = ui.ctx();
+    let size = CoverSize::for_pixels(rect.width().max(rect.height()) * ctx.pixels_per_point());
+    let image = match hub.get_url(url, size) {
+        CoverState::Ready(image) => Some(image),
+        _ if size == CoverSize::Large => hub.peek_url(url, CoverSize::Small),
+        _ => None,
+    };
+    let Some(image) = image else { return false };
+    let texture = texture_id(ctx, &image);
+    ui.painter().add(RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, cover_uv(rect)));
+    true
+}
+
 /// Рисует готовую картинку (аватарку профиля) в `rect`. Картинка должна жить в одном и том же `Arc`: по его адресу ищется
 /// текстура в кэше контекста, а новый `Arc` на каждый кадр загружал бы текстуру заново.
 pub(crate) fn paint_image(ui: &Ui, rect: Rect, image: &Arc<CoverImage>, radius: CornerRadius) {

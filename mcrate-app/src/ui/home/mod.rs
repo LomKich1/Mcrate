@@ -29,6 +29,7 @@ use egui::{FontId, Key, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, vec2};
 
 use search_swap::{Body, Frame, Pose};
 
+pub(crate) use media_card::{MediaCard, MediaCardInteraction, media_card, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH};
 pub(crate) use search_swap::SearchSwap;
 
 /// Заголовок обычной главной. По его ширине держится колонка заголовка и во время поиска.

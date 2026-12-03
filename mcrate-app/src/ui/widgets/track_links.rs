@@ -65,6 +65,12 @@ pub(crate) fn artist_ref_at(track: &Track, index: usize) -> Option<ArtistRef> {
     Some(found.unwrap_or_else(|| ArtistRef::new(name.clone(), track.provider, None)))
 }
 
+/// Находит ссылку конкретного автора в треке, которым он представлен на полке главной.
+pub(crate) fn artist_ref_for_name(track: &Track, name: &str) -> Option<ArtistRef> {
+    let index = track.artists.iter().position(|candidate| candidate == name)?;
+    artist_ref_at(track, index)
+}
+
 /// Куда ведёт название трека. Если сервис или тег не назвали альбом, у трека всё равно есть «релиз»: сам трек как сингл
 /// (название трека, без id; настоящий экран альбома найдёт его по названию, как автора без id). Так название
 /// кликабельно у любого трека, а не только у тех, у кого заполнен альбом (у большинства треков SoundCloud он пуст).
@@ -170,6 +176,18 @@ mod tests {
         assert_eq!((single.title.as_str(), single.id.as_str()), ("Песня", ""));
         t.album = Some(AlbumRef { provider: t.provider, id: "7".into(), title: "Альбом".into(), kind: AlbumKind::Album });
         assert_eq!(album_or_single(&t).id, "7", "известный альбом важнее");
+    }
+
+
+    #[test]
+    fn name_lookup_preserves_the_matching_service_artist_reference() {
+        let refs = vec![
+            ArtistRef::new("А", ProviderKind::SoundCloud, Some("1".into())),
+            ArtistRef::new("Б", ProviderKind::SoundCloud, Some("2".into())),
+        ];
+        let track = track(&["А", "Б"], refs);
+        assert_eq!(artist_ref_for_name(&track, "Б").unwrap().id.as_deref(), Some("2"));
+        assert!(artist_ref_for_name(&track, "В").is_none());
     }
 
     #[test]

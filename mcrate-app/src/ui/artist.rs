@@ -2,56 +2,86 @@
 //!
 //! Один экран для всех источников. Данные приходят из `mcrate_providers::ArtistPages` (см. `Controller::open_artist_page`):
 //! у автора сервиса это ответы сервиса по частям, у своих файлов и у сервиса без ответа это треки, которые приложение
-//! уже знает. Часть, которой у источника нет (у своих файлов нет «популярного» и альбомов), просто не рисуется.
+//! уже знает. Если источник не предоставляет отдельный раздел (например, популярное у локальных файлов), экран
+//! показывает понятное пустое состояние, не пытаясь самостоятельно строить эти данные в UI.
 //!
 //! Рисование только читает страницу (`&self`), а нажатия складываются в `ArtistAction` и выполняются после кадра:
 //! страница лежит в контроллере, и менять его, пока она занята отрисовкой, нельзя.
 
-use egui::{Align2, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Ui, Vec2, vec2};
+use egui::{Align, Align2, CursorIcon, FontId, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, PlaylistInfo, ProviderKind, Track};
-use mcrate_providers::{ArtistPage, Problem};
+use mcrate_providers::{ArtistPage, Part, Problem};
 
-use super::components::{back_header, empty_state, empty_state_top_space, same_track_as, track_list};
+use super::components::{same_track_as, track_list};
 use super::format::followers_text;
 use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
+use super::home::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
 use super::playlists::tracks_count_text;
-use super::widgets::{ButtonKind, apply_list_gap, cover_tile, loading_indicator, pill_button, track_cover};
+use super::widgets::{ButtonKind, IconButton, apply_list_gap, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
 use crate::icons::Icon;
-use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
+use crate::theme::{TextRole, Theme};
 
 /// Сторона круглого аватара в шапке, px.
-const AVATAR_SIZE: f32 = 96.0;
-/// Сколько популярных треков показываем сверху (весь список лежит ниже, в «Все треки»).
-const TOP_SHOWN: usize = 5;
-/// Высота строки альбома, px.
-const ALBUM_ROW_H: f32 = 64.0;
-/// Сторона обложки-заглушки в строке альбома, px.
-const ALBUM_COVER: f32 = 48.0;
-/// Отступ содержимого строки альбома от её краёв, px.
-const ALBUM_INSET: f32 = 8.0;
-/// Прозрачность плашки под курсором (из 255), как у строк плейлистов.
-const ALBUM_HOVER_ALPHA: u8 = 20;
+const AVATAR_SIZE: f32 = 112.0;
+/// Высота полосы переключения разделов автора, px.
+const TAB_HEIGHT: f32 = 42.0;
+/// Ширина вкладок «Все», «Популярные», «Альбомы», px.
+const TAB_WIDTHS: [f32; 3] = [62.0, 126.0, 92.0];
+/// Расстояние между вкладками, px.
+const TAB_GAP: f32 = 4.0;
+/// Скругление области ripple вкладки, px.
+const TAB_RIPPLE_RADIUS: f32 = 8.0;
+/// Боковой отступ индикатора выбранной вкладки, px.
+const TAB_INDICATOR_INSET: f32 = 8.0;
+/// Толщина индикатора выбранной вкладки Material 3, px.
+const TAB_INDICATOR_STROKE: f32 = 2.0;
+/// Толщина индикатора выбранной вкладки Liquid Glass, px.
+const GLASS_TAB_INDICATOR_STROKE: f32 = 1.5;
+/// Зазор индикатора от нижней границы вкладки, px.
+const TAB_INDICATOR_BOTTOM: f32 = 1.0;
+/// Отступ между шапкой автора и вкладками, px.
+const HEAD_TABS_GAP: f32 = 10.0;
+/// Отступ между вкладками и содержимым раздела, px.
+const TABS_CONTENT_GAP: f32 = 8.0;
+/// Верхний отступ перед сообщением пустого раздела, px.
+const SECTION_MESSAGE_GAP: f32 = 24.0;
+/// Верхний отступ перед индикатором загрузки раздела, px.
+const SECTION_LOADING_GAP: f32 = 24.0;
+/// Размер индикатора загрузки раздела, px.
+const SECTION_LOADING_SIZE: f32 = 36.0;
+/// Длительность перемещения индикатора между вкладками, секунды.
+const TAB_ANIMATION_SECONDS: f64 = 0.17;
+/// Высота фиксированной строки навигации, которая превращается в компактную шапку, px.
+const COMPACT_HEADER_HEIGHT: f32 = 56.0;
+/// Размер аватара в закреплённой строке автора, px.
+const COMPACT_AVATAR_SIZE: f32 = 36.0;
+/// Ширина фиксированной области кнопки «назад», px.
+const COMPACT_HEADER_BACK_WIDTH: f32 = 48.0;
+/// Дополнительный участок прокрутки, на котором компактная строка проявляется, px.
+const COMPACT_HEADER_REVEAL_DISTANCE: f32 = 28.0;
 
-/// Какой из двух списков треков на экране.
+/// Выбранный раздел страницы автора. Это состояние представления: сами данные загружает `ArtistPages`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum ArtistSection {
+    #[default]
+    All,
+    Popular,
+    Albums,
+}
+
 #[derive(Clone, Copy)]
 enum ListKind {
-    /// Популярное.
     Top,
-    /// Все треки автора.
     All,
 }
 
-/// Что нажал пользователь на экране автора.
 enum ArtistAction {
-    /// Играть список с трека под этим номером.
     Play(ListKind, usize),
-    /// Играть список вперемешку.
     Shuffle(ListKind),
-    /// Открыть альбом или плейлист автора.
+    SelectSection(ArtistSection),
     Album(AlbumRef),
-    /// Загрузить страницу заново после ошибки.
     Retry,
 }
 
@@ -72,21 +102,39 @@ impl McrateApp {
         }
     }
 
-    /// Рисует весь экран. Возвращает, нажали ли «назад», и действие, если по чему-то кликнули.
+    /// Рисует страницу с фиксированной строкой навигации и одной прокручиваемой областью содержимого.
     fn artist_screen(&self, ui: &mut Ui, theme: &Theme, artist: &ArtistRef) -> (bool, Option<ArtistAction>) {
         let (mut back, mut action) = (false, None);
         let Some(page) = self.ctl.artist_page() else { return (back, action) };
         centered_column(ui, f32::INFINITY, |ui| {
-            back = back_header(ui, theme, &artist.name);
+            // Место под строку навигации остаётся постоянным; её содержимое меняется после схлопывания большой шапки.
+            let (sticky_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_HEADER_HEIGHT), Sense::hover());
             ui.add_space(6.0);
-            action = artist_head(ui, theme, page);
-            ui.add_space(6.0);
-            pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+
+            let mut header_extent = 0.0;
+            let scroll = ScrollArea::vertical()
+                .id_salt(("artist_section", &artist.name, artist.provider, &artist.id, self.artist_section))
+                .auto_shrink([false, false]);
+            let output = pane_scroll(ui, self.bleed.below_header(), scroll, |area, ui| {
                 area.show(ui, |ui| {
+                    let header_top = ui.cursor().top();
+                    action = artist_head(ui, theme, page);
+                    ui.add_space(HEAD_TABS_GAP);
+                    action = artist_tabs(ui, theme, self.artist_section).or(action.take());
+                    ui.add_space(TABS_CONTENT_GAP);
+                    header_extent = (ui.cursor().top() - header_top).max(0.0);
                     action = self.artist_sections(ui, theme, page).or(action.take());
                     scroll_end_padding(ui, self.bottom_inset);
                 })
             });
+
+            let compact_start = (header_extent - COMPACT_HEADER_REVEAL_DISTANCE).max(0.0);
+            let compact_progress = compact_header_progress(output.state.clamped_offset().y, compact_start, theme.settings.reduce_motion);
+            back = ui
+                .scope_builder(UiBuilder::new().max_rect(sticky_rect).layout(Layout::top_down(Align::Min)), |ui| {
+                    artist_sticky_header(ui, theme, &artist.name, page, compact_progress)
+                })
+                .inner;
         });
         (back, action)
     }
@@ -107,6 +155,7 @@ impl McrateApp {
                 self.ctl.play_list(tracks, 0);
             }
             ArtistAction::Album(album) => self.open_album(album),
+            ArtistAction::SelectSection(section) => self.artist_section = section,
             ArtistAction::Retry => self.ctl.reload_artist_page(),
         }
     }
@@ -121,45 +170,57 @@ impl McrateApp {
         list.cloned().unwrap_or_default()
     }
 
-    /// Содержимое под шапкой: пояснение, популярное, альбомы, все треки (или загрузка и пустое состояние).
+    /// Показывает только выбранный раздел; все три набора данных уже подготовлены `ArtistPages`.
     fn artist_sections(&self, ui: &mut Ui, theme: &Theme, page: &ArtistPage) -> Option<ArtistAction> {
-        let mut action = notice(ui, theme, page);
-        let top = page.top.ready().map(Vec::as_slice).unwrap_or_default();
-        let all = page.tracks.ready().map(Vec::as_slice).unwrap_or_default();
-        let albums = page.playlists.ready().map(Vec::as_slice).unwrap_or_default();
-
-        if !top.is_empty() {
-            section_title(ui, theme, "Популярное", None);
-            let shown = &top[..top.len().min(TOP_SHOWN)];
-            if let Some(i) = self.artist_track_rows(ui, theme, shown, "artist_top") {
-                action = Some(ArtistAction::Play(ListKind::Top, i));
-            }
-            ui.add_space(14.0);
-        }
-        if !albums.is_empty() {
-            section_title(ui, theme, "Альбомы и плейлисты", Some(albums.len()));
-            for album in albums {
-                if album_row(ui, theme, album) {
-                    action = Some(ArtistAction::Album(album.to_ref()));
+        let mut action = if self.artist_section == ArtistSection::All { notice(ui, theme, page) } else { None };
+        match self.artist_section {
+            ArtistSection::All => match &page.tracks {
+                Part::Ready(tracks) if !tracks.is_empty() => {
+                    section_title(ui, theme, "Все треки", Some(tracks.len()));
+                    action = self.artist_track_rows(ui, theme, tracks, "artist_all").map(|i| ArtistAction::Play(ListKind::All, i)).or(action);
                 }
-            }
-            ui.add_space(14.0);
-        }
-        if !all.is_empty() {
-            section_title(ui, theme, if top.is_empty() { "Треки" } else { "Все треки" }, Some(all.len()));
-            if let Some(i) = self.artist_track_rows(ui, theme, all, "artist_all") {
-                action = Some(ArtistAction::Play(ListKind::All, i));
-            }
-        }
-        if page.is_loading() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(24.0);
-                loading_indicator(ui, theme, 36.0);
-            });
-        } else if top.is_empty() && all.is_empty() && albums.is_empty() {
-            let top_space = empty_state_top_space(ui.available_height(), self.bottom_inset);
-            let (headline, text) = empty_texts(page.artist.provider);
-            empty_state(ui, theme, top_space, Icon::Note, headline, text);
+                Part::Ready(_) => section_message(ui, theme, "Треков пока нет."),
+                part => {
+                    action = section_part_status(
+                        ui,
+                        theme,
+                        part,
+                        "Для этого автора нет доступных треков.",
+                        "Треки пока не найдены",
+                    )
+                    .or(action);
+                }
+            },
+            ArtistSection::Popular => match &page.top {
+                Part::Ready(tracks) if !tracks.is_empty() => {
+                    section_title(ui, theme, "Популярные треки", Some(tracks.len()));
+                    action = self.artist_track_rows(ui, theme, tracks, "artist_top").map(|i| ArtistAction::Play(ListKind::Top, i)).or(action);
+                }
+                Part::Ready(_) => section_message(ui, theme, "Популярных треков пока нет."),
+                part => {
+                    let unavailable = if page.artist.provider == ProviderKind::Local {
+                        "Для локальных файлов популярные треки не определяются."
+                    } else {
+                        "Этот сервис не предоставляет список популярных треков."
+                    };
+                    action = section_part_status(ui, theme, part, unavailable, "Популярные треки пока не найдены").or(action);
+                }
+            },
+            ArtistSection::Albums => match &page.playlists {
+                Part::Ready(albums) if !albums.is_empty() => {
+                    section_title(ui, theme, "Альбомы и плейлисты", Some(albums.len()));
+                    action = artist_album_cards(ui, theme, albums).map(|index| ArtistAction::Album(albums[index].to_ref())).or(action);
+                }
+                Part::Ready(_) => section_message(ui, theme, "Альбомов пока нет."),
+                part => {
+                    let unavailable = if page.artist.provider == ProviderKind::Local {
+                        "Альбомы локальных файлов пока не формируются."
+                    } else {
+                        "Этот сервис не предоставляет список альбомов."
+                    };
+                    action = section_part_status(ui, theme, part, unavailable, "Альбомы пока не найдены").or(action);
+                }
+            },
         }
         action
     }
@@ -179,6 +240,240 @@ impl McrateApp {
             })
         })
         .inner
+    }
+}
+
+/// Закреплённая строка сохраняет возврат; заголовок плавно сменяется аватаром и именем автора слева.
+fn artist_sticky_header(ui: &mut Ui, theme: &Theme, title: &str, page: &ArtistPage, progress: f32) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_HEADER_HEIGHT), Sense::hover());
+    let back_rect = Rect::from_min_size(row.min, vec2(COMPACT_HEADER_BACK_WIDTH, row.height()));
+    let details_rect = Rect::from_min_max(pos2(back_rect.right(), row.top()), row.max);
+    let back = ui
+        .scope_builder(UiBuilder::new().max_rect(back_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+            glass_icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад")).clicked()
+        })
+        .inner;
+
+    if progress < 1.0 {
+        ui.scope_builder(UiBuilder::new().max_rect(details_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.multiply_opacity(1.0 - progress);
+            super::components::screen_title(ui, theme, title);
+        });
+    }
+
+    if progress > 0.0 {
+        ui.scope_builder(UiBuilder::new().max_rect(details_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.multiply_opacity(progress);
+            compact_artist_details(ui, theme, page);
+        });
+    }
+    back
+}
+
+/// Аватар и имя автора слева внутри закреплённой строки. Кнопок действий здесь нет.
+fn compact_artist_details(ui: &mut Ui, theme: &Theme, page: &ArtistPage) {
+    let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(COMPACT_AVATAR_SIZE), Sense::hover());
+    avatar(ui, theme, avatar_rect, page);
+    ui.add_space(8.0);
+
+    let name_width = ui.available_width().max(32.0);
+    ui.add_sized(
+        vec2(name_width, COMPACT_AVATAR_SIZE),
+        egui::Label::new(RichText::new(page.artist.name.clone()).size(theme.text_size(TextRole::TitleMedium)).strong()).truncate(),
+    );
+}
+
+/// Прогресс превращения закреплённого заголовка в компактную шапку привязан к прокрутке.
+fn compact_header_progress(offset: f32, start: f32, reduce_motion: bool) -> f32 {
+    let progress = ((offset - start) / COMPACT_HEADER_REVEAL_DISTANCE).clamp(0.0, 1.0);
+    if reduce_motion {
+        if progress >= 0.5 { 1.0 } else { 0.0 }
+    } else {
+        ease_in_out(progress)
+    }
+}
+
+/// Анимация индикатора: прямоугольники позволяют плавно менять и положение, и ширину линии.
+#[derive(Clone, Copy)]
+struct TabIndicatorAnimation {
+    from: Rect,
+    to: Rect,
+    started_at: f64,
+    target_index: usize,
+}
+
+impl Default for TabIndicatorAnimation {
+    fn default() -> Self {
+        Self {
+            from: Rect::NOTHING,
+            to: Rect::NOTHING,
+            started_at: 0.0,
+            target_index: 0,
+        }
+    }
+}
+
+/// Переключатель разделов: текстовые пункты и единый скользящий индикатор.
+fn artist_tabs(ui: &mut Ui, theme: &Theme, selected: ArtistSection) -> Option<ArtistAction> {
+    let tabs = [
+        (ArtistSection::All, "Все", TAB_WIDTHS[0]),
+        (ArtistSection::Popular, "Популярные", TAB_WIDTHS[1]),
+        (ArtistSection::Albums, "Альбомы", TAB_WIDTHS[2]),
+    ];
+    let mut rects = [Rect::NOTHING; 3];
+    let mut clicked_index = None;
+    ui.horizontal(|ui| {
+        for (index, (section, label, width)) in tabs.iter().copied().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::click());
+            rects[index] = rect;
+            let active = section == selected;
+            if theme.glass_active() {
+                paint_artist_tab_glass(ui, theme, &response, rect, label, active);
+            } else {
+                paint_artist_tab_material3(ui, theme, &response, rect, label, active);
+            }
+            let response = response.on_hover_cursor(CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+            if response.clicked() && !active {
+                clicked_index = Some(index);
+            }
+            if index < 2 {
+                ui.add_space(TAB_GAP);
+            }
+        }
+    });
+
+    let selected_index = section_index(selected);
+    let id: Id = ui.scope_id().with("artist_tab_indicator");
+    let now = ui.input(|input| input.time);
+    let mut animation = ui.ctx().data_mut(|data| data.get_temp::<TabIndicatorAnimation>(id));
+    if animation.is_some_and(|state| state.target_index != selected_index) {
+        animation = None;
+        ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
+    }
+
+    let target = tab_indicator_rect(rects[selected_index]);
+    let mut indicator = target;
+    if let Some(state) = animation {
+        let progress = ((now - state.started_at) / TAB_ANIMATION_SECONDS).clamp(0.0, 1.0) as f32;
+        indicator = interpolate_rect(state.from, state.to, ease_in_out(progress));
+        if progress >= 1.0 {
+            ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    let mut action = None;
+    if let Some(index) = clicked_index {
+        let section = tabs[index].0;
+        let destination = tab_indicator_rect(rects[index]);
+        if theme.settings.reduce_motion {
+            ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
+        } else {
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(id, TabIndicatorAnimation { from: indicator, to: destination, started_at: now, target_index: index });
+            });
+            ui.ctx().request_repaint();
+        }
+        action = Some(ArtistAction::SelectSection(section));
+    }
+
+    let color = if theme.glass_active() { theme.palette.on_surface } else { theme.palette.primary };
+    let width = if theme.glass_active() { GLASS_TAB_INDICATOR_STROKE } else { TAB_INDICATOR_STROKE };
+    ui.painter().line_segment([indicator.min, indicator.max], Stroke::new(width, color));
+    action
+}
+
+/// Индекс вкладки нужен только для выбора геометрии индикатора.
+fn section_index(section: ArtistSection) -> usize {
+    match section {
+        ArtistSection::All => 0,
+        ArtistSection::Popular => 1,
+        ArtistSection::Albums => 2,
+    }
+}
+
+/// Прямоугольник линии под названием вкладки.
+fn tab_indicator_rect(tab: Rect) -> Rect {
+    let y = tab.bottom() - TAB_INDICATOR_BOTTOM;
+    Rect::from_min_max(pos2(tab.left() + TAB_INDICATOR_INSET, y), pos2(tab.right() - TAB_INDICATOR_INSET, y))
+}
+
+/// Плавное перемещение с медленным стартом и финишем и максимальной скоростью в середине.
+fn ease_in_out(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Линейно смешивает геометрию двух линий; сглаживание уже применено к `progress`.
+fn interpolate_rect(from: Rect, to: Rect, progress: f32) -> Rect {
+    Rect::from_min_max(from.min.lerp(to.min, progress), from.max.lerp(to.max, progress))
+}
+
+/// Отрисовка вкладки Liquid Glass: спокойный текст без M3-заливки.
+fn paint_artist_tab_glass(ui: &Ui, theme: &Theme, response: &egui::Response, rect: Rect, label: &str, active: bool) {
+    let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(theme.text_size(TextRole::TitleMedium)),
+        color,
+    );
+}
+
+/// Отрисовка вкладки Material 3: слой нажатия и текст.
+fn paint_artist_tab_material3(ui: &Ui, theme: &Theme, response: &egui::Response, rect: Rect, label: &str, active: bool) {
+    let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
+    crate::ui::ripple::state_layer(ui, theme, ui.painter(), response, rect, TAB_RIPPLE_RADIUS);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(theme.text_size(TextRole::TitleMedium)),
+        color,
+    );
+}
+
+/// Короткое состояние пустого раздела без отдельной карточки.
+fn section_message(ui: &mut Ui, theme: &Theme, message: &str) {
+    ui.add_space(SECTION_MESSAGE_GAP);
+    ui.label(RichText::new(message).color(theme.palette.on_surface_variant));
+}
+
+/// Отображает состояние части страницы, которую ещё грузят, которую источник не поддерживает или которая завершилась ошибкой.
+fn section_part_status<T>(
+    ui: &mut Ui,
+    theme: &Theme,
+    part: &Part<T>,
+    unsupported: &str,
+    empty: &str,
+) -> Option<ArtistAction> {
+    match part {
+        Part::Loading => {
+            ui.vertical_centered(|ui| {
+                ui.add_space(SECTION_LOADING_GAP);
+                loading_indicator(ui, theme, SECTION_LOADING_SIZE);
+            });
+            None
+        }
+        Part::Ready(_) => {
+            section_message(ui, theme, empty);
+            None
+        }
+        Part::Unsupported => {
+            section_message(ui, theme, unsupported);
+            None
+        }
+        Part::Failed(error) => {
+            section_message(ui, theme, &format!("Не удалось загрузить раздел: {error}"));
+            if pill_button(ui, theme, "Повторить", None, ButtonKind::Tonal).clicked() {
+                Some(ArtistAction::Retry)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -226,7 +521,7 @@ fn main_list(page: &ArtistPage) -> Option<ListKind> {
 /// поэтому, как у карточек автора на главной, на нём обложка его первого трека; нет треков: цветная заглушка.
 fn avatar(ui: &mut Ui, theme: &Theme, rect: Rect, page: &ArtistPage) {
     let first = page.top.ready().and_then(|t| t.first()).or_else(|| page.tracks.ready().and_then(|t| t.first()));
-    let radius = AVATAR_SIZE / 2.0;
+    let radius = rect.width().min(rect.height()) * 0.5;
     match first {
         Some(track) => track_cover(ui, theme, rect, track, radius),
         None => cover_tile(ui, theme, rect, &page.artist.name, radius),
@@ -280,43 +575,36 @@ fn section_title(ui: &mut Ui, theme: &Theme, title: &str, count: Option<usize>) 
     ui.add_space(8.0);
 }
 
-/// Что написать, когда у автора нет ни одного трека.
-fn empty_texts(provider: ProviderKind) -> (&'static str, &'static str) {
-    match provider {
-        ProviderKind::Local => ("Треков не найдено", "Среди ваших файлов нет треков этого автора."),
-        _ => ("Треков не найдено", "Сервис не вернул ни одного трека этого автора."),
-    }
-}
-
-/// Строка альбома или плейлиста автора: плитка-заглушка, название и подпись. `true` при щелчке.
-/// Обложка альбома пока заглушка: загрузчик обложек знает только треки (см. `covers.rs`).
-fn album_row(ui: &mut Ui, theme: &Theme, album: &PlaylistInfo) -> bool {
-    let p = &theme.palette;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ALBUM_ROW_H), Sense::click());
-    let radius = theme.shape_radius(ShapeRole::Medium);
-    if resp.hovered() && !resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(rect, egui::CornerRadius::same(radius), with_alpha(p.on_surface, ALBUM_HOVER_ALPHA));
-    }
-    let cover = Rect::from_center_size(Pos2::new(rect.left() + ALBUM_INSET + ALBUM_COVER / 2.0, rect.center().y), Vec2::splat(ALBUM_COVER));
-    cover_tile(ui, theme, cover, &album.id, f32::from(radius));
-    let text_left = cover.right() + 14.0;
-    let clip = Rect::from_min_max(Pos2::new(text_left, rect.top()), Pos2::new(rect.right() - ALBUM_INSET, rect.bottom()));
-    let painter = ui.painter().with_clip_rect(clip);
-    painter.text(
-        Pos2::new(text_left, rect.center().y - 10.0),
-        Align2::LEFT_CENTER,
-        &album.title,
-        FontId::proportional(theme.text_size(TextRole::TitleMedium)),
-        p.on_surface,
-    );
-    painter.text(
-        Pos2::new(text_left, rect.center().y + 12.0),
-        Align2::LEFT_CENTER,
-        album_caption(album),
-        FontId::proportional(theme.text_size(TextRole::BodyMedium)),
-        p.on_surface_variant,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+/// Альбомы автора раскладываются общей медиакарточкой главной в сетку без отдельной горизонтальной прокрутки.
+fn artist_album_cards(ui: &mut Ui, theme: &Theme, albums: &[PlaylistInfo]) -> Option<usize> {
+    let mut selected = None;
+    let time = ui.input(|input| input.time);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(12.0, 16.0);
+        for (index, album) in albums.iter().enumerate() {
+            let caption = album_caption(album);
+            let card = MediaCard {
+                seed: &album.id,
+                track: None,
+                cover_url: album.cover_url.as_deref(),
+                title: &album.title,
+                subtitle: Some(&caption),
+                round: false,
+                artist_link: None,
+                interaction: MediaCardInteraction::Card,
+                track_links: false,
+                show_play_overlay: false,
+                shelf_hover: false,
+                m3_container: true,
+                w: QUICK_CARD_WIDTH,
+                h: QUICK_CARD_HEIGHT,
+            };
+            if media_card(ui, theme, &card, false, false, time).clicked() {
+                selected = Some(index);
+            }
+        }
+    });
+    selected
 }
 
 /// «Альбом · 12 треков» или «Плейлист · 3 трека».
@@ -331,7 +619,6 @@ fn album_caption(album: &PlaylistInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mcrate_providers::Part;
 
     fn page(artist: ArtistRef) -> ArtistPage {
         ArtistPage {
@@ -373,5 +660,22 @@ mod tests {
         assert!(matches!(main_list(&p), Some(ListKind::Top)));
         p.tracks = Part::Ready(vec![Track::default()]);
         assert!(matches!(main_list(&p), Some(ListKind::All)));
+    }
+
+    #[test]
+    fn tab_indicator_easing_is_slow_at_both_ends() {
+        assert_eq!(ease_in_out(0.0), 0.0);
+        assert_eq!(ease_in_out(0.5), 0.5);
+        assert_eq!(ease_in_out(1.0), 1.0);
+        assert!(ease_in_out(0.1) < 0.1);
+        assert!(ease_in_out(0.9) > 0.9);
+    }
+
+    #[test]
+    fn compact_header_reveals_as_the_large_header_leaves_the_viewport() {
+        assert_eq!(compact_header_progress(80.0, 100.0, false), 0.0);
+        assert_eq!(compact_header_progress(128.0, 100.0, false), 1.0);
+        assert_eq!(compact_header_progress(108.0, 100.0, true), 0.0);
+        assert_eq!(compact_header_progress(114.0, 100.0, true), 1.0);
     }
 }
