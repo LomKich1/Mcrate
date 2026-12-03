@@ -13,9 +13,9 @@
 - `mcrate-core`: общие типы, `MusicProvider`, `TokenStore`, лайки, плейлисты, история, профиль (`profile.rs`: никнейм и дата создания, файл `profile.txt`), пути.
 - `mcrate-audio`: `PlaybackEngine` (контракт в комментариях `engine.rs`), очередь, кэш.
 - `mcrate-net`: HTTP, скачивание, HLS.
-- `mcrate-providers`: локальные файлы, SoundCloud, `covers.rs` (загрузка и разбор картинок обложек, кэш `%APPDATA%\Mcrate\covers`), `avatar.rs` (аватарка профиля: обрезка до квадрата 256 на 256, файл `avatar.png`).
+- `mcrate-providers`: локальные файлы, SoundCloud, `artist.rs` (страница автора в фоне: сведения, популярное, треки, альбомы; для своих файлов и сервиса без ответа берёт треки, которые приложение уже знает, см. `mcrate_core::artist_page`), `covers.rs` (загрузка и разбор картинок обложек, кэш `%APPDATA%\Mcrate\covers`), `avatar.rs` (аватарка профиля: обрезка до квадрата 256 на 256, файл `avatar.png`).
 - `mcrate-app/src`: `controller.rs` (связь с движком), `account.rs` (состояние входа в SoundCloud; токен лежит в хранилище паролей Windows через `TokenStore`), `covers.rs` (хаб обложек: запросы, память), `theme/`, `ui/`.
-- `ui/widgets/`: одиночные виджеты; `ui/components/`: общие блоки; `ui/home/`, `ui/settings/`: экраны (профиль: `ui/settings/profile.rs`).
+- `ui/widgets/`: одиночные виджеты; `ui/components/`: общие блоки; `ui/home/`, `ui/settings/`: экраны (профиль: `ui/settings/profile.rs`, автор: `ui/artist.rs`).
 - `vendor/egui_glass`: изменённая копия (см. `MCRATE.md` внутри).
 
 Стек: eframe/egui 0.37 (wgpu), egui_glass 0.2, material-colors, rodio 0.23, Rust 1.95+.

@@ -4,6 +4,7 @@
 use async_trait::async_trait; // макрос, который разрешает async fn в трейте
 use std::path::PathBuf;
 use thiserror::Error; // макрос для удобного описания ошибок // PathBuf = путь к файлу (владеющий, как String для текста)
+pub mod artist_page; // какие известные приложению треки принадлежат автору (свои файлы, сервис без ответа)
 pub mod downloads; // метаданные скачанных онлайн-треков
 pub mod filters; // теги-фильтры коллекций (жанр, сервис, источник)
 pub mod genres; // кэш жанров треков и состояние «жанр неизвестен»
@@ -18,6 +19,7 @@ pub mod quick_pick; // подборка «Быстрый выбор» по ис�
 pub mod secrets; // секреты (токены) в хранилище системы
 pub mod subscriptions; // подписки на авторов
 mod track_codec; // запись трека строкой и атомарная запись файла (общее для history/likes/playlists)
+pub use artist_page::{known_tracks_by, same_artist_name, track_is_by};
 pub use downloads::Downloads;
 pub use filters::{FilterContext, SourceKind, Tag, TagGroup, TagInfo, TagSelection, available_tags, filter_tracks};
 pub use genres::{GenreCache, GenreState};

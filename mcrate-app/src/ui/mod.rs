@@ -5,6 +5,7 @@
 //! Цвета, стекло и Material 3 живут в `crate::theme`, не здесь.
 
 mod anim;
+pub(crate) mod artist;
 pub(crate) mod autoscroll;
 pub(crate) mod collection;
 pub(crate) mod components;

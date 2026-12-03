@@ -110,7 +110,7 @@ impl Subscription {
 }
 
 /// Имя для сравнения: без регистра и лишних пробелов.
-fn normalize_name(name: &str) -> String {
+pub(crate) fn normalize_name(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 

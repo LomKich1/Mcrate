@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use mcrate_audio::{CacheStats, PlaybackEngine, PlaybackEvent, PlaybackSettings, RepeatMode, VisualizerFrame, Volume};
 use mcrate_core::secrets::TokenStore;
-use mcrate_core::{History, Likes, MusicProvider, Playlists, Profile, ProviderKind, Track, paths};
-use mcrate_providers::{CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch, avatar as avatar_store};
+use mcrate_core::{ArtistRef, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, Track, known_tracks_by, paths};
+use mcrate_providers::{ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch, avatar as avatar_store};
 
 use crate::account::{Account, AccountEvent, AccountState};
 use crate::covers::{CoverHub, MAX_CACHED_FILES};
@@ -151,6 +151,8 @@ pub struct Controller {
     avatar_rx: std::sync::mpsc::Receiver<Result<Arc<CoverImage>, String>>,
     /// Поиск главной: свои файлы и сервисы одним списком (`mcrate_providers::UnifiedSearch`).
     pub find: UnifiedSearch,
+    /// Страница открытого автора: сведения, популярное, треки и альбомы (`mcrate_providers::ArtistPages`).
+    artists: ArtistPages,
 
     // --- копия снимка движка (обновляется в `tick`) ---
     playing: bool,
@@ -197,6 +199,12 @@ impl Controller {
         let (soundcloud, find) = match start_soundcloud(&rt) {
             Ok(p) => (Some(p.clone()), find.with_remote(p)),
             Err(e) => (None, find.with_unavailable(ProviderKind::SoundCloud, e)),
+        };
+
+        // Страницы авторов: все сервисы с методами `artist*`. Свои файлы сюда не нужны: их автор собирается из тегов.
+        let artists = match &soundcloud {
+            Some(sc) => ArtistPages::new(rt.handle().clone()).with_provider(sc.clone()),
+            None => ArtistPages::new(rt.handle().clone()),
         };
 
         // Обложки: клиент создаём внутри среды tokio, как и SoundCloud. Старые картинки из кэша чистим в фоне.
@@ -266,6 +274,7 @@ impl Controller {
             avatar_tx,
             avatar_rx,
             find,
+            artists,
             playing: false,
             loading: false,
             position: Duration::ZERO,
@@ -359,6 +368,7 @@ impl Controller {
     pub fn tick(&mut self) {
         // Здесь, а не в отрисовке: отложенный запрос в сеть и приём ответов не зависят от числа проходов кадра.
         self.find.poll(Instant::now());
+        self.artists.poll();
         self.poll_account();
         self.poll_avatar();
         let Some(engine) = &self.engine else { return };
@@ -451,7 +461,33 @@ impl Controller {
 
     /// Нужна ли перерисовка без участия мыши: играет, грузится или идёт поиск.
     pub fn needs_repaint(&self) -> bool {
-        self.is_playing() || self.loading || self.find.is_busy() || self.account.is_busy() || self.avatar_busy
+        self.is_playing() || self.loading || self.find.is_busy() || self.artists.is_busy() || self.account.is_busy() || self.avatar_busy
+    }
+
+    // ---------- автор ----------
+
+    /// Открыть страницу автора (если она уже открыта, ничего не делает; звать можно каждый кадр).
+    /// Заодно собирает то, что приложение уже знает об авторе (библиотека, скачанное, лайки, плейлисты, история):
+    /// у своих файлов страницы на сервисе нет, а у сервиса без ответа это запасной список треков.
+    pub fn open_artist_page(&mut self, artist: &ArtistRef) {
+        if self.artists.is_open(artist) {
+            return;
+        }
+        let mut sources: Vec<&[Track]> =
+            vec![self.library.as_slice(), self.downloaded.as_slice(), self.likes.items(), self.history.items()];
+        sources.extend(self.playlists.list().iter().map(|playlist| playlist.tracks.as_slice()));
+        let known = known_tracks_by(artist, &sources);
+        self.artists.open(artist.clone(), known);
+    }
+
+    /// Страница открытого автора (`None`, пока автор не открыт).
+    pub fn artist_page(&self) -> Option<&ArtistPage> {
+        self.artists.page()
+    }
+
+    /// Загрузить страницу открытого автора заново (кнопка «Повторить» после ошибки).
+    pub fn reload_artist_page(&mut self) {
+        self.artists.reload();
     }
 
     // ---------- профиль ----------

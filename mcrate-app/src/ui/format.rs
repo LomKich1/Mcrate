@@ -20,9 +20,54 @@ pub(crate) fn tracks_word(n: usize) -> &'static str {
     }
 }
 
+/// Склонение по правилам русского языка: `1 подписчик`, `2 подписчика`, `5 подписчиков`.
+pub(crate) fn plural_ru(n: u64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+    match (n % 10, n % 100) {
+        (_, 11..=14) => many,
+        (1, _) => one,
+        (2..=4, _) => few,
+        _ => many,
+    }
+}
+
+/// Число с разрядами по три цифры: `1 234 567`. Пробелы неразрывные, чтобы число не рвалось на две строки.
+pub(crate) fn group_digits(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        // Цифры ASCII, поэтому длина в байтах равна числу цифр. Перед каждой тройкой справа ставим пробел.
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('\u{a0}');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// «1 234 подписчика» для шапки экрана автора.
+pub(crate) fn followers_text(n: u64) -> String {
+    format!("{} {}", group_digits(n), plural_ru(n, "подписчик", "подписчика", "подписчиков"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_digits_splits_thousands() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1\u{a0}000");
+        assert_eq!(group_digits(1_234_567), "1\u{a0}234\u{a0}567");
+    }
+
+    #[test]
+    fn followers_text_uses_russian_plural() {
+        assert_eq!(followers_text(1), "1 подписчик");
+        assert_eq!(followers_text(3), "3 подписчика");
+        assert_eq!(followers_text(12), "12 подписчиков");
+        assert_eq!(followers_text(21), "21 подписчик");
+    }
 
     #[test]
     fn tracks_word_follows_russian_plural_rules() {
