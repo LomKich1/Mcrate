@@ -39,6 +39,17 @@ impl Likes {
         liked
     }
 
+    /// Ставит лайк, если его ещё нет (трек наверх), и сохраняет. В отличие от `toggle` повторный вызов ничего не снимает:
+    /// нужен импорту, который можно запускать повторно. `false`, если лайк уже стоял.
+    pub fn add(&mut self, track: &Track) -> bool {
+        if self.contains(track.provider, &track.id) {
+            return false;
+        }
+        self.items.insert(0, track.clone());
+        save_or_log(&self.path, "понравившиеся", &serialize(&self.items));
+        true
+    }
+
     /// Убирает трек из понравившихся и сохраняет список. Возвращает `true`, если запись была найдена.
     pub fn remove(&mut self, provider: ProviderKind, id: &str) -> bool {
         let before = self.items.len();
@@ -73,6 +84,15 @@ fn parse(text: &str) -> Vec<Track> {
 mod tests {
     use super::*;
     use crate::track_codec::tests::{cleanup, temp_file, track};
+
+    #[test]
+    fn add_is_idempotent_unlike_toggle() {
+        let mut likes = Likes::open(None);
+        let t = track("a", ProviderKind::Local);
+        assert!(likes.add(&t));
+        assert!(!likes.add(&t));
+        assert_eq!(likes.items().len(), 1);
+    }
 
     #[test]
     fn toggle_likes_then_unlikes() {

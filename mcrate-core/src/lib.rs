@@ -5,23 +5,28 @@ use async_trait::async_trait; // макрос, который разрешает
 use std::path::PathBuf;
 use thiserror::Error; // макрос для удобного описания ошибок // PathBuf = путь к файлу (владеющий, как String для текста)
 pub mod downloads; // метаданные скачанных онлайн-треков
+pub mod filters; // теги-фильтры коллекций (жанр, сервис, источник)
 pub mod genres; // кэш жанров треков и состояние «жанр неизвестен»
 pub mod history; // история прослушивания на диске
+pub mod import; // импорт списков треков из файлов (m3u, csv) в коллекции
 pub mod likes; // понравившиеся треки на диске
 pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
 pub mod profile; // никнейм и дата создания профиля владельца
+pub mod quick_pick; // подборка «Быстрый выбор» по истории, лайкам и подпискам
 pub mod secrets; // секреты (токены) в хранилище системы
 pub mod subscriptions; // подписки на авторов
 mod track_codec; // запись трека строкой и атомарная запись файла (общее для history/likes/playlists)
 pub use downloads::Downloads;
+pub use filters::{FilterContext, SourceKind, Tag, TagGroup, TagInfo, TagSelection, available_tags, filter_tracks};
 pub use genres::{GenreCache, GenreState};
-pub use history::{HISTORY_MAX, History};
+pub use history::{HISTORY_MAX, History, PlayStats};
 pub use likes::Likes;
 pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
+pub use quick_pick::quick_pick;
 pub use subscriptions::{PushOutcome, Scope, Subscription, Subscriptions, SyncPlan};
 
 /// Какой это сервис.
