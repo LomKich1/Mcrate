@@ -28,10 +28,9 @@ impl McrateApp {
     /// Экран «SoundCloud»: шапка с поиском и прокручиваемая область (состояние, пустые экраны, результаты).
     pub(crate) fn soundcloud_view(&mut self, ui: &mut Ui, theme: &Theme) {
         centered_column(ui, f32::INFINITY, |ui| {
-            // Шапка как на главной: заголовок с подписью слева, поиск справа.
+            // Шапка как на главной: заголовок слева, поиск справа.
             let header = TitleRow {
                 title: "SoundCloud",
-                subtitle: "Поиск музыки по сервису",
                 back: false,
                 hint: "Поиск по SoundCloud",
                 trailing_w: 0.0,

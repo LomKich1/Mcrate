@@ -7,7 +7,7 @@ use super::components::{
     EmptyText, SIDE_COVER_SIZE, SplitPage, TitleRow, badged_track_list, empty_state, empty_state_top_space, empty_state_with,
     narrow_title_shown, split_page, title_scroll_page, title_search_row, track_list,
 };
-use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding};
+use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding, wheel_scroll_area};
 use super::window_layout::EDGE;
 use super::widgets::{ButtonKind, apply_list_gap, collage_sample, error_banner, pill_button, playlist_cover, status_snackbar};
 use crate::app::{McrateApp, View};
@@ -254,12 +254,15 @@ impl McrateApp {
                 TrackCollectionKind::Downloaded => "downloaded_tracks",
                 TrackCollectionKind::Liked => "liked_tracks",
             };
-            egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false]).wheel_scroll_multiplier(egui::vec2(1.0, 2.0)).show(ui, |ui| {
-                clicked = self.track_collection_rows(ui, theme, &self.filtered, current, playing, kind);
-                if !theme.glass_active() {
-                    ui.add_space(10.0);
-                }
-                scroll_end_padding(ui, end_inset);
+            // Колесо как на остальных страницах (Chromium-кривая, см. `wheel_ease.rs`), а не встроенное egui.
+            wheel_scroll_area(ui, scroll_id, egui::ScrollArea::vertical().id_salt(scroll_id).auto_shrink([false, false]), |area, ui| {
+                area.show(ui, |ui| {
+                    clicked = self.track_collection_rows(ui, theme, &self.filtered, current, playing, kind);
+                    if !theme.glass_active() {
+                        ui.add_space(10.0);
+                    }
+                    scroll_end_padding(ui, end_inset);
+                })
             });
         });
         clicked

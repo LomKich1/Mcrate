@@ -28,5 +28,6 @@ pub(crate) mod topography;
 pub(crate) mod transition;
 pub(crate) mod tray_menu;
 pub(crate) mod wave;
+mod wheel_ease;
 pub(crate) mod widgets;
 pub(crate) mod window_layout;

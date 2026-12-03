@@ -15,11 +15,9 @@ pub(in crate::ui) fn back_header(ui: &mut Ui, theme: &Theme, title: &str) -> boo
     .inner
 }
 
-/// Крупный заголовок экрана с приглушённой подписью (как «Моя волна» на главной).
-pub(in crate::ui) fn screen_title(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str) {
-    let p = &theme.palette;
+/// Крупный заголовок экрана (как «Моя волна» на главной).
+pub(in crate::ui) fn screen_title(ui: &mut Ui, theme: &Theme, title: &str) {
     ui.add(egui::Label::new(RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).strong()).truncate());
-    ui.add(egui::Label::new(RichText::new(subtitle).size(theme.text_size(TextRole::LabelLarge)).color(p.on_surface_variant)).truncate());
 }
 
 /// Высота строки шапки, px.

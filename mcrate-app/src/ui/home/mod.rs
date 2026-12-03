@@ -31,10 +31,10 @@ use search_swap::{Body, Frame, Pose};
 
 pub(crate) use search_swap::SearchSwap;
 
-/// Заголовок и подпись обычной главной. По их ширине держится колонка заголовка и во время поиска.
-const WAVE_TITLE: (&str, &str) = ("Моя волна", "Ваша музыка вперемешку");
-/// Заголовок и подпись, пока показаны результаты поиска.
-const SEARCH_TITLE: (&str, &str) = ("Поиск", "Свои файлы и сервисы");
+/// Заголовок обычной главной. По его ширине держится колонка заголовка и во время поиска.
+const WAVE_TITLE: &str = "Моя волна";
+/// Заголовок, пока показаны результаты поиска.
+const SEARCH_TITLE: &str = "Поиск";
 
 impl McrateApp {
     pub(crate) fn home_view(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -107,9 +107,9 @@ impl McrateApp {
 
     /// Заголовок и поиск в одной строке.
     fn home_header(&mut self, ui: &mut Ui, theme: &Theme) {
-        let (title, subtitle) = if self.ctl.find.query().is_empty() { WAVE_TITLE } else { SEARCH_TITLE };
+        let title = if self.ctl.find.query().is_empty() { WAVE_TITLE } else { SEARCH_TITLE };
         let title_w = (ui.available_width() * 0.45).min(360.0);
-        let min_w = text_pair_width(ui, theme, WAVE_TITLE).min(title_w);
+        let min_w = title_width(ui, theme, WAVE_TITLE).min(title_w);
         // Поле стоит ровно в колонке списка треков (её рисует `home_search_results` по тем же правилам).
         let avail = ui.available_rect_before_wrap();
         let column_w = avail.width().min(TRACK_LIST_MAX_WIDTH);
@@ -118,9 +118,9 @@ impl McrateApp {
             .horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_max_width(title_w);
-                    // Не уже обычного заголовка: поле поиска не прыгает, когда подписи меняются.
+                    // Не уже обычного заголовка: поле поиска не прыгает, когда заголовки меняются.
                     ui.set_min_width(min_w);
-                    screen_title(ui, theme, title, subtitle);
+                    screen_title(ui, theme, title);
                 });
                 ui.add_space(16.0);
                 // На узком окне колонка начинается левее конца заголовка: тогда поле идёт сразу за ним.
@@ -194,11 +194,8 @@ impl McrateApp {
     }
 }
 
-/// Ширина самой длинной строки из заголовка и подписи в том размере, в каком их рисует `screen_title`.
-fn text_pair_width(ui: &Ui, theme: &Theme, (title, subtitle): (&str, &str)) -> f32 {
-    let width = |text: &str, role| {
-        let font = FontId::proportional(theme.text_size(role));
-        ui.painter().layout_no_wrap(text.to_owned(), font, theme.palette.on_surface).size().x
-    };
-    width(title, TextRole::DisplaySmall).max(width(subtitle, TextRole::LabelLarge))
+/// Ширина заголовка в том размере, в каком его рисует `screen_title`.
+fn title_width(ui: &Ui, theme: &Theme, title: &str) -> f32 {
+    let font = FontId::proportional(theme.text_size(TextRole::DisplaySmall));
+    ui.painter().layout_no_wrap(title.to_owned(), font, theme.palette.on_surface).size().x
 }

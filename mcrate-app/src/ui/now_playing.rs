@@ -11,7 +11,7 @@ use egui::{Align, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, S
 
 use super::anim::spring_step;
 use super::format::artists_text;
-use super::layout::cover_side;
+use super::layout::{cover_side, wheel_scroll_area};
 use super::widgets::{ButtonKind, IconButton, icon_button, like_button, track_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
@@ -355,7 +355,7 @@ impl McrateApp {
             // Заголовок экрана теперь внутри карточки, в левом верхнем углу.
             ui.heading("Сейчас играет");
             ui.add_space(6.0);
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            wheel_scroll_area(ui, "np_track", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| area.show(ui, |ui| {
                 ui.add_space(4.0);
                 if let Some(track) = track {
                     ui.vertical_centered(|ui| {
@@ -392,7 +392,7 @@ impl McrateApp {
                         ui.label(RichText::new("Выберите трек в библиотеке или найдите на главной").color(p.on_surface_variant));
                     });
                 }
-            });
+            }));
         }
     }
 
@@ -403,7 +403,7 @@ impl McrateApp {
             ui.set_min_size(ui.available_size());
             ui.label(RichText::new("Текст трека").size(18.0).strong());
             ui.add_space(8.0);
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            wheel_scroll_area(ui, "np_lyrics", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| area.show(ui, |ui| {
                 ui.add_space(18.0);
                 if let Some(track) = track {
                     ui.label(RichText::new(&track.title).size(15.0).strong());
@@ -423,7 +423,7 @@ impl McrateApp {
                             .color(p.on_surface_variant),
                     );
                 });
-            });
+            }));
         }
     }
 

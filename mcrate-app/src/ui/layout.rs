@@ -3,8 +3,9 @@
 //! Правила собраны здесь, а не размазаны по экранам: так их проще менять и проверять тестами.
 
 use crate::ui::autoscroll;
+use crate::ui::wheel_ease::{WheelEase, WheelInput};
 use egui::scroll_area::{ScrollAreaOutput, ScrollSource};
-use egui::{Align, Event, Layout, Margin, MouseWheelUnit, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Event, Id, Layout, Margin, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
 use std::ops::Range;
 
 /// Размерный класс окна (в Material 3 это называется window size class).
@@ -84,10 +85,6 @@ pub(crate) const GLASS_SETTINGS_MAX_WIDTH: f32 = 760.0;
 /// Максимальная ширина списков треков. Это сохраняет плотную читаемую колонку на широких окнах.
 pub(crate) const TRACK_LIST_MAX_WIDTH: f32 = 920.0;
 
-/// Множитель прокрутки обычного колеса мыши для основных страниц.
-/// 1.0 — стандарт egui, 1.5 — в полтора раза быстрее, 2.0 — вдвое быстрее.
-pub(crate) const WHEEL_SCROLL_MULTIPLIER: f32 = 3.0;
-
 /// Колонка элементов настроек. Ограничивается только содержимое: родительская панель
 /// и её ScrollArea остаются полноширинными. На узком окне centered_column автоматически
 /// использует всю доступную ширину, а на широком центрирует контент с заданным максимумом.
@@ -160,24 +157,17 @@ fn scroll_bar_rect(scroll_rect: Rect) -> Rect {
     )
 }
 
-/// Скорость сглаживания колеса, 1/с: примерно 90% пути за 0,13 с. Шаг считается по реальному
-/// времени кадра, поэтому на 144/300 Гц прокрутка идёт так же быстро, но с гораздо более частыми шагами.
-const WHEEL_SMOOTH_RATE: f32 = 18.0;
-
-/// Состояние плавной прокрутки колесом одной области (хранится в памяти egui).
+/// Состояние прокрутки колесом одной области (хранится в памяти egui).
 #[derive(Clone, Copy, Default)]
 struct WheelScroll {
-    /// Куда прокрутка должна прийти.
-    target: f32,
-    /// Где она сейчас по нашей анимации.
-    shown: f32,
-    /// Что мы передали в `ScrollArea` в прошлом кадре (чтобы заметить чужое смещение, например перетаскивание ползунка).
+    /// Текущее движение от щелчков колеса (`None`: колесо сейчас ничего не двигает).
+    ease: Option<WheelEase>,
+    /// Что мы передали в `ScrollArea` в этом движении (чтобы заметить чужое смещение, например перетаскивание ползунка).
     applied: f32,
     /// Смещение области по данным egui в прошлом кадре.
     offset: f32,
     /// Максимально допустимое смещение (из прошлого кадра).
     max: f32,
-    active: bool,
     /// Прокрутка средней кнопкой (`ui/autoscroll.rs`): точное смещение с дробной частью (без него медленная
     /// прокрутка округлялась бы до физического пикселя и стояла на месте), что отдали области, и номер кадра.
     auto_pos: f32,
@@ -186,35 +176,108 @@ struct WheelScroll {
     auto_on: bool,
 }
 
-/// Сколько точек прокрутило колесо за этот кадр (положительное: содержимое уезжает вниз).
-/// С Shift (горизонталь) и Ctrl (масштаб) не реагируем: их обрабатывает egui отдельно.
-fn wheel_delta_y(ui: &Ui) -> f32 {
-    let line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+/// Что принесло колесо за этот кадр (см. `wheel_ease::WheelInput`). С Shift (горизонталь) и Ctrl (масштаб)
+/// не реагируем: их обрабатывает egui отдельно.
+fn wheel_input(ui: &Ui) -> WheelInput {
     let page = ui.ctx().viewport_rect().height();
     ui.input(|i| {
-        if i.modifiers.any() {
-            return 0.0;
+        let mut wheel = WheelInput::default();
+        if !i.modifiers.any() {
+            for event in &i.events {
+                if let Event::MouseWheel { unit, delta, .. } = event {
+                    wheel.add(*unit, delta.y, page);
+                }
+            }
         }
-        i.events
-            .iter()
-            .map(|event| match event {
-                Event::MouseWheel { unit, delta, .. } => match unit {
-                    MouseWheelUnit::Point => delta.y,
-                    MouseWheelUnit::Line => delta.y * line,
-                    MouseWheelUnit::Page => delta.y * page,
-                },
-                _ => 0.0,
-            })
-            .sum()
+        wheel
     })
+}
+
+/// Шаг прокрутки области `scroll_rect` за кадр: колесо и средняя кнопка. Возвращает смещение, которое нужно
+/// навязать `ScrollArea` в этом кадре (`None`: область едет сама, как обычно).
+///
+/// Колесо идёт по алгоритму Chromium (`wheel_ease.rs`): щелчок двигает цель на 100 пт, страница идёт к ней по
+/// кривой ease-in-out за 100-200 мс, а следующий щелчок во время движения подхватывает его с той же скоростью.
+/// Встроенное сглаживание egui было экспонентой от кадра: резкий старт, длинный хвост и ступеньки на высокой
+/// частоте обновления. Дробные шаги тачпада двигают страницу сразу. Ползунок и остальные способы работают как раньше.
+fn wheel_step(ui: &Ui, st: &mut WheelScroll, scroll_rect: Rect) -> Option<f32> {
+    let ppp = ui.ctx().pixels_per_point();
+    let (now, dt) = ui.input(|i| (i.time, i.unstable_dt.clamp(0.0, 0.05)));
+    // Привязка к физическим пикселям: текст не «дрожит» на дробных смещениях.
+    let snap = |value: f32| (value * ppp).round() / ppp;
+
+    // Область сдвинул кто-то другой (ползунок, scroll_to): уступаем.
+    if st.ease.is_some() && (st.offset - st.applied).abs() > 1.0 {
+        st.ease = None;
+    }
+
+    let mut wheel = if ui.rect_contains_pointer(scroll_rect) { wheel_input(ui) } else { WheelInput::default() };
+    let mut forced = None;
+    if wheel.precise != 0.0 {
+        // Точные шаги двигают сразу и обрывают начатое движение; щелчки того же кадра прибавляем к ним.
+        wheel.precise += std::mem::take(&mut wheel.notch);
+        let base = if st.ease.is_some() { st.applied } else { st.offset };
+        st.ease = None;
+        st.applied = snap((base - wheel.precise).clamp(0.0, st.max));
+        forced = Some(st.applied);
+    } else if wheel.notch != 0.0 {
+        match st.ease.as_mut() {
+            Some(ease) => {
+                let target = (ease.target() as f32 - wheel.notch).clamp(0.0, st.max);
+                ease.retarget(now, f64::from(target));
+            }
+            None => {
+                let target = (st.offset - wheel.notch).clamp(0.0, st.max);
+                // У края (уже на границе) двигаться некуда: движение не заводим.
+                if (target - st.offset).abs() > 0.01 {
+                    st.ease = Some(WheelEase::start(now, f64::from(st.offset), f64::from(target)));
+                    st.applied = st.offset;
+                }
+            }
+        }
+    }
+
+    // Прокрутка средней кнопкой: едем без сглаживания, скорость задаёт расстояние курсора от значка.
+    let auto = autoscroll::current(ui.ctx()).filter(|a| scroll_rect.contains(a.origin));
+    if let Some(a) = auto {
+        st.ease = None;
+        if st.auto_frame != a.nr {
+            // Новый кадр (закадровый проход Liquid Glass получает копию с тем же номером и пропускает этот блок).
+            if !st.auto_on || (st.offset - st.auto_applied).abs() > 1.0 {
+                st.auto_pos = st.offset; // начало, либо область сдвинул кто-то другой (ползунок)
+            }
+            st.auto_pos = (st.auto_pos + a.speed * dt).clamp(0.0, st.max);
+            st.auto_applied = snap(st.auto_pos);
+            st.auto_frame = a.nr;
+            forced = Some(st.auto_applied);
+        }
+        st.auto_on = true;
+    } else {
+        st.auto_on = false;
+    }
+
+    if let Some(ease) = st.ease {
+        st.applied = snap(ease.value(now) as f32);
+        forced = Some(st.applied);
+        if ease.is_done(now) {
+            st.ease = None; // последний кадр уже лёг точно в цель
+        }
+        ui.ctx().request_repaint();
+    }
+    forced
+}
+
+/// Запоминает смещение и предел области после кадра: по ним следующий кадр начинает и ограничивает движение.
+fn wheel_remember<T>(ui: &Ui, state_id: Id, mut st: WheelScroll, out: &ScrollAreaOutput<T>) {
+    st.offset = out.state.clamped_offset().y;
+    st.max = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    ui.ctx().data_mut(|d| d.insert_temp(state_id, st));
 }
 
 /// Область прокрутки занимает поверхность целиком. Содержимое остаётся в исходных
 /// отступах, а скроллбар не получает дополнительных inset-ов у верхнего и нижнего края.
 ///
-/// Колесо мыши обрабатываем сами: каждый кадр смещение приближается к цели по экспоненте от реального
-/// времени кадра. Встроенное сглаживание egui шло с постоянной формой по кадрам и на высокой частоте
-/// обновления выглядело ступенчатым. Ползунок и остальные способы прокрутки работают как раньше.
+/// Колесо мыши обрабатываем сами (см. `wheel_step`).
 pub(crate) fn pane_scroll<T>(
     ui: &mut Ui,
     bleed: Bleed,
@@ -225,54 +288,7 @@ pub(crate) fn pane_scroll<T>(
     ui.scope_builder(UiBuilder::new().max_rect(scroll_rect).layout(Layout::top_down(Align::Min)), |ui| {
         let state_id = ui.make_persistent_id("pane_wheel_scroll");
         let mut st: WheelScroll = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
-        let ppp = ui.ctx().pixels_per_point();
-        let dt = ui.input(|i| i.unstable_dt).clamp(0.0, 0.05);
-
-        let wheel = if ui.rect_contains_pointer(scroll_rect) { wheel_delta_y(ui) } else { 0.0 };
-        if wheel != 0.0 {
-            if !st.active {
-                st.active = true;
-                st.shown = st.offset;
-                st.target = st.offset;
-                st.applied = st.offset;
-            }
-            st.target = (st.target - wheel * WHEEL_SCROLL_MULTIPLIER).clamp(0.0, st.max);
-        }
-
-        let mut forced = None;
-        // Прокрутка средней кнопкой: едем без сглаживания, скорость задаёт расстояние курсора от значка.
-        let auto = autoscroll::current(ui.ctx()).filter(|a| scroll_rect.contains(a.origin));
-        if let Some(a) = auto {
-            st.active = false;
-            if st.auto_frame != a.nr {
-                // Новый кадр (закадровый проход Liquid Glass получает копию с тем же номером и пропускает этот блок).
-                if !st.auto_on || (st.offset - st.auto_applied).abs() > 1.0 {
-                    st.auto_pos = st.offset; // начало, либо область сдвинул кто-то другой (ползунок)
-                }
-                st.auto_pos = (st.auto_pos + a.speed * dt).clamp(0.0, st.max);
-                st.auto_applied = (st.auto_pos * ppp).round() / ppp;
-                st.auto_frame = a.nr;
-                forced = Some(st.auto_applied);
-            }
-            st.auto_on = true;
-        } else {
-            st.auto_on = false;
-        }
-        if st.active {
-            if (st.offset - st.applied).abs() > 1.0 {
-                st.active = false; // область сдвинул кто-то другой (ползунок, scroll_to): уступаем
-            } else {
-                st.shown += (st.target - st.shown) * (1.0 - (-WHEEL_SMOOTH_RATE * dt).exp());
-                if (st.target - st.shown).abs() < 0.5 / ppp {
-                    st.shown = st.target;
-                    st.active = false;
-                }
-                // Привязка к физическим пикселям: текст не «дрожит» на дробных смещениях.
-                st.applied = (st.shown * ppp).round() / ppp;
-                forced = Some(st.applied);
-                ui.ctx().request_repaint();
-            }
-        }
+        let forced = wheel_step(ui, &mut st, scroll_rect);
 
         let mut area = area
             .scroll_source(ScrollSource { mouse_wheel: false, ..ScrollSource::default() })
@@ -282,12 +298,34 @@ pub(crate) fn pane_scroll<T>(
             area = area.vertical_scroll_offset(offset);
         }
         let out = show(area, ui);
-        st.offset = out.state.clamped_offset().y;
-        st.max = (out.content_size.y - out.inner_rect.height()).max(0.0);
-        ui.ctx().data_mut(|d| d.insert_temp(state_id, st));
+        wheel_remember(ui, state_id, st, &out);
         out
     })
     .inner
+}
+
+/// Обычная вертикальная `ScrollArea` (без вылета за панель и своей геометрии полосы) с тем же колесом, что у
+/// `pane_scroll`: чтобы списки на разных экранах прокручивались одинаково. `salt` отличает области одного
+/// экрана. Прокручивается область, занимающая всё свободное место `ui`. Вкладывать такие области друг в друга
+/// нельзя: колесо двигало бы обе сразу (встроенный egui отдаёт остаток внешней, а здесь этого нет).
+pub(crate) fn wheel_scroll_area<T>(
+    ui: &mut Ui,
+    salt: &str,
+    area: ScrollArea,
+    show: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<T>,
+) -> ScrollAreaOutput<T> {
+    let scroll_rect = ui.available_rect_before_wrap();
+    let state_id = ui.make_persistent_id(("wheel_scroll_area", salt));
+    let mut st: WheelScroll = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    let forced = wheel_step(ui, &mut st, scroll_rect);
+
+    let mut area = area.scroll_source(ScrollSource { mouse_wheel: false, ..ScrollSource::default() });
+    if let Some(offset) = forced {
+        area = area.vertical_scroll_offset(offset);
+    }
+    let out = show(area, ui);
+    wheel_remember(ui, state_id, st, &out);
+    out
 }
 
 /// Единый запас в конце прокручиваемых страниц. В Material 3 это небольшой край,
