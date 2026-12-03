@@ -191,6 +191,10 @@ fn paint_row_cover(ui: &mut Ui, theme: &Theme, cover: Rect, track: &Track, show_
         // При наведении эквалайзер плавно сменяется кнопкой воспроизведения (клик по строке запускает трек заново).
         let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
         icons::paint_equalizer(painter, cover.center(), 18.0, bars, time, is_playing);
+        if is_playing {
+            // Следующий кадр сразу: иначе без движения мыши эквалайзер шёл бы с частотой опроса движка (10 к/с).
+            ui.ctx().request_repaint();
+        }
         paint_play_icon(ui, theme, cover, hover);
     } else {
         paint_cover_play(ui, theme, cover, cover_radius, hover);

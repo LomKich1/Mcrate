@@ -98,6 +98,10 @@ pub(super) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
     if is_current {
         let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
         icons::paint_equalizer(painter, cover.center(), 32.0, bars, time, is_playing);
+        if is_playing {
+            // Следующий кадр сразу: иначе без движения мыши эквалайзер шёл бы с частотой опроса движка (10 к/с).
+            ui.ctx().request_repaint();
+        }
     }
     if hover > 0.0 {
         let icon = with_alpha(Color32::WHITE, (255.0 * hover).round() as u8);
