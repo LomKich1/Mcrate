@@ -339,6 +339,26 @@ impl Subscriptions {
     }
 }
 
+/// Поправляет список подписок аккаунта переключениями, сделанными здесь, пока шла сверка: список мог быть
+/// получен до них, и без поправки сверка вернула бы снятую подписку или сняла новую. `toggles` идут по порядку
+/// нажатий: автор и `true` (подписались) или `false` (отписались). Авторы без id пропускаются.
+pub fn apply_toggles(remote: &mut Vec<ArtistInfo>, toggles: &[(ArtistRef, bool)]) {
+    for (artist, follow) in toggles {
+        let Some(id) = artist.id.as_deref() else { continue };
+        remote.retain(|a| !(a.provider == artist.provider && a.id == id));
+        if *follow {
+            remote.push(ArtistInfo {
+                provider: artist.provider,
+                id: id.to_string(),
+                name: artist.name.clone(),
+                avatar_url: None,
+                followers: None,
+                track_count: None,
+            });
+        }
+    }
+}
+
 /// Что сделать, чтобы подписки совпали с аккаунтом.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SyncPlan {
@@ -449,6 +469,34 @@ mod tests {
 
     fn artist(name: &str, provider: ProviderKind, id: Option<&str>) -> ArtistRef {
         ArtistRef::new(name, provider, id.map(str::to_owned))
+    }
+
+    #[test]
+    fn an_unsubscribe_during_sync_is_not_undone_by_a_stale_list() {
+        let subs = Subscriptions::open(None);
+        let mut remote = vec![info("1", "A")];
+        apply_toggles(&mut remote, &[(artist("A", SC, Some("1")), false)]);
+        assert!(subs.sync_plan(SC, &remote).is_empty());
+    }
+
+    #[test]
+    fn a_subscribe_during_sync_is_not_sent_twice() {
+        let mut subs = Subscriptions::open(None);
+        let a = artist("A", SC, Some("1"));
+        subs.subscribe(&a, Scope::Only(vec![SC]));
+        let mut remote = Vec::new();
+        apply_toggles(&mut remote, &[(a, true)]);
+        assert!(subs.sync_plan(SC, &remote).is_empty());
+    }
+
+    #[test]
+    fn the_last_toggle_wins() {
+        let a = artist("A", SC, Some("1"));
+        let mut remote = vec![info("1", "A")];
+        apply_toggles(&mut remote, &[(a.clone(), false), (a.clone(), true)]);
+        assert_eq!(remote.len(), 1);
+        apply_toggles(&mut remote, &[(a.clone(), true), (a, false)]);
+        assert!(remote.is_empty());
     }
 
     fn info(id: &str, name: &str) -> ArtistInfo {

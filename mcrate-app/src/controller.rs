@@ -11,6 +11,9 @@
 //! Подписки на авторов: `Subscriptions` (ядро) — источник правды, файл `subscriptions.txt`. Локальное
 //! переключение делаем сразу (кнопка не мигает), `set_follow` шлём в фоне; полная сверка с аккаунтом
 //! запускается один раз после входа (`sync_subscriptions`).
+//!
+//! Жанры: `GenreCache` (ядро), файл `genres.txt`. Жанры из тегов игравшего трека запоминаются, чтобы знать их
+//! и у копии того же трека без тегов. UI спрашивает `genre_state`, фильтрам отдаётся `genre_cache`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -19,10 +22,11 @@ use std::time::{Duration, Instant};
 
 use mcrate_audio::{CacheStats, PlaybackEngine, PlaybackEvent, PlaybackSettings, RepeatMode, VisualizerFrame, Volume};
 use mcrate_core::secrets::TokenStore;
-use mcrate_core::subscriptions::push_plan;
+use mcrate_core::genres::now_secs;
+use mcrate_core::subscriptions::{apply_toggles, push_plan};
 use mcrate_core::{
-    ArtistRef, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, Scope, Subscriptions, SyncPlan, Track, known_tracks_by,
-    paths,
+    ArtistInfo, ArtistRef, GenreCache, GenreState, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, PushOutcome, Scope,
+    Subscriptions, SyncPlan, Track, known_tracks_by, paths,
 };
 use mcrate_providers::{
     ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch, avatar as avatar_store,
@@ -162,6 +166,8 @@ pub struct Controller {
     pub find: UnifiedSearch,
     /// Страница открытого автора: сведения, популярное, треки и альбомы (`mcrate_providers::ArtistPages`).
     artists: ArtistPages,
+    /// Кэш жанров треков (на диске, `genres.txt`).
+    genres: GenreCache,
     /// Подписки на авторов (на диске, `subscriptions.txt`).
     pub subscriptions: Subscriptions,
     /// Ответы фоновых задач подписок (шлёт задача в среде tokio, читает `tick`).
@@ -169,6 +175,8 @@ pub struct Controller {
     subscriptions_rx: std::sync::mpsc::Receiver<SubscriptionsEvent>,
     /// Идёт ли сейчас сверка (для перерисовки и чтобы не запускать вторую).
     subscriptions_syncing: bool,
+    /// Переключения подписок за время идущей сверки (автор и новое состояние), см. `apply_toggles`.
+    subscriptions_toggled: Vec<(ArtistRef, bool)>,
     /// Сверка уже запускалась с момента последнего входа (сбрасывается при выходе).
     subscriptions_synced_since_sign_in: bool,
 
@@ -259,6 +267,7 @@ impl Controller {
         // Сохранённая аватарка маленькая (до 256 на 256), читается сразу; нет файла или он испорчен: будет буква имени.
         let avatar = paths::avatar_file().and_then(|path| avatar_store::load_avatar(&path)).map(Arc::new);
         let (avatar_tx, avatar_rx) = std::sync::mpsc::channel();
+        let genres = GenreCache::open(paths::genres_file());
         let subscriptions = Subscriptions::open(paths::subscriptions_file());
         let (subscriptions_tx, subscriptions_rx) = std::sync::mpsc::channel();
         let mut downloaded = PlaybackEngine::list_downloaded_tracks();
@@ -295,10 +304,12 @@ impl Controller {
             avatar_rx,
             find,
             artists,
+            genres,
             subscriptions,
             subscriptions_tx,
             subscriptions_rx,
             subscriptions_syncing: false,
+            subscriptions_toggled: Vec::new(),
             subscriptions_synced_since_sign_in: false,
             playing: false,
             loading: false,
@@ -420,6 +431,8 @@ impl Controller {
                         // занимает `self.engine` только для чтения, и метод на всём `&mut self`
                         // Rust не пропускает (borrow checker, проверка заимствований).
                         // Обращение к отдельному полю `self.history` ему не мешает.
+                        // По той же причине жанры пишет свободная функция, получающая только `self.genres`.
+                        remember_genres(&mut self.genres, &track);
                         self.history.push(track);
                     }
                 }
@@ -524,6 +537,18 @@ impl Controller {
         self.artists.reload();
     }
 
+    // ---------- жанры ----------
+
+    /// Что известно о жанре трека: известен, искали и не нашли, или ещё не искали.
+    pub fn genre_state(&self, track: &Track) -> GenreState {
+        self.genres.state(track)
+    }
+
+    /// Кэш жанров только для чтения: нужен фильтрам коллекций (`mcrate_core::FilterContext`).
+    pub fn genre_cache(&self) -> &GenreCache {
+        &self.genres
+    }
+
     // ---------- подписки ----------
 
     /// Подписан ли пользователь на этого автора (по локальным подпискам).
@@ -548,6 +573,9 @@ impl Controller {
         } else {
             self.subscriptions.unsubscribe(artist, Some(artist.provider));
         }
+        if self.subscriptions_syncing {
+            self.subscriptions_toggled.push((artist.clone(), follow));
+        }
         let (tx, artist_clone) = (self.subscriptions_tx.clone(), artist.clone());
         self.rt().spawn(async move {
             if let Err(e) = sc.set_follow(&id, follow).await {
@@ -558,6 +586,8 @@ impl Controller {
 
     /// Полная сверка подписок с аккаунтом: `sync_plan` → `apply_pulled` → `push_plan` → `finish_sync`.
     /// Запускается один раз после входа (см. `tick`); вручную можно звать повторно.
+    /// В фоне только сеть. Сами подписки меняет лишь этот поток (`poll_subscriptions`): иначе фоновая копия
+    /// перезаписала бы файл и клики, сделанные во время сверки, потерялись бы.
     /// Ошибку показываем в `status`, успех не шумит.
     pub fn sync_subscriptions(&mut self) {
         if self.subscriptions_syncing {
@@ -568,43 +598,56 @@ impl Controller {
             return;
         }
         self.subscriptions_syncing = true;
-        let (tx, path) = (self.subscriptions_tx.clone(), paths::subscriptions_file());
-        // Файл как источник правды: задача читает, планирует, применяет, отправляет и сохраняет сама.
-        // Контроллер после успеха просто перечитывает файл (см. `poll_subscriptions`).
+        self.subscriptions_toggled.clear();
+        let tx = self.subscriptions_tx.clone();
         self.rt().spawn(async move {
-            let remote = match sc.followings().await {
-                Ok(list) => list,
-                Err(e) => {
-                    let _ = tx.send(SubscriptionsEvent::Synced(Err(e.to_string())));
-                    return;
-                }
-            };
-            let mut subs = Subscriptions::open(path);
-            let plan: SyncPlan = subs.sync_plan(ProviderKind::SoundCloud, &remote);
-            subs.apply_pulled(ProviderKind::SoundCloud, &plan);
-            let outcome = push_plan(sc.as_ref(), &plan).await;
-            subs.finish_sync(ProviderKind::SoundCloud, &remote, &outcome);
-            if let Some(why) = &outcome.stopped_by {
-                let _ = tx.send(SubscriptionsEvent::Synced(Err(why.clone())));
-            } else {
-                let _ = tx.send(SubscriptionsEvent::Synced(Ok(())));
-            }
+            let remote = sc.followings().await.map_err(|e| e.to_string());
+            let _ = tx.send(SubscriptionsEvent::Fetched(remote));
         });
     }
 
-    /// Забирает ответы фоновых задач подписок.
+    /// Вторая часть сверки: список аккаунта получен. Применяем пришедшее и отправляем своё в фоне.
+    fn push_subscriptions(&mut self, mut remote: Vec<ArtistInfo>) {
+        let Some(sc) = self.soundcloud.clone() else {
+            self.subscriptions_syncing = false;
+            return;
+        };
+        apply_toggles(&mut remote, &self.subscriptions_toggled);
+        let plan: SyncPlan = self.subscriptions.sync_plan(ProviderKind::SoundCloud, &remote);
+        self.subscriptions.apply_pulled(ProviderKind::SoundCloud, &plan);
+        let tx = self.subscriptions_tx.clone();
+        self.rt().spawn(async move {
+            let outcome = push_plan(sc.as_ref(), &plan).await;
+            let _ = tx.send(SubscriptionsEvent::Pushed { remote, outcome });
+        });
+    }
+
+    /// Конец сверки: запоминаем, что теперь согласовано с аккаунтом.
+    fn finish_subscriptions_sync(&mut self, mut remote: Vec<ArtistInfo>, outcome: PushOutcome) {
+        self.subscriptions_syncing = false;
+        // Клики во время отправки тоже уже ушли в аккаунт.
+        apply_toggles(&mut remote, &self.subscriptions_toggled);
+        self.subscriptions.finish_sync(ProviderKind::SoundCloud, &remote, &outcome);
+        if let Some(why) = outcome.stopped_by {
+            self.status = Some(format!("Не удалось сверить подписки: {why}"));
+        }
+    }
+
+    /// Забирает ответы фоновых задач подписок. Флаг сверки гасят только события самой сверки.
     fn poll_subscriptions(&mut self) {
         while let Ok(event) = self.subscriptions_rx.try_recv() {
-            self.subscriptions_syncing = false;
             match event {
-                SubscriptionsEvent::Synced(Ok(())) => {
-                    // Сверка писала в файл: подтягиваем актуальное состояние.
-                    self.subscriptions = Subscriptions::open(paths::subscriptions_file());
-                }
-                SubscriptionsEvent::Synced(Err(e)) => {
+                SubscriptionsEvent::Fetched(Ok(remote)) => self.push_subscriptions(remote),
+                SubscriptionsEvent::Fetched(Err(e)) => {
+                    self.subscriptions_syncing = false;
                     self.status = Some(format!("Не удалось сверить подписки: {e}"));
                 }
+                SubscriptionsEvent::Pushed { remote, outcome } => self.finish_subscriptions_sync(remote, outcome),
                 SubscriptionsEvent::ToggleFailed { artist, message } => {
+                    // Неудачное переключение до аккаунта не дошло: сверка не должна его учитывать.
+                    if let Some(i) = self.subscriptions_toggled.iter().rposition(|(a, _)| *a == artist) {
+                        self.subscriptions_toggled.remove(i);
+                    }
                     // Откат: возвращаем локальное состояние к тому, что было до клика.
                     if self.subscriptions.is_subscribed(&artist) {
                         self.subscriptions.unsubscribe(&artist, Some(artist.provider));
@@ -951,6 +994,20 @@ fn liked_keys(items: &[Track]) -> HashSet<LikeKey> {
     items.iter().map(|t| (t.provider, t.id.clone())).collect()
 }
 
+/// Запоминает жанры из тегов трека. Файл переписывается, только если в кэше этих жанров ещё не было.
+fn remember_genres(cache: &mut GenreCache, track: &Track) {
+    if track.genres.is_empty() {
+        return;
+    }
+    // Копия без тегов: так `state` отвечает по самому кэшу, а не по тегам трека.
+    let mut bare = track.clone();
+    bare.genres.clear();
+    let own = cache.genres_of(track);
+    if !own.is_empty() && cache.genres_of(&bare) != own {
+        cache.record(track, &own, now_secs());
+    }
+}
+
 /// Последний игравший трек (первый в истории) возвращается в плеер без запуска. `None`: истории или звука нет.
 fn restore_last_track(engine: Option<&PlaybackEngine>, history: &History) -> Option<Track> {
     let (engine, last) = (engine?, history.items().first()?);
@@ -978,8 +1035,10 @@ fn restore_download_metadata(downloaded: &mut [Track], history: &History, likes:
 
 /// Ответ фоновых задач подписок.
 enum SubscriptionsEvent {
-    /// Полная сверка завершена (Ok: подтянуть файл и тихо жить; Err: показать причину).
-    Synced(Result<(), String>),
+    /// Первая часть сверки: подписки аккаунта (или почему их не получить).
+    Fetched(Result<Vec<ArtistInfo>, String>),
+    /// Своё отправлено в аккаунт: `remote` это список до отправки, `outcome` её итог.
+    Pushed { remote: Vec<ArtistInfo>, outcome: PushOutcome },
     /// Одиночное переключение не удалось: откатить локально и сказать пользователю.
     ToggleFailed { artist: ArtistRef, message: String },
 }

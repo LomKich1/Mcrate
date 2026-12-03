@@ -1,72 +1,144 @@
-# Mcrate
+# Mcrate — Development Instructions
 
-Десктопный плеер для Windows 11 на Rust: Yandex Music, VK Music, SoundCloud, Spotify, локальные файлы. Только клиент, своих серверов нет. Работают LomKich1 и P1tr0v1ch.
+## General Rules
 
-Отвечай по-русски, коротко и по делу. Не знаешь или не уверен (особенно про неофициальные API): так и скажи. Если я ошибаюсь, возражай с аргументами. Незнакомые функции и строки в коде комментируй, термины расшифровывай в скобках.
+- Always respond to the user in Russian. Keep responses concise and to the point.
+- If you do not know something or are uncertain, especially regarding unofficial APIs, say so explicitly.
+- Challenge incorrect assumptions and explain why they are incorrect.
+- Explain unfamiliar functions and code constructs in comments. Define technical terms in parentheses when necessary.
+- This file contains permanent instructions, not project history. Do not add dates, completed tasks, or explanations of past decisions. Put that information in commit messages or code comments.
+- Update this file only when a rule changes.
 
-**Этот файл не журнал.** Историю, даты и «почему сделано так» сюда не писать: им место в сообщении коммита и комментариях кода. Менять файл, только если изменилось правило или список задач.
+## Core Principle: Engine First
 
-## Главное правило: движок первым
-Логика звука, очереди, кэша, хранения, сети и токенов живёт в крейтах и пишется с тестами; `mcrate-app` только подключает и рисует. Не хватает метода: добавь в движок, не обходи в UI. Если просьба идёт против этого, скажи до кода.
+Audio, queue, caching, storage, networking, and token-management logic belongs in the appropriate crates and must include tests.
 
-## Где что лежит
-- `mcrate-core`: общие типы, `MusicProvider`, `TokenStore`, лайки, плейлисты, история, профиль (`profile.rs`: никнейм и дата создания, файл `profile.txt`), пути.
-- `mcrate-audio`: `PlaybackEngine` (контракт в комментариях `engine.rs`), очередь, кэш.
-- `mcrate-net`: HTTP, скачивание, HLS.
-- `mcrate-providers`: локальные файлы, SoundCloud, `artist.rs` (страница автора в фоне: сведения, популярное, треки, альбомы; для своих файлов и сервиса без ответа берёт треки, которые приложение уже знает, см. `mcrate_core::artist_page`), `covers.rs` (загрузка и разбор картинок обложек, кэш `%APPDATA%\Mcrate\covers`), `avatar.rs` (аватарка профиля: обрезка до квадрата 256 на 256, файл `avatar.png`).
-- `mcrate-app/src`: `controller.rs` (связь с движком), `account.rs` (состояние входа в SoundCloud; токен лежит в хранилище паролей Windows через `TokenStore`), `covers.rs` (хаб обложек: запросы, память), `theme/`, `ui/`.
-- `ui/widgets/`: одиночные виджеты; `ui/components/`: общие блоки; `ui/home/`, `ui/settings/`: экраны (профиль: `ui/settings/profile.rs`, автор: `ui/artist.rs`).
-- `vendor/egui_glass`: изменённая копия (см. `MCRATE.md` внутри).
+`mcrate-app` is responsible for connecting components and rendering the UI.
 
-Стек: eframe/egui 0.37 (wgpu), egui_glass 0.2, material-colors, rodio 0.23, Rust 1.95+.
+If an engine method is missing, implement it in the engine rather than bypassing it in the UI.
 
-## Код
-- Функция до 60 строк (дольше только отрисовка или численный цикл, с объяснением в `///`), параметров до 5-6, иначе структура.
-- Material 3 и Liquid Glass рисуются разными функциями; значения темы кладём в `Theme`.
-- Повторяющийся код выносить. Списки треков только через `components::track_list`.
-- Числа в отрисовке: именованные константы с `///`.
-- Видимость `pub(crate)`/`pub(super)`; импорты внутри UI через `crate::ui::...`.
-- Комментарии по-русски: `//!` у модуля, `///` у `pub(crate)` элементов и констант; объясняют «зачем».
-- Загрузка в UI: `widgets::loading_indicator`.
-- «Локальная коллекция», «Скачанные», «Понравившиеся»: одна страница `ui/library.rs` (`TrackCollectionKind`, список после поиска в `McrateApp::filtered`, см. `refresh_filter`). Новую коллекцию треков добавлять видом туда, а не отдельным экраном.
-- Обложка трека: `widgets::track_cover(ui, theme, rect, &track, radius)` (заглушка, пока грузится или обложки нет); Коллаж плейлиста и коллекции: `playlist_cover(.., (имя, &collage_sample(&треки)), r)`. `cover_tile` только для того, что не трек (рейка). У каждого контекста egui свой кэш текстур, и в `ctx.data` ему нельзя: память основного контекста каждый кадр копируется в закадровый контекст стекла, а чужую текстуру показывать нельзя (`ui/widgets/cover_images.rs`).
-- Окончания строк LF.
+If a request conflicts with this architecture, explain the conflict before writing code.
 
-## Нельзя
-- Писать токены и секреты в код, репозиторий, логи и ошибки (включая URL с `?...`). Токены только через `TokenStore`, в тестах выдуманные. Музыку в репозиторий не класть.
-- Менять порядок слоёв (`glide_begin`/`glide_end`, щиты), `ui.new_child`, `skip_ahead_auto_ids`, `frame_time` без необходимости. Вместо `Id::new` использовать `Id::unique`.
-- Добавлять побочные эффекты в замыкание страницы Liquid Glass (вызывается дважды за кадр).
-- Включать `with_seekable(true)` для MP4 (паника декодера).
-- Ставить общий `.timeout` на HTTP: только `connect_timeout` и `read_timeout`.
-- Ходить в сеть провайдерами из `current_thread`: нужна общая долгоживущая многопоточная среда tokio.
-- Удалять из кэша играющий, грузящийся или подготовленный трек.
-- При рефакторинге менять поведение и внешний вид. Найденный баг сначала назвать, чинить после согласия.
-- В M3 намеренно нет заливки карточек «Быстрый выбор» и «Мои треки» и наведения на карточках полок.
+## Code Guidelines
 
-Изменения вида проверять для обеих тем.
+- Keep functions under 60 lines. Longer functions are allowed only for rendering code or numerical loops, with an explanation in a `///` comment.
+- Limit functions to 5–6 parameters. Use a struct when more parameters are needed.
+- Keep Material 3 and Liquid Glass rendering in separate functions.
+- Store theme values in `Theme`.
+- Extract duplicated code into shared functions or components.
+- Render track lists only through `components::track_list`.
+- Use named constants for numeric values in rendering code. Document them with `///` comments.
+- Use the narrowest appropriate visibility: `pub(crate)` or `pub(super)`.
+- Use `crate::ui::...` for imports inside the UI.
+- Write comments in Russian:
+  - `//!` for module-level documentation.
+  - `///` for `pub(crate)` items and constants.
+  - Comments should explain why something is needed, not merely describe what the code does.
+- Use `widgets::loading_indicator` for loading indicators in the UI.
+- Use LF line endings.
 
-## Проверка правок
-- Мелкая правка (текст, отступ, цвет, константа, пара строк без смены сигнатур): Rust не ставить, тесты не запускать. Написать «сборкой не проверено».
-- Крупная (новая логика, несколько файлов, типы, сигнатуры):
-  `sh tools/setup_rust.sh && . /home/claude/env.sh && timeout 290 cargo check -p <крейт> --all-targets`
-  Не уложилось: запустить ту же команду ещё раз.
-- Тесты: только если менялась логика, и только в затронутом крейте. Известное падение: `material3_presets_have_complete_readable_schemes`.
-- Окна и GPU нет: не утверждай, что проверил вид или звук.
-- Сомневаешься, мелкая ли правка: спроси.
+## UI Architecture
 
-## Передача правок и git
-- Правки отдавать архивом только с изменёнными файлами (пути от корня). Удалённые файлы назвать отдельно.
-- После распаковки: `cargo clean -p <крейт>`, затем `cargo build`.
-- Ветка одна, `main`. Перед работой `git pull`. После правки: `cargo build`, `git status` (нет ли секретов), `git add .`, `git commit -m "..."`, `git pull`, `git push`. Напомни об этом один раз в конце.
-- Без согласия не использовать `push --force` и `reset --hard`. Коммиты маленькие.
+- "Local Collection", "Downloaded", and "Liked" must share the page implemented in `ui/library.rs`, using `TrackCollectionKind`.
+- Track filtering must use the list produced by `McrateApp::filtered` after searching. See `refresh_filter`.
+- Add new track collections as variants of `TrackCollectionKind`, not as separate screens.
+- Use `widgets::track_cover(ui, theme, rect, &track, radius)` for track covers. It handles missing or loading covers.
+- Use `playlist_cover(.., (name, &collage_sample(&tracks)), radius)` for playlist and collection collages.
+- Use `cover_tile` only for non-track items.
+- Each egui context has its own texture cache. Never store textures in `ctx.data`: the main context's memory is copied to the background glass context every frame, and textures from another context cannot be displayed there. See `ui/widgets/cover_images.rs`.
+- Check visual changes in both themes.
 
-## Поиск по коду
-Читай только нужные файлы (`grep`, потом чтение). `Cargo.lock` и `vendor/` без нужды не открывать. Для большой задачи можно Graphify: `pip install graphifyy --break-system-packages -q && graphify extract . --code-only --cargo --no-label`, затем `graphify query "вопрос" --budget 1500`. `graphify-out/` в архивы не класть.
+## Prohibited Changes and Operations
 
-## Задачи
-- SoundCloud: получать трек по id (`get_stream` знает только недавно найденные).
-- После конца очереди кнопка «играть» не перезапускает её.
-- Не подключены настройки: качество стриминга, автовоспроизведение, язык, `wave_quality`, `cover_morph`.
-- VK: сначала пробник на ПК, потом провайдер. Токены и экран подключения сервисов.
-- Позже: Yandex Music (нужна подписка), Spotify (последним), «Волна», встроенный AmneziaWG; YouTube только плагином на yt-dlp.
-- Нет текстов песен и фото исполнителей (на аватаре исполнителя обложка его первого трека). Обложки не проверены на экране и на живых адресах SoundCloud (`artwork_url`).
+- Never write tokens or secrets to source code, the repository, logs, or error messages. This includes URLs containing sensitive query parameters such as `?...`.
+- Store tokens only through `TokenStore`. Use fabricated tokens in tests.
+- Never add music files to the repository.
+- Do not change the order of rendering layers (`glide_begin` / `glide_end`, shields).
+- Do not modify `ui.new_child`, `skip_ahead_auto_ids`, or `frame_time` without a clear need.
+- Use `Id::unique` instead of `Id::new`.
+- Do not add side effects to Liquid Glass page closures. They are called twice per frame.
+- Never enable `with_seekable(true)` for MP4. It causes a decoder panic.
+- Do not set a global `.timeout` for HTTP requests. Use only `connect_timeout` and `read_timeout`.
+- Do not make provider network requests from `current_thread`. Use a shared, long-lived, multithreaded Tokio runtime.
+- Never remove a track from the cache while it is playing, loading, or prepared.
+- Refactoring must not change existing behavior or appearance.
+- If you discover a bug during refactoring, describe it first. Fix it only after the user approves.
+- Material 3 intentionally has no background fill on the "Quick Pick" and "My Tracks" cards, and no hover effects on shelf cards.
+
+## Verification
+
+### Small Changes
+
+For text, spacing, color, constant, or similarly small changes that do not alter function signatures:
+
+- Do not install Rust.
+- Do not run tests.
+- Explicitly state: "Not verified by compilation."
+
+### Major Changes
+
+For new logic, multiple-file changes, new types, or signature changes, run:
+
+```sh
+sh tools/setup_rust.sh && . /home/claude/env.sh && timeout 290 cargo check -p <crate> --all-targets
+```
+
+If the command exceeds the 290-second limit, run the same command again.
+
+### Tests
+
+- Run tests only when logic has changed.
+- Run tests only in the affected crate.
+- One known failing test is `material3_presets_have_complete_readable_schemes`.
+
+### Visual and Audio Verification
+
+- The sandbox has no application window or GPU.
+- Never claim to have verified appearance or audio playback in the sandbox.
+
+If you are unsure whether a change is small or major, ask the user.
+
+## File Delivery and Git Workflow
+
+- Deliver changes as an archive containing only modified and newly created files.
+- Preserve paths relative to the repository root.
+- Do not include unchanged files or patches.
+- List deleted files separately.
+- After extracting the archive on Windows, the user should run:
+
+```powershell
+cargo clean -p <crate>
+cargo build
+```
+
+- Work on the `main` branch only.
+- Run `git pull` before starting work.
+- After making changes, the user should:
+
+```powershell
+cargo build
+git status
+git add .
+git commit -m "..."
+git pull
+git push
+```
+
+- Remind the user about this workflow once, at the end of the task. Do not repeat the reminder after every step.
+- Never use `push --force` or `reset --hard` without explicit permission.
+- Keep commits small.
+
+## Code Search
+
+- Read only files relevant to the current task.
+- Search with `grep` first, then inspect the relevant code.
+- Do not inspect `Cargo.lock` or `vendor/` unless necessary.
+- For large tasks, Graphify may be used:
+
+```sh
+pip install graphifyy --break-system-packages -q
+graphify extract . --code-only --cargo --no-label
+graphify query "question" --budget 1500
+```
+
+- Never include `graphify-out/` in delivered archives.
