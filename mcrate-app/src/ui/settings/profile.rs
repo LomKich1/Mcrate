@@ -9,7 +9,7 @@
 //! Кнопки без контура и продавливаются целиком: плашка и содержимое уменьшаются вместе (как плитки и карточка профиля на главном экране настроек), а не
 //! только содержимым.
 
-use egui::{Align2, CursorIcon, FontId, Rect, Response, RichText, Sense, Ui, pos2, vec2};
+use egui::{Align2, CursorIcon, FontId, Id, Rect, Response, RichText, Sense, Ui, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use mcrate_core::NICKNAME_MAX_CHARS;
@@ -21,7 +21,9 @@ use crate::app::McrateApp;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::{DialogChoice, TextDialog, text_dialog};
 use crate::ui::ripple::state_layer;
-use crate::ui::widgets::{SegmentPos, error_banner, press_button, segment_gap, segment_radius, segment_shape, snap_plate};
+use crate::ui::widgets::{
+    SegmentPos, SelectableText, error_banner, press_button, segment_gap, segment_radius, segment_shape, selectable_galley, snap_plate,
+};
 
 /// Сторона большой аватарки в шапке экрана, в точках.
 const AVATAR_SIZE: f32 = 120.0;
@@ -276,11 +278,19 @@ fn info_rows(ui: &mut Ui, theme: &Theme, rows: &[(&str, &str)]) {
             let radius = segment_radius(theme, SegmentPos { index, count });
             ui.painter().add(segment_shape(snap_plate(ui, rect), radius, p.surface_container_high));
             // Длинное значение обрезается краем плашки, а не вылезает за неё.
-            let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(INFO_PAD_X, 0.0)));
+            let clip = rect.shrink2(vec2(INFO_PAD_X, 0.0));
             let top = rect.center().y - (value_galley.size().y + INFO_TEXT_GAP + label_galley.size().y) * 0.5;
             let label_y = top + value_galley.size().y + INFO_TEXT_GAP;
-            painter.galley(pos2(rect.left() + INFO_PAD_X, top), value_galley, p.on_surface);
-            painter.galley(pos2(rect.left() + INFO_PAD_X, label_y), label_galley, p.on_surface_variant);
+            // Сведения можно выделять и копировать мышью (`widgets/selectable.rs`).
+            let value = SelectableText { id: Id::unique(("profile_info_value", index)), pos: pos2(rect.left() + INFO_PAD_X, top), color: p.on_surface, clip };
+            selectable_galley(ui, value, value_galley);
+            let label = SelectableText {
+                id: Id::unique(("profile_info_label", index)),
+                pos: pos2(rect.left() + INFO_PAD_X, label_y),
+                color: p.on_surface_variant,
+                clip,
+            };
+            selectable_galley(ui, label, label_galley);
         }
     });
 }

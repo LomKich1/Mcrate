@@ -120,6 +120,12 @@ pub(crate) fn request_menu(ctx: &Context, track: &Track, anchor: MenuAnchor, row
 impl McrateApp {
     /// Выполняет запрошенный лайк и выкладывает актуальное множество лайков для строк. Раз за кадр, до отрисовки экранов.
     pub(crate) fn sync_row_state(&mut self, ctx: &Context) {
+        // Щелчок по названию или автору в строке списка или на экране «Сейчас играет» (`widgets/track_links.rs`).
+        match crate::ui::widgets::take_link(ctx) {
+            Some(crate::ui::widgets::LinkRequest::Artist(artist)) => self.open_artist(artist),
+            Some(crate::ui::widgets::LinkRequest::Album(album)) => self.open_album(album),
+            None => {}
+        }
         let request = ctx.data_mut(|d| {
             let request = d.get_temp::<(Track, Id)>(like_request_id());
             d.remove::<(Track, Id)>(like_request_id());

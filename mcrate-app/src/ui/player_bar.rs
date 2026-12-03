@@ -7,7 +7,8 @@ use super::format::{artists_text, fmt_time};
 use super::layout::bar_columns;
 use super::ripple;
 use super::widgets::{
-    ButtonKind, IconButton, elided, icon_button, like_button, loading_outline, place_at, press_button, slider_bar, track_cover,
+    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, like_button, loading_outline, place_at, press_button, slider_bar,
+    title_link, track_cover,
 };
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
@@ -78,10 +79,28 @@ impl McrateApp {
                 let block_h = title.size().y + artists.as_ref().map_or(0.0, |a| gap + a.size().y);
                 let x = rect.right() + 14.0;
                 let mut y = rect.center().y - block_h * 0.5;
-                painter.galley(pos2(x, y), title.clone(), p.on_surface);
-                y += title.size().y + gap;
-                if let Some(a) = artists {
-                    painter.galley(pos2(x, y), a, p.on_surface_variant);
+                // Название ведёт на экран альбома (у трека без альбома: на его сингл), поэтому оно не выделяется мышью,
+                // как и исполнители: выделение и нажатие на одном тексте мешают друг другу.
+                let clip = ui.clip_rect();
+                let title_h = title.size().y;
+                let spec = TitleLink { id: Id::unique("pb_track_title_link"), pos: pos2(x, y), color: p.on_surface, clip };
+                if title_link(ui, spec, title, true) {
+                    self.open_album(album_or_single(&t));
+                }
+                y += title_h + gap;
+                // Исполнители кликабельны (клик открывает экран автора), поэтому не `selectable_galley`:
+                // выделение мышью и нажатие на одном тексте мешают друг другу.
+                if artists.is_some() {
+                    let spec = ArtistLinks {
+                        id: Id::unique("pb_track_artists"),
+                        pos: pos2(x, y),
+                        max_w: text_w,
+                        font: FontId::proportional(12.5),
+                        color: p.on_surface_variant,
+                    };
+                    if let Some(artist) = artist_links(ui, spec, &t) {
+                        self.open_artist(artist);
+                    }
                 }
                 if !compact {
                     let center = pos2(ui.max_rect().right() - LIKE_SIZE / 2.0, rect.center().y);

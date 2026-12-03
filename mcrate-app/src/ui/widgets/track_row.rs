@@ -11,6 +11,7 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
+use super::track_links::{ArtistLinks, LinkRequest, TitleLink, album_or_single, artist_links, request_link, title_link};
 use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -154,7 +155,7 @@ pub(crate) fn track_row_with_provider_badge(
     press_content(ui, shift, |ui| paint_row_cover(ui, theme, cover, track, show_provider_badge, &state));
     let show_like = row_width >= LIKE_MIN_ROW_WIDTH;
     let buttons_slot = BUTTONS_SLOT + if show_like { LIKE_SIZE } else { 0.0 };
-    paint_row_text(ui, theme, rect, cover.right(), track, (compact, is_current, buttons_slot, shift));
+    paint_row_text(ui, theme, rect, cover.right(), track, (compact, is_current, buttons_slot, shift, row_id));
     paint_row_buttons(ui, theme, rect, track, (show_like, shift), row_id);
 
     let corner = segment.map_or_else(|| theme.shape_radius(ShapeRole::Large) as f32, ripple_corner);
@@ -236,7 +237,8 @@ fn paint_provider_badge(ui: &Ui, cover: Rect, track: &Track) {
 
 /// Название, исполнитель и длительность. `cover_right`: правый край обложки, от него идёт текст.
 /// В `flags`: `compact`: узкая панель (меньше отступы); `is_current`: название цветом акцента;
-/// `buttons_slot`: сколько места справа занято кнопками (длительность стоит левее них); `shift`: сдвиг содержимого при нажатии.
+/// `buttons_slot`: сколько места справа занято кнопками (длительность стоит левее них); `shift`: сдвиг содержимого при нажатии;
+/// `row_id`: номер строки, от него берутся номера областей нажатия на название и авторов.
 /// Название с исполнителем сжимается вокруг своего левого края, длительность вокруг правого: каждое остаётся на месте.
 fn paint_row_text(
     ui: &mut Ui,
@@ -244,39 +246,53 @@ fn paint_row_text(
     rect: Rect,
     cover_right: f32,
     track: &Track,
-    (compact, is_current, buttons_slot, shift): (bool, bool, f32, PressShift),
+    (compact, is_current, buttons_slot, shift, row_id): (bool, bool, f32, PressShift, Id),
 ) {
     let text_left = cover_right + if compact { 10.0 } else { 14.0 };
     let dur_x = rect.right() - buttons_slot - if compact { 6.0 } else { 10.0 };
     let duration_gap = if compact { 44.0 } else { 56.0 };
     let clip = Rect::from_min_max(pos2(text_left, rect.top()), pos2((dur_x - duration_gap).max(text_left), rect.bottom()));
-    press_content(ui, shift, |ui| paint_row_title(ui, theme, (rect, clip), track, is_current));
+    press_content(ui, shift, |ui| paint_row_title(ui, theme, (rect, clip), track, (is_current, row_id)));
     press_content(ui, shift, |ui| paint_row_duration(ui, theme, pos2(dur_x, rect.center().y), track));
 }
 
 /// Название и исполнитель в области `clip`; левый край текста совпадает с левым краем `clip`.
-fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &Track, is_current: bool) {
+/// Название ведёт в альбом (или в сингл, если альбом неизвестен), каждое имя автора на его экран: щелчок по ним только записывает
+/// переход (`request_link`) и не запускает трек, потому что их области лежат выше области строки.
+fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &Track, (is_current, row_id): (bool, Id)) {
     let p = &theme.palette;
     let text_left = clip.left();
-    let clipped = ui.painter().with_clip_rect(clip);
     let title_color = if is_current { p.primary } else { p.on_surface };
     let title_offset = if theme.glass_active() { 9.0 } else { 11.0 };
     let caption_offset = if theme.glass_active() { 10.0 } else { 12.0 };
     let supporting_role = if theme.glass_active() { TextRole::BodySmall } else { TextRole::BodyMedium };
-    clipped.text(
-        pos2(text_left, rect.center().y - title_offset),
-        Align2::LEFT_CENTER,
-        &track.title,
-        FontId::proportional(theme.text_size(TextRole::TitleMedium)),
-        title_color,
-    );
-    clipped.text(
-        pos2(text_left, rect.center().y + caption_offset),
-        Align2::LEFT_CENTER,
-        artists_text(track),
-        FontId::proportional(theme.text_size(supporting_role)),
-        p.on_surface_variant,
-    );
+
+    let title_font = FontId::proportional(theme.text_size(TextRole::TitleMedium));
+    let title = ui.painter().layout_no_wrap(track.title.clone(), title_font, title_color);
+    let title_pos = pos2(text_left, rect.center().y - title_offset - title.size().y * 0.5);
+    let spec = TitleLink { id: row_id.with("title_link"), pos: title_pos, color: title_color, clip };
+    if title_link(ui, spec, title, true) {
+        request_link(ui.ctx(), LinkRequest::Album(album_or_single(track)));
+    }
+
+    let font = FontId::proportional(theme.text_size(supporting_role));
+    if track.artists.is_empty() {
+        let clipped = ui.painter().with_clip_rect(clip);
+        clipped.text(pos2(text_left, rect.center().y + caption_offset), Align2::LEFT_CENTER, artists_text(track), font, p.on_surface_variant);
+        return;
+    }
+    // Верхний край строки авторов: текст стоит по центру линии `center + caption_offset`.
+    let line_h = ui.painter().layout_no_wrap("Ag".to_owned(), font.clone(), p.on_surface_variant).size().y;
+    let spec = ArtistLinks {
+        id: row_id.with("artist_links"),
+        pos: pos2(text_left, rect.center().y + caption_offset - line_h * 0.5),
+        max_w: clip.width(),
+        font,
+        color: p.on_surface_variant,
+    };
+    if let Some(artist) = artist_links(ui, spec, track) {
+        request_link(ui.ctx(), LinkRequest::Artist(artist));
+    }
 }
 
 /// Длительность трека; `at`: правый край её текста по середине строки.

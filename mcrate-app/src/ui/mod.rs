@@ -8,6 +8,7 @@ mod anim;
 pub(crate) mod autoscroll;
 pub(crate) mod collection;
 pub(crate) mod components;
+pub(crate) mod detail_pages;
 pub(crate) mod format;
 pub(crate) mod home;
 pub(crate) mod layout;

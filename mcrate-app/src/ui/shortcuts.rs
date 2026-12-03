@@ -21,7 +21,7 @@ use egui::{Context, Event, InputState, Key, PointerButton};
 
 use crate::app::{McrateApp, View};
 use crate::media_keys::MediaKey;
-use crate::ui::nav_history::Place;
+use crate::ui::nav_history::{Detail, Place};
 
 /// Что просит сделать нажатая клавиша или кнопка мыши.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -171,7 +171,30 @@ impl McrateApp {
     /// Сообщает истории, где пользователь сейчас. Экраны переключаются присваиванием `self.view`
     /// где угодно, так что история узнаёт об этом здесь, один раз за кадр.
     fn record_navigation(&mut self) {
-        self.nav.observe(Place::new(self.view, self.open_playlist));
+        self.nav.observe(self.current_place());
+    }
+
+    /// Где пользователь сейчас: экран и то, что на нём открыто (плейлист, автор, альбом).
+    fn current_place(&self) -> Place {
+        let detail = match self.view {
+            View::CollectionPlaylist => self.open_playlist.map_or(Detail::None, Detail::Playlist),
+            View::Artist => self.open_artist.clone().map_or(Detail::None, Detail::Artist),
+            View::TrackCollection => self.open_album.clone().map_or(Detail::None, Detail::Album),
+            _ => Detail::None,
+        };
+        Place::new(self.view, detail)
+    }
+
+    /// Открыть экран автора. Прежний экран попадёт в историю сам (`record_navigation`), «назад» вернёт на него.
+    pub(crate) fn open_artist(&mut self, artist: mcrate_core::ArtistRef) {
+        self.open_artist = Some(artist);
+        self.view = View::Artist;
+    }
+
+    /// Открыть альбом или плейлист сервиса, из которого трек (вид в `ui/library.rs`). История как у `open_artist`.
+    pub(crate) fn open_album(&mut self, album: mcrate_core::AlbumRef) {
+        self.open_album = Some(album);
+        self.view = View::TrackCollection;
     }
 
     /// «Назад» (кнопка мыши 4, Alt+←, Esc): на уровень выше. С главного ничего не делает.
@@ -193,8 +216,11 @@ impl McrateApp {
     /// Открывает место, найденное историей. История уже считает его текущим, поэтому следующий кадр
     /// не запишет этот переход как новый.
     fn open_place(&mut self, place: Place) {
-        if place.view == View::CollectionPlaylist {
-            self.open_playlist = place.playlist;
+        match &place.detail {
+            Detail::Playlist(id) => self.open_playlist = Some(*id),
+            Detail::Artist(artist) => self.open_artist = Some(artist.clone()),
+            Detail::Album(album) => self.open_album = Some(album.clone()),
+            Detail::None => {}
         }
         if place.view == View::NowPlaying {
             // Пока «Сейчас играет» открыт, в меню подсвечен экран под ним (см. rail.rs): это тот, куда вернёт «назад».
@@ -204,9 +230,16 @@ impl McrateApp {
     }
 }
 
-/// Существует ли ещё место: экран плейлиста без самого плейлиста (его удалили) открывать нельзя.
-fn place_exists(ctl: &crate::controller::Controller, place: Place) -> bool {
-    place.view != View::CollectionPlaylist || place.playlist.is_some_and(|id| ctl.playlists.get(id).is_some())
+/// Существует ли ещё место: экран плейлиста без самого плейлиста (его удалили) открывать нельзя, а экрану автора и
+/// альбома нужно, чтобы было что показывать.
+fn place_exists(ctl: &crate::controller::Controller, place: &Place) -> bool {
+    match (place.view, &place.detail) {
+        (View::CollectionPlaylist, Detail::Playlist(id)) => ctl.playlists.get(*id).is_some(),
+        (View::CollectionPlaylist | View::Artist | View::TrackCollection, _) => {
+            matches!((place.view, &place.detail), (View::Artist, Detail::Artist(_)) | (View::TrackCollection, Detail::Album(_)))
+        }
+        _ => true,
+    }
 }
 
 #[cfg(test)]

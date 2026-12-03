@@ -43,6 +43,10 @@ pub enum View {
     CollectionPlaylist,
     CollectionDownloaded,
     CollectionHistory,
+    /// Экран автора (какой именно, хранит `McrateApp::open_artist`).
+    Artist,
+    /// Альбом или плейлист сервиса, из которого трек (какой именно, хранит `McrateApp::open_album`).
+    TrackCollection,
     /// «Локальная коллекция»: свои файлы (подэкран раздела «Библиотека»).
     Library,
     NowPlaying,
@@ -99,6 +103,7 @@ impl View {
                 | View::CollectionPlaylist
                 | View::CollectionDownloaded
                 | View::CollectionHistory
+                | View::TrackCollection
                 | View::Library
         )
     }
@@ -117,23 +122,26 @@ impl View {
             View::CollectionDownloaded => 5,
             View::Library => 6,
             View::CollectionHistory => 7,
-            View::NowPlaying => 8,
-            View::Settings => 9,
-            View::SettingsAppearance => 10,
-            View::SettingsWindow => 11,
-            View::SettingsAbout => 12,
-            View::SettingsProfile => 13,
-            View::SettingsLanguage => 14,
-            View::SettingsPlayback => 15,
-            View::SettingsPrivacy => 16,
-            View::SettingsIntegrations => 17,
-            View::SettingsStorage => 18,
-            View::SettingsAiMemory => 19,
-            View::SettingsSessions => 20,
-            View::SettingsSubscription => 21,
-            View::SettingsFamily => 22,
-            View::SettingsSupport => 23,
-            View::SettingsPerformance => 24,
+            // Альбом и автор открываются из любого места, поэтому стоят после раздела: «вглубь» = вправо.
+            View::TrackCollection => 8,
+            View::Artist => 9,
+            View::NowPlaying => 10,
+            View::Settings => 11,
+            View::SettingsAppearance => 12,
+            View::SettingsWindow => 13,
+            View::SettingsAbout => 14,
+            View::SettingsProfile => 15,
+            View::SettingsLanguage => 16,
+            View::SettingsPlayback => 17,
+            View::SettingsPrivacy => 18,
+            View::SettingsIntegrations => 19,
+            View::SettingsStorage => 20,
+            View::SettingsAiMemory => 21,
+            View::SettingsSessions => 22,
+            View::SettingsSubscription => 23,
+            View::SettingsFamily => 24,
+            View::SettingsSupport => 25,
+            View::SettingsPerformance => 26,
         }
     }
 }
@@ -189,6 +197,10 @@ pub struct McrateApp {
     pub playlist_dialog: Option<crate::ui::playlists::PlaylistDialog>,
     /// Какой плейлист открыт на экране `View::CollectionPlaylist`.
     pub open_playlist: Option<u64>,
+    /// Какой автор открыт на экране `View::Artist`.
+    pub open_artist: Option<mcrate_core::ArtistRef>,
+    /// Какой альбом или плейлист сервиса открыт на экране `View::TrackCollection`.
+    pub open_album: Option<mcrate_core::AlbumRef>,
     /// История экранов для кнопок мыши «Назад»/«Вперёд», Alt+стрелок и Esc (см. `ui/nav_history.rs`, `ui/shortcuts.rs`).
     pub nav: NavHistory,
     /// Глобальные медиаклавиши (`None`: не Windows или клавиши заняты другой программой).
@@ -277,7 +289,9 @@ impl McrateApp {
             track_menu: None,
             playlist_dialog: None,
             open_playlist: None,
-            nav: NavHistory::new(Place::new(View::Home, None)),
+            open_artist: None,
+            open_album: None,
+            nav: NavHistory::new(Place::at(View::Home)),
             media_keys: MediaKeys::new(&cc.egui_ctx),
             text_focused_last_frame: false,
             autoscroll: AutoScroll::default(),
@@ -302,6 +316,8 @@ impl McrateApp {
             View::CollectionDownloaded => self.collection_downloaded_view(ui, theme),
             View::CollectionHistory => self.collection_history_view(ui, theme),
             View::Library => self.library_view(ui, theme),
+            View::Artist => self.artist_view(ui, theme),
+            View::TrackCollection => self.album_view(ui, theme),
             View::NowPlaying => self.now_playing_view(ui, theme),
             View::Settings => self.settings_view(ui, theme),
             View::SettingsAppearance => self.settings_appearance_view(ui, theme),

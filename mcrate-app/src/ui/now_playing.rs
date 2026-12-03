@@ -7,12 +7,12 @@
 //! Линию-разделитель можно тянуть мышью, меняя ширину областей друг относительно друга
 //! (двойной клик возвращает исходное соотношение). Минимумы: `LEFT_MIN` и `RIGHT_MIN`.
 
-use egui::{Align, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use super::anim::spring_step;
 use super::format::artists_text;
 use super::layout::{cover_side, wheel_scroll_area};
-use super::widgets::{ButtonKind, IconButton, icon_button, like_button, track_cover};
+use super::widgets::{ArtistLinks, ButtonKind, IconButton, LinkRequest, album_or_single, artist_links, icon_button, like_button, request_link, track_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
 use crate::icons::Icon;
@@ -364,9 +364,9 @@ impl McrateApp {
                         let (cover, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
                         track_cover(ui, theme, cover, track, 28.0);
                         ui.add_space(18.0);
-                        ui.label(RichText::new(&track.title).size(if compact { 21.0 } else { 25.0 }).strong());
+                        np_title(ui, track, if compact { 21.0 } else { 25.0 });
                         ui.add_space(4.0);
-                        ui.label(RichText::new(artists_text(track)).size(15.0).color(p.on_surface_variant));
+                        np_artists(ui, theme, track);
                         ui.add_space(10.0);
                         if like_button(ui, theme, self.ctl.is_liked(track), NP_LIKE_SIZE).clicked() {
                             self.ctl.toggle_like(track);
@@ -619,5 +619,47 @@ mod tests {
             assert!(l.left.width() <= 1100.0 && l.left.width() >= LEFT_MIN);
             assert!((l.lyrics.width() - reference.width()).abs() < 0.01);
         }
+    }
+}
+
+/// Название трека по центру. Оно ведёт на экран альбома (у трека без альбома: на его сингл), с подчёркиванием и рукой при наведении.
+fn np_title(ui: &mut Ui, track: &mcrate_core::Track, size: f32) {
+    let text = RichText::new(&track.title).size(size).strong();
+    // `Label` с нажатием: переносит длинное название на строки, как обычный.
+    let resp = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand);
+    if resp.hovered() {
+        let y = resp.rect.bottom() - 1.0;
+        let stroke = Stroke::new(1.0, ui.visuals().strong_text_color());
+        ui.painter().line_segment([pos2(resp.rect.left(), y), pos2(resp.rect.right(), y)], stroke);
+    }
+    if resp.clicked() {
+        request_link(ui.ctx(), LinkRequest::Album(album_or_single(track)));
+    }
+}
+
+/// Размер шрифта строки авторов на экране «Сейчас играет».
+const NP_ARTIST_SIZE: f32 = 15.0;
+
+/// Авторы по центру, у каждого имени свой переход на экран автора (`widgets/track_links.rs`).
+/// Ряд кладётся по центру вручную: ширину считаем по той же строке «А, Б», которую рисует `artist_links`.
+fn np_artists(ui: &mut Ui, theme: &Theme, track: &mcrate_core::Track) {
+    let p = &theme.palette;
+    let font = FontId::proportional(NP_ARTIST_SIZE);
+    if track.artists.is_empty() {
+        ui.label(RichText::new(artists_text(track)).size(NP_ARTIST_SIZE).color(p.on_surface_variant));
+        return;
+    }
+    let line = ui.painter().layout_no_wrap(artists_text(track), font.clone(), p.on_surface_variant).size();
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), line.y), Sense::hover());
+    let width = line.x.min(area.width());
+    let spec = ArtistLinks {
+        id: Id::unique("np_track_artists"),
+        pos: pos2(area.center().x - width * 0.5, area.top()),
+        max_w: width,
+        font,
+        color: p.on_surface_variant,
+    };
+    if let Some(artist) = artist_links(ui, spec, track) {
+        request_link(ui.ctx(), LinkRequest::Artist(artist));
     }
 }

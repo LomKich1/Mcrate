@@ -4,7 +4,10 @@ use super::shelf::SHELF_HOVER_KEY;
 use crate::icons::{self, Icon};
 use crate::theme::{Theme, with_alpha};
 use crate::ui::ripple;
-use crate::ui::widgets::{COVER_SCRIM_ALPHA, cover_tile, elided, row_hover, press_rect, track_cover};
+use crate::ui::widgets::{
+    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, album_or_single, artist_links, cover_tile, elided, request_link, row_hover, press_rect,
+    title_link, track_cover,
+};
 use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use mcrate_core::Track;
 
@@ -113,8 +116,27 @@ pub(super) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
     let title = elided(painter, card.title, FontId::proportional(14.5), on_container, text_w);
     let sub = elided(painter, card.subtitle, FontId::proportional(12.0), on_variant, text_w);
     let tx = rect.left() + pad + 2.0;
-    painter.galley(pos2(tx, ty), title.clone(), on_container);
-    painter.galley(pos2(tx, ty + title.size().y + 2.0), sub, on_variant);
+    let sub_y = ty + title.size().y + 2.0;
+    match card.track.filter(|_| !card.round) {
+        // Карточка трека: название ведёт в альбом, имена авторов на их экраны (`widgets/track_links.rs`). Их области
+        // добавляются после области карточки и лежат выше неё, поэтому щелчок по подписи не запускает трек.
+        Some(track) => {
+            let clip = Rect::from_min_size(pos2(tx, ty), vec2(text_w, title.size().y));
+            let spec = TitleLink { id: resp.id.with("title_link"), pos: pos2(tx, ty), color: on_container, clip };
+            if title_link(ui, spec, title, true) {
+                request_link(ui.ctx(), LinkRequest::Album(album_or_single(track)));
+            }
+            let spec = ArtistLinks { id: resp.id.with("artist_links"), pos: pos2(tx, sub_y), max_w: text_w, font: FontId::proportional(12.0), color: on_variant };
+            if let Some(artist) = artist_links(ui, spec, track) {
+                request_link(ui.ctx(), LinkRequest::Artist(artist));
+            }
+        }
+        // Карточка исполнителя: подписи просто текст, нажатие запускает его треки.
+        None => {
+            painter.galley(pos2(tx, ty), title, on_container);
+            painter.galley(pos2(tx, sub_y), sub, on_variant);
+        }
+    }
 
     // Ripple поверх обложки: она занимает почти всю карточку, и под ней крапинок не было бы видно.
     ripple::state_layer(ui, theme, ui.painter(), &resp, rect, radius);
