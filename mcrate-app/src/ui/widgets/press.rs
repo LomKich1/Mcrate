@@ -4,10 +4,10 @@
 //! проваливалась на десятки пикселей, а маленькая кнопка на несколько, и нажатия ощущались по-разному.
 //! Теперь элемент теряет по каждой оси ровно `PRESS_DEPTH` px (по полпикселя-пикселю с каждой стороны), какого бы он
 //! ни был размера. Это ровно то, что давала круглая стрелка полки 40 px при прежних 16 %: образец для остальных.
+//! Содержимое строк при нажатии двигается в такт плашке: `press_content.rs`.
 
 use crate::ui::anim::{PRESS, cubic_bezier};
-use egui::emath::TSTransform;
-use egui::{Id, Pos2, Rect, Response, Ui, layers::ShapeIdx, vec2};
+use egui::{Id, Rect, Response, Ui, vec2};
 
 /// На сколько пикселей элемент уменьшается по каждой оси при полном нажатии (с обеих сторон вместе).
 pub(in crate::ui) const PRESS_DEPTH: f32 = 6.4;
@@ -15,8 +15,6 @@ pub(in crate::ui) const PRESS_DEPTH: f32 = 6.4;
 const PRESS_MAX_SHARE: f32 = 0.3;
 /// За сколько секунд элемент вдавливается и возвращается (кривая с перелётом, см. `anim::PRESS`).
 const PRESS_SECS: f32 = 0.18;
-/// Масштаб ближе к единице этого значения не стоит пересчитывать: глазом он не виден.
-const PRESS_VISIBLE: f32 = 0.999;
 
 /// Сколько пикселей элемент размером `size` теряет по одной оси при полном нажатии.
 fn press_extent(size: f32) -> f32 {
@@ -56,33 +54,6 @@ pub(in crate::ui) fn press_scale(rect: Rect, shown: Rect) -> f32 {
 pub(in crate::ui) fn press_progress(scale: f32, size: f32) -> f32 {
     let full = press_extent(size);
     if full <= 0.0 { 0.0 } else { ((1.0 - scale) * size / full).clamp(0.0, 1.0) }
-}
-
-/// Преобразование «масштаб `k` вокруг точки `anchor`»: сама `anchor` остаётся на месте.
-fn scale_about(anchor: Pos2, k: f32) -> TSTransform {
-    TSTransform::new(anchor.to_vec2() * (1.0 - k), k)
-}
-
-/// Рисует то, что делает `paint`, и затем уменьшает всё нарисованное им в `k` раз вокруг `anchor`. Так сжимается
-/// содержимое элемента (текст, обложка, значки) вместе с его подложкой, без переписывания его раскладки.
-/// Область отсечения фигур не трогаем: иначе строка у края прокрутки обрезалась бы не там, где обрезаны соседи.
-/// Кнопки внутри `paint` сохраняют свои области нажатия: сжимается только картинка. Не вызывать, если `paint` резервирует
-/// слоты (`glide_begin`) и заполняет их позже: заполненное после выхода сжато не будет.
-pub(in crate::ui) fn press_content<R>(ui: &mut Ui, k: f32, anchor: Pos2, paint: impl FnOnce(&mut Ui) -> R) -> R {
-    if k >= PRESS_VISIBLE {
-        return paint(ui);
-    }
-    let layer = ui.layer_id();
-    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
-    let out = paint(ui);
-    let transform = scale_about(anchor, k);
-    ui.ctx().graphics_mut(|g| {
-        let list = g.entry(layer);
-        for i in start..list.next_idx().0 {
-            list.mutate_shape(ShapeIdx(i), |clipped| clipped.shape.transform(transform));
-        }
-    });
-    out
 }
 
 #[cfg(test)]
@@ -127,16 +98,5 @@ mod tests {
         let scale = press_scale(rect, shown);
         assert!((scale - (56.0 - PRESS_DEPTH) / 56.0).abs() < 1e-5, "по высоте сжатие сильнее");
         assert_eq!(press_scale(rect, rect), 1.0);
-    }
-
-    #[test]
-    fn anchor_stays_in_place_when_scaling() {
-        let anchor = pos2(120.0, 48.0);
-        let t = scale_about(anchor, 0.84);
-        let moved = t * anchor;
-        assert!((moved.x - anchor.x).abs() < 1e-4 && (moved.y - anchor.y).abs() < 1e-4);
-        // Точка в 10 px от якоря оказывается в 8,4 px.
-        let p = t * pos2(130.0, 48.0);
-        assert!((p.x - (anchor.x + 8.4)).abs() < 1e-4);
     }
 }

@@ -223,7 +223,7 @@ impl Controller {
         };
         let volume = Volume::default(); // сохранённую вернёт `restore_volume`
         if let Some(engine) = &engine {
-            engine.set_volume(volume.level());
+            engine.set_volume(volume.gain());
         }
 
         let history = History::open(paths::history_file());
@@ -617,7 +617,7 @@ impl Controller {
 
     fn send_volume(&self) {
         if let Some(engine) = &self.engine {
-            engine.set_volume(self.volume.level());
+            engine.set_volume(self.volume.gain()); // кривая ползунка применяется здесь, движок получает амплитуду
         }
     }
 

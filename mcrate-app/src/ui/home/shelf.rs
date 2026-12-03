@@ -25,16 +25,17 @@ struct ShelfState {
     anim: Option<(f32, f32, f64)>,
 }
 
-/// Описание полки: что написать в шапке.
+/// Описание полки: что написать в шапке. Подпись необязательна: без неё в шапке только заголовок.
 #[derive(Clone, Copy)]
 pub(super) struct ShelfSpec<'a> {
     /// Ключ полки: из него строятся id прокрутки и подсветки, поэтому он уникален на экране.
     pub id: &'a str,
     pub title: &'a str,
-    pub subtitle: &'a str,
+    /// Приглушённая строка под заголовком. `None`: подписи нет, заголовок стоит вровень со стрелками.
+    pub subtitle: Option<&'a str>,
 }
 
-/// Полка: заголовок с подписью, справа две круглые стрелки, под ними ряд карточек, который
+/// Полка: заголовок (с подписью, если она задана), справа две круглые стрелки, под ними ряд карточек, который
 /// прокручивается стрелками (плавно), колесом при зажатом Shift или перетаскиванием.
 pub(super) fn shelf(ui: &mut Ui, theme: &Theme, bleed: Bleed, spec: &ShelfSpec, add_cards: impl FnOnce(&mut Ui)) {
     let id = spec.id;
@@ -83,10 +84,18 @@ fn shelf_header(ui: &mut Ui, theme: &Theme, spec: &ShelfSpec, st: &mut ShelfStat
     let ShelfSpec { title, subtitle, .. } = *spec;
     let p = &theme.palette;
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
-    let text_rect = Rect::from_min_max(head.min, pos2((head.right() - 100.0).max(head.left() + 80.0), head.bottom()));
-    ui.scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
+    // Без подписи заголовок стоит по центру той же высоты, что и стрелки (у них нижний край выше на 8 px).
+    let text_bottom = if subtitle.is_some() { head.bottom() } else { head.bottom() - 8.0 };
+    let text_rect = Rect::from_min_max(head.min, pos2((head.right() - 100.0).max(head.left() + 80.0), text_bottom));
+    let mut text_ui = UiBuilder::new().max_rect(text_rect);
+    if subtitle.is_none() {
+        text_ui = text_ui.layout(Layout::left_to_right(Align::Center));
+    }
+    ui.scope_builder(text_ui, |ui| {
         ui.add(egui::Label::new(RichText::new(title).size(22.0).strong()).truncate());
-        ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(p.on_surface_variant)).truncate());
+        if let Some(subtitle) = subtitle {
+            ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(p.on_surface_variant)).truncate());
+        }
     });
     let arrows = Rect::from_min_max(pos2(head.right() - 92.0, head.top()), pos2(head.right(), head.bottom() - 8.0));
     let mut step = 0.0_f32;

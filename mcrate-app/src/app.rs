@@ -218,6 +218,10 @@ impl McrateApp {
 
         let prefs: Preferences = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY)).unwrap_or_default();
 
+        // Зажатая кнопка, пункт или трек срабатывает при отпускании, сколько бы её ни держали (по умолчанию egui
+        // считает кликом только нажатие короче 0,8 с). Если курсор ушёл с элемента, клика по-прежнему нет.
+        cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
+
         let render_state = cc.wgpu_render_state.clone().expect("нужен рендерер wgpu (Renderer::Wgpu)");
         let gpu_backend = format!("{:?}", render_state.adapter.get_info().backend);
         // Регистрируем отдельный GPU-проход Thanos в том же egui-wgpu renderer.

@@ -268,7 +268,10 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
         painter.rect_stroke(visual_rect.expand(2.0), pill_radius + 2.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
     }
 
-    paint_pill_content(painter, theme, (label, icon, fg), visual_rect, scale);
+    // Содержимое по центру сжатой кнопки. Раньше оно шло от левого края при масштабе по высоте: у широкой кнопки
+    // подпись уменьшалась сильнее подложки и съезжала влево.
+    let content = Rect::from_center_size(visual_rect.center(), size * scale);
+    paint_pill_content(painter, theme, (label, icon, fg), content, scale);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp

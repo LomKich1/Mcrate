@@ -16,7 +16,7 @@ mod stitch; // бесшовный стык: учёт треков, дописа�
 mod stream_cache; // кэш скачанных онлайн-треков (внутренний, наружу не торчит)
 mod visualizer; // неблокирующий анализатор аудио для визуализатора
 pub mod volume; // ползунок громкости и выключение звука
-pub use volume::{DEFAULT_VOLUME, Volume};
+pub use volume::{DEFAULT_VOLUME, VOLUME_CURVE_POWER, Volume, gain_for};
 pub use visualizer::{VISUALIZER_POINTS, VisualizerFrame};
 
 use std::fs::File;

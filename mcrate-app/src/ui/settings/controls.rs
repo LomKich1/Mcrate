@@ -22,7 +22,9 @@ use mcrate_providers::CoverImage;
 
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
-use crate::ui::widgets::{SegmentPos, glide_begin, paint_image, press_rect, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate};
+use crate::ui::widgets::{
+    SegmentPos, glide_begin, paint_image, press_rect, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate,
+};
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
 /// строка шрифта иконок центрируется по метрикам шрифта, а не по самому рисунку (так же в `icons::paint`).
@@ -129,7 +131,7 @@ const CHIPS_GROUP_MAX_WIDTH: f32 = 560.0;
 /// Сегментированный список строк (Material 3): каждая строка на своей плашке, зазор между плашками, крупные углы у
 /// первой сверху и у последней снизу, мелкие на стыках (`widgets::segment`). Возвращает номер строки, на которую нажали (переключатели и чипы
 /// сами меняют своё значение и сюда не попадают). `id` отличает блоки друг от друга.
-/// Подсветки при наведении нет; при нажатии на строку от места нажатия расходятся тёмные крапинки (`ripple::press_sparkles`).
+/// Подсветки при наведении нет; при нажатии вся плашка строки вдавливается, а от места нажатия расходятся крапинки (`ripple::press_sparkles`).
 pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row<'_>>) -> Option<usize> {
     let mut clicked = None;
     let count = rows.len();
@@ -141,13 +143,17 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
             // Слои под строкой резервируем до неё: плашка (самый нижний), затем волна нажатия; текст рисуется поверх.
             let bg_slot = glide_begin(ui);
             let wave_slot = glide_begin(ui);
-            let (resp, activated, interactive) = row_ui(ui, theme, id, i, row);
+            let out = row_ui(ui, theme, id, i, row);
             let radius = segment_radius(theme, SegmentPos { index: i, count });
-            ui.painter().set(bg_slot, segment_shape(snap_plate(ui, resp.rect), radius, theme.palette.surface_container_high));
-            if interactive {
-                press_sparkles(ui, theme, wave_slot, &resp, LayerArea { rect: resp.rect, corner: ripple_corner(radius) });
+            // В покое плашка ложится на пиксели экрана (ровный зазор между соседями); при нажатии она сжата целиком
+            // (`press_rect`), и привязывать её к пикселям не нужно: это сломало бы плавность.
+            let pressed = (out.resp.rect.size() - out.plate.size()).abs().max_elem() > 0.01;
+            let plate = if pressed { out.plate } else { snap_plate(ui, out.resp.rect) };
+            ui.painter().set(bg_slot, segment_shape(plate, radius, theme.palette.surface_container_high));
+            if out.interactive {
+                press_sparkles(ui, theme, wave_slot, &out.resp, LayerArea { rect: plate, corner: ripple_corner(radius) });
             }
-            if activated {
+            if out.activated {
                 clicked = Some(i);
             }
         }
@@ -198,9 +204,19 @@ struct RowMeasure {
     is_choice: bool,
 }
 
-/// Одна строка блока. Возвращает отклик, признак «нажали на действие» (для переключателя и чипов это
-/// `false`: они уже изменили своё значение внутри) и признак «строка нажимаемая» (для подсветки).
-fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row<'_>) -> (Response, bool, bool) {
+/// Итог одной строки блока.
+struct RowOutcome {
+    resp: Response,
+    /// Плашка строки с учётом нажатия: при нажатии она сжата целиком, вместе с содержимым.
+    plate: Rect,
+    /// Нажали на действие (для переключателя и чипов `false`: они уже изменили своё значение внутри).
+    activated: bool,
+    /// Строка нажимаемая (для волны нажатия).
+    interactive: bool,
+}
+
+/// Одна строка блока.
+fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row<'_>) -> RowOutcome {
     let total_w = ui.available_width();
     let row_id = ui.scope_id().with(("settings_row", group_id, index));
     // Плашка занимает всю ширину, содержимое отступает от её краёв на `ROW_INSET`.
@@ -208,13 +224,18 @@ fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row
 
     let sense = if m.is_choice { Sense::hover() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, m.row_h), sense);
-    // Продавливание при нажатии: та же глубина в px, что у всех элементов (`widgets/press.rs`).
-    let shown = if m.is_choice { rect } else { press_rect(ui, resp.id, &resp, rect) };
-    let shown = shown.shrink2(vec2(ROW_INSET, 0.0));
+    // Продавливание при нажатии: та же глубина в px, что у всех элементов (`widgets/press.rs`). Сжимается вся плашка,
+    // содержимое лежит внутри неё и идёт за её краями.
+    let plate = if m.is_choice { rect } else { press_rect(ui, resp.id, &resp, rect) };
+    let shown = plate.shrink2(vec2(ROW_INSET, 0.0));
     paint_row_lead(ui.painter(), theme, shown, row.icon, &mut m);
     let activated = paint_row_trailing(ui, theme, row_id, shown, &mut row, (&resp, &m));
 
-    if m.is_choice { (resp, false, false) } else { (resp.on_hover_cursor(CursorIcon::PointingHand), activated, true) }
+    if m.is_choice {
+        RowOutcome { resp, plate, activated: false, interactive: false }
+    } else {
+        RowOutcome { resp: resp.on_hover_cursor(CursorIcon::PointingHand), plate, activated, interactive: true }
+    }
 }
 
 /// Размеры строки `row` при ширине `total_w`: отступ текста, подписи, раскладка чипов и итоговая высота.

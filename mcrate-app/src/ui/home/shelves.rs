@@ -26,9 +26,10 @@ impl McrateApp {
         let time = ui.input(|i| i.time);
         let mut play_index: Option<usize> = None;
 
-        let spec = ShelfSpec {
-            id: "quick", title: "Быстрый выбор", subtitle: "Недавно добавленные: запустите музыку с любого трека"
-        };
+        let spec =
+            ShelfSpec {
+                id: "quick", title: "Быстрый выбор", subtitle: Some("Недавно добавленные: запустите музыку с любого трека")
+            };
         shelf(ui, theme, self.bleed, &spec, |ui| {
             for (idx, track) in &recents {
                 let is_current = current_id == Some(track.id.as_str());
@@ -61,9 +62,7 @@ impl McrateApp {
         let time = ui.input(|i| i.time);
         let mut play_artist: Option<String> = None;
 
-        let spec = ShelfSpec {
-            id: "artists", title: "Ваши исполнители", subtitle: "Из вашей библиотеки, больше всего треков сверху"
-        };
+        let spec = ShelfSpec { id: "artists", title: "Ваши исполнители", subtitle: None };
         shelf(ui, theme, self.bleed, &spec, |ui| {
             for (name, count, first) in &artists {
                 let sub = format!("{count} {}", tracks_word(*count));

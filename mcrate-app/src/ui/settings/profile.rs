@@ -1,34 +1,58 @@
-//! Экран «Профиль» (Material 3): аватарка, никнейм, состояние интеграций и сведения о коллекции.
+//! Экран «Профиль» (Material 3): крупная аватарка, имя, три кнопки действий и карточка со сведениями.
 //!
 //! Профиль только локальный: учётных записей в приложении нет, всё хранится на этом компьютере (`mcrate_core::Profile`,
 //! аватарка обрабатывается в `mcrate_providers::avatar`). Здесь только вид и выбор файла, логики данных нет.
-//! Устройство взято у профилей реальных сервисов: имя и фото вверху (Spotify), никнейм отдельно от логина и
-//! удаление картинки (SoundCloud), сведения об аккаунте сервиса отдельной строкой (Яндекс берёт имя из своего ID).
+//! Раскладка как у профиля в мессенджерах: аватарка и имя по центру, под ними ряд кнопок («Выбрать фото», «Изменить»,
+//! «Убрать фото»), ниже строки «значение и подпись», каждая на своей плашке с зазором, как блоки настроек. Интеграции и сведения о коллекции здесь не повторяются: они
+//! есть в «Подключениях» настроек и в самой библиотеке.
+//!
+//! Кнопки без контура и продавливаются целиком: плашка и содержимое уменьшаются вместе (как плитки и карточка профиля на главном экране настроек), а не
+//! только содержимым.
 
-use egui::{RichText, Sense, Ui, vec2};
+use egui::{Align2, CursorIcon, FontId, Rect, Response, RichText, Sense, Ui, pos2, vec2};
+use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use mcrate_core::NICKNAME_MAX_CHARS;
 
-use super::controls::{Row, Trailing, group_label, hint_text, paint_avatar, settings_card, settings_group};
+use super::controls::{paint_avatar, paint_symbol};
 use super::main::local_user_name;
 use crate::account::AccountState;
-use crate::app::{McrateApp, View};
-use crate::theme::{TextRole, Theme};
+use crate::app::McrateApp;
+use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::{DialogChoice, TextDialog, text_dialog};
-use crate::ui::widgets::error_banner;
+use crate::ui::ripple::state_layer;
+use crate::ui::widgets::{SegmentPos, error_banner, press_button, segment_gap, segment_radius, segment_shape, snap_plate};
 
 /// Сторона большой аватарки в шапке экрана, в точках.
-const AVATAR_SIZE: f32 = 96.0;
+const AVATAR_SIZE: f32 = 120.0;
 /// Расширения картинок, которые умеет читать движок (`mcrate_providers::avatar`).
 const PICTURE_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+/// Высота кнопки действия в ряду, в точках.
+const ACTION_H: f32 = 76.0;
+/// Зазор между кнопками ряда.
+const ACTION_GAP: f32 = 10.0;
+/// Высота широкой кнопки («Вернуть имя по умолчанию»).
+const WIDE_ACTION_H: f32 = 56.0;
+/// Строка сведений: отступ текста от края плашки, вертикальные поля, зазор между значением и подписью, наименьшая высота.
+const INFO_PAD_X: f32 = 20.0;
+const INFO_PAD_Y: f32 = 12.0;
+const INFO_TEXT_GAP: f32 = 2.0;
+const INFO_ROW_MIN_H: f32 = 60.0;
 
-/// Что можно сделать строкой блока «Профиль» (порядок строк зависит от того, что уже задано).
-#[derive(Clone, Copy)]
+/// Что делают кнопки экрана.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
-    Nickname,
     PickAvatar,
+    Nickname,
     RemoveAvatar,
     ResetNickname,
+}
+
+/// Как кнопка выглядит.
+struct ActionButton {
+    icon: MaterialIcon,
+    label: &'static str,
+    enabled: bool,
 }
 
 /// Подпись карточки профиля в настройках: профиль локальный, а если выполнен вход в SoundCloud, это видно сразу.
@@ -46,111 +70,76 @@ fn format_date((year, month, day): (i32, u32, u32)) -> String {
 }
 
 impl McrateApp {
-    /// «Профиль»: шапка с аватаркой, блок правки, интеграции и сведения о коллекции.
+    /// «Профиль»: аватарка и имя, кнопки действий, карточка сведений.
     pub(crate) fn settings_profile_view(&mut self, ui: &mut Ui, theme: &Theme) {
         // Пока строка есть в памяти egui, окно ввода никнейма открыто; в ней же лежит текст поля.
         let dialog_id = egui::Id::unique("profile_nickname_dialog");
         self.settings_page(ui, theme, "Профиль", |app, ui| {
-            let p = &theme.palette;
             let name = app.ctl.profile.display_name(local_user_name()).to_string();
+            let has_nickname = app.ctl.profile.nickname().is_some();
+            let has_avatar = app.ctl.avatar().is_some();
+            let busy = app.ctl.avatar_busy();
 
-            ui.add_space(8.0);
-            settings_card(ui, theme, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(10.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), Sense::hover());
-                    paint_avatar(ui, theme, rect.center(), AVATAR_SIZE / 2.0, AVATAR_SIZE * 0.4, &name, app.ctl.avatar());
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(&name).size(theme.text_size(TextRole::TitleLarge)).strong().color(p.on_surface));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(profile_subtitle(app.ctl.soundcloud_state())).color(p.on_surface_variant));
-                    ui.add_space(10.0);
-                });
-            });
+            profile_hero(ui, theme, &name, app);
 
             if let Some(err) = app.ctl.avatar_error().map(str::to_owned) {
                 ui.add_space(8.0);
                 error_banner(ui, theme, &err);
             }
 
-            group_label(ui, theme, "Внешний вид профиля");
-            let has_nickname = app.ctl.profile.nickname().is_some();
-            let has_avatar = app.ctl.avatar().is_some();
-            let avatar_value = if app.ctl.avatar_busy() {
-                "Обработка…"
-            } else if has_avatar {
-                "Изменить"
-            } else {
-                "Выбрать"
-            };
-            let mut rows = vec![
-                Row::new(mi::ICON_PERSON, "Никнейм", Trailing::Value(name.clone())),
-                Row::new(mi::ICON_IMAGE, "Аватарка", Trailing::Value(avatar_value.to_string())),
+            // Пока картинка обрабатывается, выбрать другую нельзя: две обработки сразу не нужны.
+            let buttons = [
+                ActionButton {
+                    icon: mi::ICON_ADD_A_PHOTO, label: if busy { "Обработка…" } else { "Выбрать фото" }, enabled: !busy
+                },
+                ActionButton { icon: mi::ICON_EDIT, label: "Изменить", enabled: true },
+                ActionButton { icon: mi::ICON_DELETE, label: "Убрать фото", enabled: has_avatar && !busy },
             ];
-            let mut actions = vec![Action::Nickname, Action::PickAvatar];
-            if has_avatar {
-                rows.push(Row::new(mi::ICON_DELETE, "Убрать аватарку", Trailing::Action));
-                actions.push(Action::RemoveAvatar);
-            }
+            ui.add_space(20.0);
+            let mut chosen = action_row(ui, theme, &buttons).map(|i| [Action::PickAvatar, Action::Nickname, Action::RemoveAvatar][i]);
+
+            ui.add_space(16.0);
+            let created = format_date(app.ctl.profile.created_date());
+            info_rows(ui, theme, &[(&name, "Никнейм"), (&created, "Профиль создан")]);
+
             if has_nickname {
-                rows.push(Row::new(mi::ICON_CLOSE, "Вернуть имя по умолчанию", Trailing::Action));
-                actions.push(Action::ResetNickname);
-            }
-            if let Some(index) = settings_group(ui, theme, "profile_edit", rows) {
-                match actions[index] {
-                    Action::Nickname => {
-                        let current = app.ctl.profile.nickname().unwrap_or_default().to_string();
-                        ui.ctx().data_mut(|d| d.insert_temp(dialog_id, current));
-                    }
-                    Action::PickAvatar => {
-                        if let Some(file) = rfd::FileDialog::new().add_filter("Картинки", &PICTURE_EXT).pick_file() {
-                            app.ctl.set_avatar_from(file);
-                        }
-                    }
-                    Action::RemoveAvatar => app.ctl.remove_avatar(),
-                    Action::ResetNickname => {
-                        app.ctl.profile.set_nickname("");
-                    }
+                ui.add_space(10.0);
+                let reset =
+                    ActionButton { icon: mi::ICON_RESTART_ALT, label: "Вернуть имя по умолчанию", enabled: true };
+                if wide_action(ui, theme, "profile_reset_name", &reset) {
+                    chosen = Some(Action::ResetNickname);
                 }
             }
-            hint_text(
-                ui,
-                theme,
-                "Аватарка обрезается до квадрата и уменьшается до 256 на 256, оригинал не копируется. Подойдут JPEG, PNG и WebP до 10 МБ.",
-            );
 
-            group_label(ui, theme, "Интеграции");
-            let soundcloud = match app.ctl.soundcloud_state() {
-                AccountState::SignedOut => "Не подключён".to_string(),
-                AccountState::Checking => "Проверка…".to_string(),
-                AccountState::SignedIn { name: Some(name) } => name.clone(),
-                AccountState::SignedIn { name: None } => "Подключён".to_string(),
-            };
-            let rows = vec![
-                Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud)),
-                Row::new(mi::ICON_LIBRARY_MUSIC, "Другие сервисы", Trailing::Chevron).subtitle("VK Музыка и YouTube Music: скоро"),
-            ];
-            if settings_group(ui, theme, "profile_integrations", rows).is_some() {
-                app.view = View::SettingsIntegrations; // вход и выход делаются там
+            if let Some(action) = chosen {
+                app.run_profile_action(ui.ctx(), action, dialog_id);
             }
-
-            group_label(ui, theme, "Коллекция");
-            let rows = vec![
-                Row::new(mi::ICON_FAVORITE, "Понравившиеся", Trailing::Label(app.ctl.likes.items().len().to_string())),
-                Row::new(mi::ICON_QUEUE_MUSIC, "Плейлисты", Trailing::Label(app.ctl.playlists.list().len().to_string())),
-                Row::new(mi::ICON_DOWNLOAD, "Скачанные", Trailing::Label(app.ctl.downloaded.len().to_string())),
-                Row::new(mi::ICON_INFO, "Профиль создан", Trailing::Label(format_date(app.ctl.profile.created_date()))),
-            ];
-            settings_group(ui, theme, "profile_stats", rows);
-            hint_text(ui, theme, "Профиль хранится только на этом компьютере и никуда не отправляется.");
-
             app.nickname_dialog(ui.ctx(), theme, dialog_id);
         });
     }
 
+    /// Выполняет действие нажатой кнопки.
+    fn run_profile_action(&mut self, ctx: &egui::Context, action: Action, dialog_id: egui::Id) {
+        match action {
+            Action::Nickname => {
+                let current = self.ctl.profile.nickname().unwrap_or_default().to_string();
+                ctx.data_mut(|d| d.insert_temp(dialog_id, current));
+            }
+            Action::PickAvatar => {
+                if let Some(file) = rfd::FileDialog::new().add_filter("Картинки", &PICTURE_EXT).pick_file() {
+                    self.ctl.set_avatar_from(file);
+                }
+            }
+            Action::RemoveAvatar => self.ctl.remove_avatar(),
+            Action::ResetNickname => {
+                self.ctl.profile.set_nickname("");
+            }
+        }
+    }
+
     /// Окно ввода никнейма. Открыто, пока в памяти egui лежит текст поля; пустой никнейм принять нельзя
     /// (имя по умолчанию возвращает отдельная строка).
-        fn nickname_dialog(&mut self, ctx: &egui::Context, theme: &Theme, dialog_id: egui::Id) {
+    fn nickname_dialog(&mut self, ctx: &egui::Context, theme: &Theme, dialog_id: egui::Id) {
         let Some(mut text) = ctx.data(|d| d.get_temp::<String>(dialog_id)) else { return };
         let spec = TextDialog {
             key: "profile_nickname",
@@ -171,6 +160,129 @@ impl McrateApp {
         }
         ctx.data_mut(|d| d.remove_temp::<String>(dialog_id));
     }
+}
+
+/// Верх экрана: большая аватарка, имя и строка о состоянии профиля, всё по центру.
+fn profile_hero(ui: &mut Ui, theme: &Theme, name: &str, app: &McrateApp) {
+    let p = &theme.palette;
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), Sense::hover());
+        paint_avatar(ui, theme, rect.center(), AVATAR_SIZE / 2.0, AVATAR_SIZE * 0.4, name, app.ctl.avatar());
+        ui.add_space(14.0);
+        ui.add(
+            egui::Label::new(RichText::new(name).size(theme.text_size(TextRole::HeadlineSmall)).strong().color(p.on_surface)).truncate(),
+        );
+        ui.add_space(2.0);
+        let status = profile_subtitle(app.ctl.soundcloud_state());
+        ui.add(egui::Label::new(RichText::new(status).size(theme.text_size(TextRole::BodyMedium)).color(p.on_surface_variant)).truncate());
+    });
+}
+
+/// Ряд кнопок одинаковой ширины на всю строку. Возвращает номер нажатой.
+fn action_row(ui: &mut Ui, theme: &Theme, buttons: &[ActionButton]) -> Option<usize> {
+    let total_w = ui.available_width();
+    let count = buttons.len().max(1) as f32;
+    let width = (total_w - ACTION_GAP * (count - 1.0)) / count;
+    let (area, _) = ui.allocate_exact_size(vec2(total_w, ACTION_H), Sense::hover());
+    let mut clicked = None;
+    for (i, button) in buttons.iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(area.left() + i as f32 * (width + ACTION_GAP), area.top()), vec2(width, ACTION_H));
+        let sense = if button.enabled { Sense::click() } else { Sense::hover() };
+        let resp = ui.interact(rect, ui.scope_id().with(("profile_action", i)), sense);
+        let (shown, scale) = paint_plate(ui, theme, rect, &resp, button.enabled);
+        paint_action_content(ui, theme, (shown, scale), button, false);
+        finish_plate(ui, theme, shown, &resp, button.enabled);
+        let label = button.label;
+        let enabled = button.enabled;
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        if button.enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// Кнопка на всю ширину: значок слева, подпись рядом. Возвращает `true`, если нажали.
+fn wide_action(ui: &mut Ui, theme: &Theme, id: &str, button: &ActionButton) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), WIDE_ACTION_H), Sense::hover());
+    let resp = ui.interact(rect, ui.scope_id().with(id), if button.enabled { Sense::click() } else { Sense::hover() });
+    let (shown, scale) = paint_plate(ui, theme, rect, &resp, button.enabled);
+    paint_action_content(ui, theme, (shown, scale), button, true);
+    finish_plate(ui, theme, shown, &resp, button.enabled);
+    let label = button.label;
+    let enabled = button.enabled;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    button.enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Радиус плашки кнопки: крупный, но не больше половины высоты.
+fn plate_radius(theme: &Theme, rect: Rect) -> f32 {
+    (theme.shape_radius(ShapeRole::ExtraLarge) as f32).min(rect.height() * 0.5)
+}
+
+/// Заливка плашки (без контура). Нажатая кнопка сжимается целиком, вместе с плашкой (`press_button`), а содержимое
+/// уменьшается в той же мере. Возвращает сжатый прямоугольник и масштаб содержимого (1 в покое).
+fn paint_plate(ui: &Ui, theme: &Theme, base: Rect, resp: &Response, enabled: bool) -> (Rect, f32) {
+    let p = &theme.palette;
+    let (shown, scale) = if enabled { press_button(ui, resp.id, resp, base) } else { (base, 1.0) };
+    ui.painter().rect_filled(shown, plate_radius(theme, shown), p.surface_container_high);
+    (shown, scale)
+}
+
+/// Слой состояния (наведение и крапинки нажатия) поверх содержимого, как у плиток настроек. У недоступной кнопки его нет.
+fn finish_plate(ui: &Ui, theme: &Theme, shown: Rect, resp: &Response, enabled: bool) {
+    if enabled {
+        state_layer(ui, theme, ui.painter(), resp, shown, plate_radius(theme, shown));
+    }
+}
+
+/// Значок и подпись кнопки: столбиком по центру или (`wide`) в строку слева. Размеры и отступы умножаются на `scale`:
+/// содержимое вдавливается вместе с плашкой. Недоступная кнопка бледная.
+fn paint_action_content(ui: &Ui, theme: &Theme, (shown, scale): (Rect, f32), button: &ActionButton, wide: bool) {
+    let p = &theme.palette;
+    let color = if button.enabled { p.on_surface } else { with_alpha(p.on_surface, 97) };
+    let font = FontId::proportional(theme.text_size(TextRole::BodyMedium) * scale);
+    let painter = ui.painter().with_clip_rect(shown.shrink2(vec2(6.0, 0.0)));
+    if wide {
+        let cy = shown.center().y;
+        paint_symbol(&painter, button.icon, pos2(shown.left() + 30.0 * scale, cy), 24.0 * scale, color);
+        painter.text(pos2(shown.left() + 56.0 * scale, cy), Align2::LEFT_CENTER, button.label, font, color);
+    } else {
+        let center = shown.center();
+        paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0 * scale), 28.0 * scale, color);
+        painter.text(pos2(center.x, center.y + 19.0 * scale), Align2::CENTER_CENTER, button.label, font, color);
+    }
+}
+
+/// Сведения: каждая строка на своей плашке, между плашками зазор, крупные углы у первой сверху и последней снизу, мелкие
+/// на стыках (как в блоках настроек, `settings_group`). Значение крупнее, под ним приглушённая подпись.
+fn info_rows(ui: &mut Ui, theme: &Theme, rows: &[(&str, &str)]) {
+    let p = &theme.palette;
+    let count = rows.len();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = segment_gap(ui);
+        ui.set_width(ui.available_width());
+        for (index, (value, label)) in rows.iter().enumerate() {
+            let value_galley =
+                ui.painter().layout_no_wrap(value.to_string(), FontId::proportional(theme.text_size(TextRole::TitleMedium)), p.on_surface);
+            let label_galley = ui.painter().layout_no_wrap(
+                label.to_string(),
+                FontId::proportional(theme.text_size(TextRole::BodySmall)),
+                p.on_surface_variant,
+            );
+            let height = (value_galley.size().y + INFO_TEXT_GAP + label_galley.size().y + INFO_PAD_Y * 2.0).max(INFO_ROW_MIN_H);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            let radius = segment_radius(theme, SegmentPos { index, count });
+            ui.painter().add(segment_shape(snap_plate(ui, rect), radius, p.surface_container_high));
+            // Длинное значение обрезается краем плашки, а не вылезает за неё.
+            let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(INFO_PAD_X, 0.0)));
+            let top = rect.center().y - (value_galley.size().y + INFO_TEXT_GAP + label_galley.size().y) * 0.5;
+            let label_y = top + value_galley.size().y + INFO_TEXT_GAP;
+            painter.galley(pos2(rect.left() + INFO_PAD_X, top), value_galley, p.on_surface);
+            painter.galley(pos2(rect.left() + INFO_PAD_X, label_y), label_galley, p.on_surface_variant);
+        }
+    });
 }
 
 #[cfg(test)]

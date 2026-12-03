@@ -12,6 +12,7 @@ mod glide;
 mod loading_indicator;
 mod nav;
 mod press;
+mod press_content;
 mod search;
 mod segment;
 mod slider;
@@ -23,8 +24,8 @@ pub(crate) use cover::{collage_sample, cover_tile, loading_outline, playlist_cov
 pub(crate) use cover_images::{install as install_cover_hub, paint_image};
 pub(crate) use feedback::{error_banner, loading_indicator, status_snackbar};
 pub(crate) use glide::{glide_begin, glide_end};
+pub(crate) use nav::{COMPACT_ITEM_DIAMETER, NavItem, nav_item};
 pub(super) use press::{press_button, press_progress, press_rect};
-pub(crate) use nav::{NavItem, nav_item};
 pub(crate) use search::{search_bar, search_bar_fixed};
 pub(crate) use segment::{SegmentPos, apply_list_gap, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use slider::slider_bar;

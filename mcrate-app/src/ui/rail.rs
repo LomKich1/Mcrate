@@ -3,7 +3,7 @@
 use egui::{Align, Layout, Rect, Response, RichText, Sense, Shape, Ui, Vec2, layers::ShapeIdx, pos2, vec2};
 
 use super::anim::spring_step;
-use super::widgets::{IconButton, NavItem, cover_tile, icon_button, nav_item, press_rect};
+use super::widgets::{COMPACT_ITEM_DIAMETER, IconButton, NavItem, cover_tile, icon_button, nav_item, press_rect};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
@@ -107,17 +107,20 @@ fn paint_selection_pill(ui: &mut Ui, theme: &Theme, compact: bool, pill_slot: Sh
 
         let glass = theme.glass_active();
         let (rect, indicator_radius) = indicator_shape(target, a.y, compact);
+        // Сжатие: при нажатии на выбранный пункт пилюля уменьшается тем же приёмом, что и кнопки.
+        let shrink = press_rect(ui, sel.id, &sel, target);
+        let kx = shrink.width() / target.width();
+        let ky = shrink.height() / target.height();
+        let pressed_rect = Rect::from_center_size(rect.center(), vec2(rect.width() * kx, rect.height() * ky));
 
         if glass {
             // Liquid Glass: пилюля — настоящее стекло (эффекты мини-плеера, без заливки).
             // Кладём в слот ПОД пункты, чтобы иконка и текст оставались сверху.
-            // Сжатие: при нажатии на выбранный пункт пилюля уменьшается тем же приёмом, что и кнопки.
-            let shrink = press_rect(ui, sel.id, &sel, target);
-            let kx = shrink.width() / target.width();
-            let ky = shrink.height() / target.height();
-            let pressed_rect = Rect::from_center_size(rect.center(), vec2(rect.width() * kx, rect.height() * ky));
             let style = crate::theme::glass::selection_style(theme, indicator_radius);
             ui.painter().set(pill_slot, egui_glass::glass_shape(ui, pressed_rect, &style));
+        } else if compact {
+            // Узкая панель: круг вдавливается вместе со значком, как выбранная кнопка настроек.
+            ui.painter().set(pill_slot, Shape::rect_filled(pressed_rect, pressed_rect.height() * 0.5, theme.selected_fill()));
         } else {
             ui.painter().set(pill_slot, Shape::rect_filled(rect, indicator_radius, theme.selected_fill()));
         }
@@ -129,8 +132,8 @@ fn paint_selection_pill(ui: &mut Ui, theme: &Theme, compact: bool, pill_slot: Sh
     }
 }
 
-/// Диаметр круглой пилюли выбора в узкой рейке: как у кнопки настроек.
-const COMPACT_INDICATOR_DIAMETER: f32 = 40.0;
+/// Диаметр круглой пилюли выбора в узкой рейке: как у кнопки настроек и как круг, который нажимается у пункта.
+const COMPACT_INDICATOR_DIAMETER: f32 = COMPACT_ITEM_DIAMETER;
 /// Радиус скругления пилюли выбора в обычной рейке (пилюля повторяет форму пункта).
 const INDICATOR_RADIUS: f32 = 24.0;
 
