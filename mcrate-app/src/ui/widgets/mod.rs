@@ -1,7 +1,7 @@
 //! Общие виджеты. Рисуются вручную (painter), цвета берут из темы,
 //! поэтому выглядят правильно и в Material 3, и в Liquid Glass.
 //!
-//! Файлы по смыслу: кнопки, поиск, навигация, ползунок, подсветка, обложки, обратная связь, строка трека.
+//! Файлы по смыслу: кнопки, поиск, навигация, ползунок, подсветка, нажатие, обложки, обратная связь, строка трека.
 
 mod buttons;
 mod cover;
@@ -11,6 +11,7 @@ mod feedback;
 mod glide;
 mod loading_indicator;
 mod nav;
+mod press;
 mod search;
 mod segment;
 mod slider;
@@ -21,12 +22,11 @@ pub(crate) use buttons::{ButtonKind, IconButton, dialog_button, glass_icon_butto
 pub(crate) use cover::{collage_sample, cover_tile, loading_outline, playlist_cover, track_cover};
 pub(crate) use cover_images::{install as install_cover_hub, paint_image};
 pub(crate) use feedback::{error_banner, loading_indicator, status_snackbar};
-pub(super) use glide::{BUTTON_PRESS, press_button, squish};
 pub(crate) use glide::{glide_begin, glide_end};
-pub(super) use nav::NAV_PRESS;
+pub(super) use press::{press_button, press_progress, press_rect};
 pub(crate) use nav::{NavItem, nav_item};
 pub(crate) use search::{search_bar, search_bar_fixed};
-pub(crate) use segment::{SEGMENT_GAP, SegmentPos, apply_list_gap, ripple_corner, segment_radius, segment_shape};
+pub(crate) use segment::{SegmentPos, apply_list_gap, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use slider::slider_bar;
 pub(crate) use text::elided;
 pub(crate) use track_row::{COVER_SCRIM_ALPHA, RowPlayback, row_hover, track_row, track_row_with_provider_badge};

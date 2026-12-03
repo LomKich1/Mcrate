@@ -17,6 +17,9 @@
 //! Пока окно скрыто, никто не зовёт `ui`, а значит и `Controller::tick`, который забирает события движка. Его
 //! вызывает `background_logic` по таймеру (`HIDDEN_TICK`), пока окно скрыто.
 //!
+//! Окно, свёрнутое в панель задач (кнопка «свернуть»), eframe тоже считает невидимым и `ui` для него не зовёт, так что
+//! для меню иконки и опроса движка оно приравнено к окну в трее (`window_is_minimized`).
+//!
 //! Окно, перекрытое другим окном целиком (`occlusion.rs`), ведёт себя так же, только eframe про него не знает и
 //! зовёт `ui` сам: `McrateApp::ui` сразу выходит, а `background_logic` тикает движок по таймеру (`COVERED_TICK`).
 
@@ -37,6 +40,12 @@ const HIDDEN_TICK: Duration = Duration::from_millis(500);
 /// остаётся пустой кадр, пока не пройдёт следующий тик. Чем короче тик, тем меньше это заметно.
 const COVERED_TICK: Duration = Duration::from_millis(250);
 
+/// Свёрнуто ли окно в панель задач (или eframe иначе считает его невидимым). `visible()` пуст, пока система не
+/// сообщила состояние: тогда считаем окно видимым. Информация об окне у скрытого окна актуальна, в отличие от событий ввода.
+fn window_is_minimized(ctx: &Context) -> bool {
+    ctx.input(|i| i.viewport().visible()) == Some(false)
+}
+
 impl McrateApp {
     /// Всё, что должно работать независимо от того, видно ли окно. Вызывается из `App::logic` перед каждым кадром
     /// и, пока окно скрыто, по `request_repaint`.
@@ -45,16 +54,19 @@ impl McrateApp {
         self.run_background_commands(ctx);
         self.handle_relaunches(ctx);
         self.update_tray_tooltip();
+        // Окно не показано, если оно спрятано в трей или свёрнуто в панель задач: eframe в обоих случаях не зовёт `ui`.
+        // Раньше учитывался только трей, и после сворачивания меню иконки не открывалось (его рисует `ui`).
+        let unseen = self.hidden_to_tray || window_is_minimized(ctx);
         if !self.hidden_to_tray {
             // Перекрытие проверяем до `ui` в том же проходе: перекрытое окно `ui` пропустит. Скрытому в трей окну
             // проверять нечего.
             self.occlusion.poll(frame);
         }
-        if self.hidden_to_tray && self.tray_menu_is_open() {
+        if unseen && self.tray_menu_is_open() {
             // Меню трея рисуется из `App::ui`, а у скрытого окна его не зовут: просим один кадр на каждый проход.
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
         }
-        if self.hidden_to_tray {
+        if unseen {
             // Окно скрыто: `ui` не вызывается, движок опрашиваем сами и просим разбудить нас снова.
             self.ctl.tick();
             ctx.request_repaint_after(HIDDEN_TICK);

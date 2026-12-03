@@ -1,6 +1,6 @@
 //! Поисковая строка, общая для всех экранов.
 
-use super::glide::press_button;
+use super::press::press_button;
 use crate::icons::{self, Icon};
 use crate::theme::glass::SEARCH_RADIUS;
 use crate::theme::{ShapeRole, Theme, with_alpha};

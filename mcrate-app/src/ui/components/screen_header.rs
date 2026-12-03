@@ -100,7 +100,7 @@ fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, title: &str, shown
         if shown < 1.0 {
             let revealed = Rect::from_min_size(title_rect.min, vec2(title_rect.width() * shown, ROW_H));
             ui.set_clip_rect(ui.clip_rect().intersect(revealed));
-            ui.set_opacity(shown);
+            ui.multiply_opacity(shown); // умножаем, чтобы не затереть fade перехода между экранами
         }
         let text = RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).strong();
         ui.add(egui::Label::new(text).truncate());

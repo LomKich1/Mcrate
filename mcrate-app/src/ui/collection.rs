@@ -18,7 +18,7 @@ use super::layout::{
 };
 use super::playlists::{PlaylistDialog, playlist_row, tracks_count_text};
 use super::settings::controls::{Row, Trailing, settings_group};
-use super::widgets::{ButtonKind, SEGMENT_GAP, SegmentPos, apply_list_gap, collage_sample, pill_button, playlist_cover};
+use super::widgets::{ButtonKind, SegmentPos, apply_list_gap, collage_sample, pill_button, playlist_cover, segment_gap};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
@@ -167,7 +167,7 @@ impl McrateApp {
                             );
                         }
                         // Material 3: сегментированный список (зазор и крупные углы у краёв), Liquid Glass: строки встык.
-                        ui.spacing_mut().item_spacing.y = if theme.glass_active() { 0.0 } else { SEGMENT_GAP };
+                        ui.spacing_mut().item_spacing.y = if theme.glass_active() { 0.0 } else { segment_gap(ui) };
                         let count = playlists.len();
                         for (index, playlist) in playlists.iter().enumerate() {
                             if playlist_row(ui, theme, playlist, None, Some(SegmentPos { index, count })) {

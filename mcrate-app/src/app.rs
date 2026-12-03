@@ -565,8 +565,9 @@ impl eframe::App for McrateApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Окно перекрыто другим окном целиком: интерфейса всё равно не видно. Ничего не строим и не просим
-        // перерисовку; движок опрашивает и следующий проход заказывает `background_logic`.
-        if self.occlusion.is_occluded() {
+        // перерисовку; движок опрашивает и следующий проход заказывает `background_logic`. Исключение: открытое
+        // меню трея, оно рисуется отсюда и иначе не появилось бы, пока окно закрыто другим окном.
+        if self.occlusion.is_occluded() && !self.tray_menu_is_open() {
             return;
         }
         let ctx = ui.ctx().clone();

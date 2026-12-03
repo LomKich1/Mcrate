@@ -50,6 +50,11 @@ pub fn likes_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("likes.txt"))
 }
 
+/// Кэш жанров треков: `genres.txt`.
+pub fn genres_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("genres.txt"))
+}
+
 /// Подписки на авторов: `subscriptions.txt`.
 pub fn subscriptions_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("subscriptions.txt"))

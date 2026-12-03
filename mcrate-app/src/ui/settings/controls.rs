@@ -22,7 +22,7 @@ use mcrate_providers::CoverImage;
 
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
-use crate::ui::widgets::{SEGMENT_GAP, SegmentPos, glide_begin, paint_image, ripple_corner, segment_radius, segment_shape, squish};
+use crate::ui::widgets::{SegmentPos, glide_begin, paint_image, press_rect, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate};
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
 /// строка шрифта иконок центрируется по метрикам шрифта, а не по самому рисунку (так же в `icons::paint`).
@@ -135,7 +135,7 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
     let count = rows.len();
 
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = SEGMENT_GAP;
+        ui.spacing_mut().item_spacing.y = segment_gap(ui);
         ui.set_width(ui.available_width());
         for (i, row) in rows.into_iter().enumerate() {
             // Слои под строкой резервируем до неё: плашка (самый нижний), затем волна нажатия; текст рисуется поверх.
@@ -143,7 +143,7 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
             let wave_slot = glide_begin(ui);
             let (resp, activated, interactive) = row_ui(ui, theme, id, i, row);
             let radius = segment_radius(theme, SegmentPos { index: i, count });
-            ui.painter().set(bg_slot, segment_shape(resp.rect, radius, theme.palette.surface_container_high));
+            ui.painter().set(bg_slot, segment_shape(snap_plate(ui, resp.rect), radius, theme.palette.surface_container_high));
             if interactive {
                 press_sparkles(ui, theme, wave_slot, &resp, LayerArea { rect: resp.rect, corner: ripple_corner(radius) });
             }
@@ -208,8 +208,8 @@ fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row
 
     let sense = if m.is_choice { Sense::hover() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, m.row_h), sense);
-    // Продавливание при нажатии, те же параметры, что у строки трека.
-    let shown = if m.is_choice { rect } else { squish(ui, resp.id, &resp, rect, 0.012, 0.06) };
+    // Продавливание при нажатии: та же глубина в px, что у всех элементов (`widgets/press.rs`).
+    let shown = if m.is_choice { rect } else { press_rect(ui, resp.id, &resp, rect) };
     let shown = shown.shrink2(vec2(ROW_INSET, 0.0));
     paint_row_lead(ui.painter(), theme, shown, row.icon, &mut m);
     let activated = paint_row_trailing(ui, theme, row_id, shown, &mut row, (&resp, &m));
@@ -544,7 +544,7 @@ fn paint_tile_glyph(painter: &Painter, theme: &Theme, rect: Rect, glyph: &Glyph)
 
 fn paint_tile(ui: &Ui, theme: &Theme, base: Rect, resp: &Response, tile: &Tile) {
     let p = &theme.palette;
-    let rect = squish(ui, resp.id, resp, base, 0.02, 0.04);
+    let rect = press_rect(ui, resp.id, resp, base);
     let radius = theme.shape_radius(ShapeRole::ExtraLarge) as f32;
     let painter = ui.painter();
 
@@ -660,7 +660,7 @@ pub(crate) fn paint_avatar(
 pub(crate) fn profile_card(ui: &mut Ui, theme: &Theme, name: &str, subtitle: &str, avatar_image: Option<&Arc<CoverImage>>) -> Response {
     let p = &theme.palette;
     let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::click());
-    let rect = squish(ui, resp.id, &resp, base, 0.012, 0.05);
+    let rect = press_rect(ui, resp.id, &resp, base);
     let radius = theme.shape_radius(ShapeRole::ExtraLarge) as f32;
     let painter = ui.painter();
 

@@ -4,7 +4,7 @@ use super::shelf::SHELF_HOVER_KEY;
 use crate::icons::{self, Icon};
 use crate::theme::{Theme, with_alpha};
 use crate::ui::ripple;
-use crate::ui::widgets::{COVER_SCRIM_ALPHA, cover_tile, elided, row_hover, squish, track_cover};
+use crate::ui::widgets::{COVER_SCRIM_ALPHA, cover_tile, elided, row_hover, press_rect, track_cover};
 use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use mcrate_core::Track;
 
@@ -37,12 +37,10 @@ pub(super) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
     if !ui.is_rect_visible(rect) {
         return resp; // карточка за краем полки или экрана: не рисуем
     }
-    // Продавливание при нажатии, как у строк треков (`squish` в widgets/glide.rs): карточка плавно уменьшается
-    // вокруг центра. Доля по высоте подобрана так, чтобы абсолютное сжатие по ширине и высоте было
-    // одинаковым: содержимое (обложка и подписи) считается от верхнего края и остаётся внутри карточки.
-    // Клик по-прежнему ловится по исходному прямоугольнику (`resp`), поэтому края не «дрожат».
-    const PRESS: f32 = 0.05;
-    let rect = squish(ui, resp.id, &resp, rect, PRESS, PRESS * card.w / card.h);
+    // Продавливание при нажатии (`press_rect` в widgets/press.rs): карточка плавно уменьшается вокруг центра
+    // на те же px по ширине и высоте, что и любой другой элемент. Содержимое (обложка и подписи) считается от
+    // верхнего края и остаётся внутри карточки. Клик по-прежнему ловится по исходному прямоугольнику (`resp`).
+    let rect = press_rect(ui, resp.id, &resp, rect);
     // Подсветку под карточкой рисует полка (скользит между карточками). Карточка лишь сообщает,
     // где сейчас курсор; сжатие при нажатии уходит и в подсветку (берём уже сжатый прямоугольник).
     if resp.hovered() || resp.is_pointer_button_down_on() {

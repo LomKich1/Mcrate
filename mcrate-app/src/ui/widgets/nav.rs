@@ -1,6 +1,6 @@
 //! Пункт левой навигации.
 
-use super::glide::squish;
+use super::press::press_rect;
 use crate::icons::{self, Icon};
 use crate::settings::Design;
 use crate::theme::{TextRole, Theme, with_alpha};
@@ -19,9 +19,6 @@ fn mix_color(from: Color32, to: Color32, t: f32) -> Color32 {
         (a[3] as f32 + (b[3] as f32 - a[3] as f32) * t).round() as u8,
     )
 }
-
-/// Доля вдавливания пункта навигации при нажатии. Общая для пункта и пилюли выбора (rail.rs), чтобы они сжимались синхронно.
-pub(in crate::ui) const NAV_PRESS: f32 = 0.06;
 
 /// Описание пункта навигации.
 #[derive(Clone, Copy)]
@@ -43,8 +40,8 @@ pub(crate) fn nav_item(ui: &mut Ui, theme: &Theme, item: &NavItem, compact: bool
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let id = resp.id;
-    // Вдавливание строго равномерное (одинаково по ширине и высоте): разные коэффициенты давали ощущение наклона.
-    let rect = if enabled { squish(ui, id, &resp, rect, NAV_PRESS, NAV_PRESS) } else { rect };
+    // Вдавливание равномерное: те же px по ширине и высоте, что у всех элементов (`widgets/press.rs`).
+    let rect = if enabled { press_rect(ui, id, &resp, rect) } else { rect };
     paint_nav_highlight(ui, theme, &resp, rect, (enabled, selected));
     let fg = nav_foreground(ui, theme, &resp, (enabled, selected));
     paint_nav_content(ui, theme, item, (rect, size.x), fg, compact);

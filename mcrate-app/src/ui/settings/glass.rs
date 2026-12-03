@@ -14,7 +14,7 @@ use crate::ui::components::{back_header, nav_list};
 use crate::ui::layout::{GLASS_SETTINGS_MAX_WIDTH, SETTINGS_CONTENT_MAX_WIDTH, bleed_clip, centered_column, scroll_end_padding};
 use crate::ui::metrics::MENU_CORNER;
 use crate::ui::ripple::state_layer;
-use crate::ui::widgets::{ButtonKind, error_banner, pill_button, squish};
+use crate::ui::widgets::{ButtonKind, error_banner, pill_button, press_rect};
 
 impl McrateApp {
     /// Прежний главный экран настроек (Liquid Glass): список разделов. Каждый раздел это отдельный экран
@@ -303,7 +303,7 @@ fn borderless_slider_style(ui: &mut Ui, theme: &Theme) {
 fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, openness: f32) -> egui::Response {
     let p = &theme.palette;
     let (base_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(SETTINGS_CONTENT_MAX_WIDTH), 60.0), Sense::click());
-    let rect = squish(ui, resp.id, &resp, base_rect, 0.015, 0.07);
+    let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
     if theme.glass_active() {
         if openness > 0.01 {
@@ -397,7 +397,7 @@ pub(super) fn theme_menu(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
 /// Кнопка меню тем: название слева, стрелка справа (▼ закрыто, ▲ открыто).
 fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, width: f32) -> egui::Response {
     let (base_rect, resp) = ui.allocate_exact_size(vec2(width, MENU_BUTTON_H), Sense::click());
-    let rect = squish(ui, resp.id, &resp, base_rect, 0.015, 0.07);
+    let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
     let bottom = (MENU_CORNER as f32 * (1.0 - openness)).round() as u8;
     let radius = CornerRadius { nw: MENU_CORNER, ne: MENU_CORNER, sw: bottom, se: bottom };
@@ -423,7 +423,7 @@ fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, wid
 /// Строка списка: цветная точка темы, название, галочка у выбранной. Возвращает `true` по клику.
 fn theme_menu_row(ui: &mut Ui, theme: &Theme, s: &GraphicsSettings, preset: ThemePreset, selected: bool) -> bool {
     let (base_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), MENU_ROW_H), Sense::click());
-    let rect = squish(ui, resp.id, &resp, base_rect, 0.015, 0.07);
+    let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
     let row_radius = if theme.glass_active() { 12.0 } else { theme.shape_radius(ShapeRole::Small) as f32 };
     let fg = if theme.glass_active() { theme.palette.on_surface } else { theme.on_tonal() };
@@ -514,7 +514,7 @@ pub(super) fn design_cards(ui: &mut Ui, theme: &Theme, current: &mut Design) {
 fn design_card(ui: &mut Ui, theme: &Theme, design: Design, name: &str, selected: bool, width: f32) -> egui::Response {
     let p = &theme.palette;
     let (base_rect, resp) = ui.allocate_exact_size(vec2(width, DESIGN_CARD_HEIGHT), Sense::click());
-    let rect = squish(ui, resp.id, &resp, base_rect, 0.025, 0.045);
+    let rect = press_rect(ui, resp.id, &resp, base_rect);
     paint_design_card_frame(ui, theme, rect, &resp, selected);
     let painter = ui.painter();
 

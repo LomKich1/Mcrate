@@ -373,7 +373,9 @@ fn red_dark_palette() -> Palette {
     p.outline_variant = hex(0x272021);
     p.inverse_surface = hex(0xEEEEEE);
     p.inverse_on_surface = hex(0x160F10);
-    p.surface_variant = hex(0x494243);
+    // Тёмнее, чем `surface_bright`: на прежнем #494243 серая подпись #999999 давала контраст лишь 3,4:1 (нужно 4,5).
+    // Цвет между `surface_container_high` и `surface_container_highest`; в интерфейсе эта роль как фон не используется.
+    p.surface_variant = hex(0x342C2D);
     p.background = hex(0x160F10);
     p.on_background = hex(0xEEEEEE);
     p.shadow = Color32::BLACK;
@@ -541,7 +543,13 @@ impl Palette {
     /// Семантические роли, которых не было в старой палитре, дополняются из MCU,
     /// но уже существовавшие цвета акцента и поверхностей остаются неизменными.
     fn material3_urban_gray() -> Self {
-        dark_scheme_from(hex(0xC9C6C9), hex(0x1B1B1D), hex(0x262628))
+        let primary = hex(0xC9C6C9);
+        let mut p = dark_scheme_from(primary, hex(0x1B1B1D), hex(0x262628));
+        // `dark_scheme_from` задаёт свой тёмный `tertiary_container`, а подпись на нём брала от `from_seed`: у почти серого
+        // акцента она выходила тоже тёмной (контраст 1,1:1). Подпись светлая, того же оттенка, что у контейнера.
+        let (h, s, _) = to_hsl(primary);
+        p.on_tertiary_container = hsl(h + 55.0, s * 0.40, 0.90);
+        p
     }
 
     /// Выбрать палитру в зависимости от дизайна. Это изолирует Material 3 от Liquid Glass:

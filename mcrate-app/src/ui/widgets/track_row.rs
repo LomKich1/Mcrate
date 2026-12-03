@@ -9,7 +9,7 @@
 use super::buttons::{IconButton, icon_button, like_button};
 use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
-use super::glide::press_body;
+use super::press::{press_content, press_rect, press_scale};
 use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -36,6 +36,9 @@ const LIKE_SIZE: f32 = 36.0;
 const LIKE_MIN_ROW_WIDTH: f32 = 360.0;
 /// Сколько места справа в строке занимают кнопки (без сердечка) вместе с зазором до длительности.
 const BUTTONS_SLOT: f32 = MORE_SIZE + MORE_INSET_RIGHT + 4.0;
+
+/// Правый край номера строки от левого края строки (номер прижат вправо, к обложке).
+const ROW_INDEX_RIGHT: f32 = 26.0;
 
 /// Что нужно для отрисовки строки, кроме геометрии.
 #[derive(Clone, Copy)]
@@ -107,9 +110,11 @@ pub(crate) fn track_row_with_provider_badge(
         return resp; // не в кадре: ничего не считаем и не рисуем
     }
     let id = ui.scope_id().with(("track_row", &track.id));
-    // Продавливание: при нажатии сжимается сам трек (плашка M3 и слой нажатия), как стрелка полки; содержимое
-    // строки (номер, обложка, текст, кнопки) остаётся на месте по исходному `rect`.
-    let body = press_body(ui, id, &resp, rect);
+    // Продавливание: при нажатии сжимается вся строка, как стрелка полки: плашка M3 и слой нажатия по `body`, а
+    // содержимое (номер, обложка, текст, длительность, кнопки) уменьшается в `k` раз каждый элемент вокруг своего якоря.
+    // Глубина в px одна для всех элементов приложения (`widgets/press.rs`).
+    let body = press_rect(ui, id, &resp, rect);
+    let k = press_scale(rect, body);
     // Плашка строки (только Material 3, сегментированный список): рисуется первой, чтобы лежать под волной
     // нажатия и содержимым, и по сжатому `body`.
     let segment = (!theme.glass_active()).then(|| {
@@ -132,22 +137,23 @@ pub(crate) fn track_row_with_provider_badge(
         radius
     });
     if let Some(radius) = segment {
-        ui.painter().add(segment_shape(track_plate(body), radius, theme.palette.surface_container_high));
+        ui.painter().add(segment_shape(track_plate(ui, body), radius, theme.palette.surface_container_high));
     }
     let hover = row_hover(ui, theme, id.with(index), &resp);
     let ripple_slot = ripple::reserve_slot(ui);
 
     let cover_left = if show_index { 34.0 } else { 16.0 };
     if show_index {
-        paint_row_index(ui, theme, rect, index);
+        press_content(ui, k, pos2(rect.left() + ROW_INDEX_RIGHT, rect.center().y), |ui| paint_row_index(ui, theme, rect, index));
     }
     let cover = Rect::from_min_size(pos2(rect.left() + cover_left, rect.center().y - cover_size * 0.5), Vec2::splat(cover_size));
     let download = download_visual(ui.ctx(), track);
-    paint_row_cover(ui, theme, cover, track, show_provider_badge, &RowState { is_current, is_playing, hover, time, download });
+    let state = RowState { is_current, is_playing, hover, time, download };
+    press_content(ui, k, cover.center(), |ui| paint_row_cover(ui, theme, cover, track, show_provider_badge, &state));
     let show_like = row_width >= LIKE_MIN_ROW_WIDTH;
     let buttons_slot = BUTTONS_SLOT + if show_like { LIKE_SIZE } else { 0.0 };
-    paint_row_text(ui, theme, rect, cover.right(), track, (compact, is_current, buttons_slot));
-    paint_row_buttons(ui, theme, rect, track, show_like, row_id);
+    paint_row_text(ui, theme, rect, cover.right(), track, (compact, is_current, buttons_slot, k));
+    paint_row_buttons(ui, theme, rect, track, (show_like, k), row_id);
 
     let corner = segment.map_or_else(|| theme.shape_radius(ShapeRole::Large) as f32, ripple_corner);
     ripple::press_sparkles(ui, theme, ripple_slot, &resp, LayerArea { rect: body, corner });
@@ -161,7 +167,7 @@ pub(crate) fn track_row_with_provider_badge(
 /// Номер строки в левой колонке.
 fn paint_row_index(ui: &Ui, theme: &Theme, rect: Rect, index: usize) {
     ui.painter().text(
-        pos2(rect.left() + 26.0, rect.center().y),
+        pos2(rect.left() + ROW_INDEX_RIGHT, rect.center().y),
         Align2::RIGHT_CENTER,
         format!("{}", index + 1),
         FontId::proportional(12.5),
@@ -223,23 +229,30 @@ fn paint_provider_badge(ui: &Ui, cover: Rect, track: &Track) {
 }
 
 /// Название, исполнитель и длительность. `cover_right`: правый край обложки, от него идёт текст.
-/// `compact`: узкая панель (меньше отступы); `is_current`: название цветом акцента;
-/// `buttons_slot`: сколько места справа занято кнопками (длительность стоит левее них).
+/// В `flags`: `compact`: узкая панель (меньше отступы); `is_current`: название цветом акцента;
+/// `buttons_slot`: сколько места справа занято кнопками (длительность стоит левее них); `k`: сжатие при нажатии.
+/// Название с исполнителем сжимается вокруг своего левого края, длительность вокруг правого: каждое остаётся на месте.
 fn paint_row_text(
-    ui: &Ui,
+    ui: &mut Ui,
     theme: &Theme,
     rect: Rect,
     cover_right: f32,
     track: &Track,
-    (compact, is_current, buttons_slot): (bool, bool, f32),
+    (compact, is_current, buttons_slot, k): (bool, bool, f32, f32),
 ) {
-    let p = &theme.palette;
-    let painter = ui.painter();
     let text_left = cover_right + if compact { 10.0 } else { 14.0 };
     let dur_x = rect.right() - buttons_slot - if compact { 6.0 } else { 10.0 };
     let duration_gap = if compact { 44.0 } else { 56.0 };
     let clip = Rect::from_min_max(pos2(text_left, rect.top()), pos2((dur_x - duration_gap).max(text_left), rect.bottom()));
-    let clipped = painter.with_clip_rect(clip);
+    press_content(ui, k, pos2(text_left, rect.center().y), |ui| paint_row_title(ui, theme, (rect, clip), track, is_current));
+    press_content(ui, k, pos2(dur_x, rect.center().y), |ui| paint_row_duration(ui, theme, pos2(dur_x, rect.center().y), track));
+}
+
+/// Название и исполнитель в области `clip`; левый край текста совпадает с левым краем `clip`.
+fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &Track, is_current: bool) {
+    let p = &theme.palette;
+    let text_left = clip.left();
+    let clipped = ui.painter().with_clip_rect(clip);
     let title_color = if is_current { p.primary } else { p.on_surface };
     let title_offset = if theme.glass_active() { 9.0 } else { 11.0 };
     let caption_offset = if theme.glass_active() { 10.0 } else { 12.0 };
@@ -258,29 +271,33 @@ fn paint_row_text(
         FontId::proportional(theme.text_size(supporting_role)),
         p.on_surface_variant,
     );
+}
+
+/// Длительность трека; `at`: правый край её текста по середине строки.
+fn paint_row_duration(ui: &Ui, theme: &Theme, at: Pos2, track: &Track) {
     let time_size = if theme.glass_active() { 12.5 } else { theme.text_size(TextRole::LabelSmall) };
-    painter.text(
-        pos2(dur_x, rect.center().y),
+    ui.painter().text(
+        at,
         Align2::RIGHT_CENTER,
         fmt_time(track.duration_secs as u64),
         FontId::proportional(time_size),
-        p.on_surface_variant,
+        theme.palette.on_surface_variant,
     );
 }
 
 /// Кнопки у правого края строки: «три точки» (меню трека) и левее неё сердечко «Нравится» (`show_like`).
 /// Нажатия только просят приложение что-то сделать (`track_menu::request_menu`, `request_like`),
-/// само действие выполняется там.
-fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, show_like: bool, row_id: Id) {
+/// само действие выполняется там. `k`: сжатие при нажатии на строку, каждая кнопка сжимается вокруг своего центра.
+fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, (show_like, k): (bool, f32), row_id: Id) {
     let more_center = pos2(rect.right() - MORE_INSET_RIGHT - MORE_SIZE / 2.0, rect.center().y);
-    let more = place_in_row(ui, more_center, MORE_SIZE, |ui| icon_button(ui, theme, IconButton::new(Icon::MoreVertical, MORE_SIZE, "Ещё")));
+    let more = place_in_row(ui, (more_center, MORE_SIZE, k), |ui| icon_button(ui, theme, IconButton::new(Icon::MoreVertical, MORE_SIZE, "Ещё")));
     if more.clicked() {
         request_menu(ui.ctx(), track, MenuAnchor::Button(more.rect), row_id);
     }
     if show_like {
         let like_center = pos2(more_center.x - MORE_SIZE / 2.0 - LIKE_SIZE / 2.0, rect.center().y);
         let liked = is_liked(ui.ctx(), track);
-        if place_in_row(ui, like_center, LIKE_SIZE, |ui| like_button(ui, theme, liked, LIKE_SIZE)).clicked() {
+        if place_in_row(ui, (like_center, LIKE_SIZE, k), |ui| like_button(ui, theme, liked, LIKE_SIZE)).clicked() {
             request_like(ui.ctx(), track, row_id);
         }
     }
@@ -288,9 +305,10 @@ fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, show
 
 /// Кнопка внутри уже выделенной строки: как `buttons::place_at`, но курсор списка не сдвигается. Иначе видимая строка
 /// (с кнопками) и невидимая (без них) занимали бы разную высоту, и список дёргался бы при прокрутке.
-fn place_in_row<R>(ui: &mut Ui, center: Pos2, size: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// `(center, size, k)`: центр и сторона кнопки и сжатие строки при нажатии (кнопка сжимается вокруг своего центра).
+fn place_in_row<R>(ui: &mut Ui, (center, size, k): (Pos2, f32, f32), add: impl FnOnce(&mut Ui) -> R) -> R {
     let rect = Rect::from_center_size(center, Vec2::splat(size));
-    add(&mut ui.new_child(UiBuilder::new().max_rect(rect)))
+    press_content(ui, k, center, |ui| add(&mut ui.new_child(UiBuilder::new().max_rect(rect))))
 }
 
 /// Общая и для карточек полок (`home/media_card.rs`): у них та же подсветка обложки при наведении.

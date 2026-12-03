@@ -5,7 +5,7 @@
 use super::components::{ConfirmDialog, DialogChoice, NAME_MAX_CHARS, TextDialog, confirm_dialog, modal_card, text_dialog};
 use super::format::tracks_word;
 use super::ripple;
-use super::widgets::{ButtonKind, SegmentPos, collage_sample, dialog_button, playlist_cover, ripple_corner, segment_radius};
+use super::widgets::{ButtonKind, SegmentPos, collage_sample, dialog_button, playlist_cover, ripple_corner, segment_radius, snap_plate};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::{TextRole, Theme, with_alpha};
@@ -191,7 +191,7 @@ pub(crate) fn playlist_row(ui: &mut Ui, theme: &Theme, playlist: &Playlist, note
         None => egui::CornerRadius::same(theme.shape_radius(crate::theme::ShapeRole::Medium)),
     };
     if segment.is_some() {
-        ui.painter().rect_filled(rect, radius, p.surface_container_high);
+        ui.painter().rect_filled(snap_plate(ui, rect), radius, p.surface_container_high);
     }
     if !already {
         if resp.hovered() && !resp.is_pointer_button_down_on() {

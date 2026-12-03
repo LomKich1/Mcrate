@@ -3,7 +3,7 @@
 use egui::{Align, Layout, Rect, Response, RichText, Sense, Shape, Ui, Vec2, layers::ShapeIdx, pos2, vec2};
 
 use super::anim::spring_step;
-use super::widgets::{IconButton, NAV_PRESS, NavItem, cover_tile, icon_button, nav_item, squish};
+use super::widgets::{IconButton, NavItem, cover_tile, icon_button, nav_item, press_rect};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
@@ -112,7 +112,7 @@ fn paint_selection_pill(ui: &mut Ui, theme: &Theme, compact: bool, pill_slot: Sh
             // Liquid Glass: пилюля — настоящее стекло (эффекты мини-плеера, без заливки).
             // Кладём в слот ПОД пункты, чтобы иконка и текст оставались сверху.
             // Сжатие: при нажатии на выбранный пункт пилюля уменьшается тем же приёмом, что и кнопки.
-            let shrink = squish(ui, sel.id, &sel, target, NAV_PRESS, NAV_PRESS);
+            let shrink = press_rect(ui, sel.id, &sel, target);
             let kx = shrink.width() / target.width();
             let ky = shrink.height() / target.height();
             let pressed_rect = Rect::from_center_size(rect.center(), vec2(rect.width() * kx, rect.height() * ky));

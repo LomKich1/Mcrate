@@ -1,6 +1,6 @@
 //! Кнопки: иконочные и «пилюли» в Material 3 и Liquid Glass.
 
-use super::glide::press_button;
+use super::press::press_button;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple;

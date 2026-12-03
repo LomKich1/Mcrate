@@ -3,10 +3,12 @@
 //! скруглена со всех сторон. Только в теме Material 3, Liquid Glass рисует списки по-прежнему.
 
 use crate::theme::{ShapeRole, Theme};
-use egui::{Color32, CornerRadius, Rect, Shape, Ui};
+use egui::{Color32, CornerRadius, Rect, Shape, Ui, pos2};
 
-/// Зазор между плашками соседних строк.
-pub(crate) const SEGMENT_GAP: f32 = 2.1;
+/// Желаемый зазор между плашками соседних строк (логические пиксели). Настоящий зазор всегда целое число физических
+/// пикселей (`gap_pixels`): егуи привязывает каждый край прямоугольника к пикселю экрана независимо, и дробный зазор
+/// вроде 2,1 после округления выходил то в один пиксель, то в два, то в три в зависимости от позиции строки.
+pub(crate) const SEGMENT_GAP: f32 = 2.0;
 /// Радиус угла на стыке плашек.
 pub(crate) const SEGMENT_INNER_RADIUS: u8 = 4;
 
@@ -38,10 +40,50 @@ pub(crate) fn ripple_corner(radius: CornerRadius) -> f32 {
     f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se))
 }
 
-/// Плашка строки трека внутри её прямоугольника: уже по высоте на `SEGMENT_GAP`, поровну сверху и снизу. Зазор между
+/// Зазор между плашками в целых физических пикселях при `ppp` пикселей на логический (не меньше одного).
+fn gap_pixels(ppp: f32) -> f32 {
+    (SEGMENT_GAP * ppp).round().max(1.0)
+}
+
+/// Зазор между плашками для списков, где строки лежат одна под другой с отступом `item_spacing` (настройки,
+/// плейлисты): логический размер, который на экране занимает ровно целое число пикселей. Края строк при этом
+/// округляются каждый к ближайшему пикселю, и зазор остаётся одинаковым между любой парой соседей.
+pub(crate) fn segment_gap(ui: &Ui) -> f32 {
+    let ppp = ui.ctx().pixels_per_point();
+    gap_pixels(ppp) / ppp
+}
+
+/// Сдвиг перед округлением к пикселю, в физических пикселях. Край ровно на полпикселе (при масштабе вроде 1,1 так
+/// бывает у каждого десятого) из-за шума дробных чисел у двух соседних строк округлился бы в разные стороны, и зазор
+/// между ними стал бы на пиксель больше или меньше. Со сдвигом такие края всегда округляются вниз одинаково.
+const TIE_BIAS: f32 = 0.001;
+
+/// Ближайший пиксель экрана для края на `px` физических пикселях, полупиксель округляется вниз.
+fn snap_px(px: f32) -> f32 {
+    (px - TIE_BIAS).round()
+}
+
+/// Верх и низ плашки строки с краями `top`/`bottom` при `ppp`: каждый отступает от края строки на половину зазора и
+/// ложится на пиксель экрана. Стык двух строк общий, поэтому зазор между их плашками всегда ровно `gap_pixels`
+/// (сдвиг на половину зазора в обе стороны от одной точки после округления даёт целую разность при любой позиции).
+fn plate_edges(top: f32, bottom: f32, ppp: f32) -> (f32, f32) {
+    let half = gap_pixels(ppp) / 2.0;
+    (snap_px(top * ppp + half) / ppp, snap_px(bottom * ppp - half) / ppp)
+}
+
+/// Плашка строки, лежащей в списке с отступом `item_spacing = segment_gap`: верх и низ ложатся на пиксели экрана.
+/// Отступ целое число пикселей, поэтому зазор между плашками соседей остаётся одинаковым.
+pub(crate) fn snap_plate(ui: &Ui, rect: Rect) -> Rect {
+    let ppp = ui.ctx().pixels_per_point();
+    let (top, bottom) = (snap_px(rect.top() * ppp) / ppp, snap_px(rect.bottom() * ppp) / ppp);
+    Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), bottom.max(top)))
+}
+
+/// Плашка строки трека внутри её прямоугольника: уже по высоте на зазор, поровну сверху и снизу. Зазор между
 /// плашками так заложен в саму строку и не зависит от отступа между элементами `ui`, который в разных местах разный.
-pub(crate) fn track_plate(rect: Rect) -> Rect {
-    rect.shrink2(egui::vec2(0.0, SEGMENT_GAP / 2.0))
+pub(crate) fn track_plate(ui: &Ui, rect: Rect) -> Rect {
+    let (top, bottom) = plate_edges(rect.top(), rect.bottom(), ui.ctx().pixels_per_point());
+    Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), bottom.max(top)))
 }
 
 /// Настраивает отступ между строками списка треков. Вызывать один раз для `ui` списка и до `rows_in_view`: он считает
@@ -79,6 +121,69 @@ mod tests {
         assert_eq!((first.nw, first.ne, first.sw, first.se), (OUTER, OUTER, SEGMENT_INNER_RADIUS, SEGMENT_INNER_RADIUS));
         assert_eq!(middle, CornerRadius::same(SEGMENT_INNER_RADIUS));
         assert_eq!((last.nw, last.ne, last.sw, last.se), (SEGMENT_INNER_RADIUS, SEGMENT_INNER_RADIUS, OUTER, OUTER));
+    }
+
+    const SCALES: [f32; 8] = [1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0];
+
+    #[test]
+    fn gap_is_a_whole_number_of_screen_pixels() {
+        for ppp in SCALES {
+            let pixels = gap_pixels(ppp);
+            assert_eq!(pixels, pixels.round(), "ppp {ppp}");
+            assert!(pixels >= 1.0, "зазор не должен исчезать при ppp {ppp}");
+        }
+        assert_eq!(gap_pixels(1.0), 2.0);
+    }
+
+    #[test]
+    fn track_plates_leave_the_same_gap_wherever_the_row_is() {
+        // Строки высотой 56 на любой дробной позиции прокрутки и при любом масштабе: зазор между плашками один и тот же.
+        for ppp in SCALES {
+            let want = gap_pixels(ppp);
+            for start in 0..40 {
+                let y0 = start as f32 * 0.37 + 13.0;
+                for row in 0..30 {
+                    let seam = y0 + 56.0 * row as f32 + 56.0;
+                    let (_, bottom) = plate_edges(seam - 56.0, seam, ppp);
+                    let (next_top, _) = plate_edges(seam, seam + 56.0, ppp);
+                    let gap = (next_top - bottom) * ppp;
+                    assert!((gap - want).abs() < 1e-2, "ppp {ppp}, y0 {y0}, строка {row}: зазор {gap} px вместо {want}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spaced_rows_leave_the_same_gap_wherever_the_row_is() {
+        // Строки с отступом `item_spacing` (настройки): egui округляет каждый край к пикселю сам, зазор остаётся целым.
+        for ppp in SCALES {
+            let spacing = gap_pixels(ppp) / ppp;
+            for start in 0..40 {
+                let y0 = start as f32 * 0.37 + 13.0;
+                for row in 0..30 {
+                    let bottom = y0 + (56.0 + spacing) * row as f32 + 56.0;
+                    let next_top = bottom + spacing;
+                    let gap = snap_px(next_top * ppp) - snap_px(bottom * ppp);
+                    assert!((gap - gap_pixels(ppp)).abs() < 1e-3, "ppp {ppp}, y0 {y0}, строка {row}: зазор {gap}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_pixel_edges_round_the_same_way_despite_float_noise() {
+        // Край ровно на полпикселе и тот же край с шумом в последнем знаке округляются одинаково.
+        for noise in [-1e-5_f32, 0.0, 1e-5] {
+            assert_eq!(snap_px(139.5 + noise), 139.0);
+        }
+        assert_eq!(snap_px(140.0), 140.0);
+        assert_eq!(snap_px(140.6), 141.0);
+    }
+
+    #[test]
+    fn plate_never_turns_inside_out() {
+        let (top, bottom) = plate_edges(10.0, 10.5, 1.0);
+        assert!(bottom.max(top) >= top);
     }
 
     #[test]

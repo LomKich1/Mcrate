@@ -5,6 +5,7 @@ use async_trait::async_trait; // макрос, который разрешает
 use std::path::PathBuf;
 use thiserror::Error; // макрос для удобного описания ошибок // PathBuf = путь к файлу (владеющий, как String для текста)
 pub mod downloads; // метаданные скачанных онлайн-треков
+pub mod genres; // кэш жанров треков и состояние «жанр неизвестен»
 pub mod history; // история прослушивания на диске
 pub mod likes; // понравившиеся треки на диске
 pub mod meta; // автор, альбом и жанр трека
@@ -15,6 +16,7 @@ pub mod secrets; // секреты (токены) в хранилище сист
 pub mod subscriptions; // подписки на авторов
 mod track_codec; // запись трека строкой и атомарная запись файла (общее для history/likes/playlists)
 pub use downloads::Downloads;
+pub use genres::{GenreCache, GenreState};
 pub use history::{HISTORY_MAX, History};
 pub use likes::Likes;
 pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};

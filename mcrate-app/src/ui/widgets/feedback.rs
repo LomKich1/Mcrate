@@ -1,6 +1,6 @@
 //! Обратная связь пользователю: снэкбар, баннер ошибки и индикатор загрузки.
 
-use super::glide::press_button;
+use super::press::press_button;
 use super::loading_indicator::M3ELoadingIndicator;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme};

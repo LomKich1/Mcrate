@@ -5,7 +5,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{TextRole, Theme, with_alpha};
 use crate::ui::metrics::{MENU_CORNER, NAV_ROW_H};
 use crate::ui::ripple::{LayerArea, press_sparkles};
-use crate::ui::widgets::{glide_begin, squish};
+use crate::ui::widgets::{glide_begin, press_rect};
 use egui::{CornerRadius, CursorIcon, FontId, Margin, Sense, Ui, pos2, vec2};
 
 /// Скругление волны нажатия на строке Liquid Glass.
@@ -62,8 +62,8 @@ pub(in crate::ui) fn nav_list(ui: &mut Ui, theme: &Theme, rows: &[(View, &str, S
 /// Строка внутри тонального блока Material 3: название и подпись. Волну нажатия рисует `nav_list`.
 fn m3_nav_row(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), NAV_ROW_H), Sense::click());
-    // Продавливание при нажатии, те же параметры, что у строки трека (`track_row`).
-    let rect = squish(ui, resp.id, &resp, rect, 0.015, 0.07);
+    // Продавливание при нажатии: та же глубина в px, что у всех элементов (`widgets/press.rs`).
+    let rect = press_rect(ui, resp.id, &resp, rect);
     let painter = ui.painter();
     let fg = theme.on_tonal();
     // 20 px от края, как у текста кнопки выбора темы.
@@ -83,7 +83,7 @@ fn m3_nav_row(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str) -> egui::
 fn glass_nav_row(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, width: f32, chevron: bool) -> egui::Response {
     let p = &theme.palette;
     let (base_rect, resp) = ui.allocate_exact_size(vec2(width, NAV_ROW_H), Sense::click());
-    let rect = squish(ui, resp.id, &resp, base_rect, 0.015, 0.07);
+    let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
     painter.text(
         pos2(rect.left() + 18.0, rect.center().y - 10.0),

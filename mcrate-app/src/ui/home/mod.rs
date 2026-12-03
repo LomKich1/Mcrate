@@ -96,7 +96,8 @@ impl McrateApp {
         let mut child = ui.new_child(
             UiBuilder::new().id_salt(("home_body", body as u8)).max_rect(rect.translate(vec2(0.0, pose.dy))).layout(*ui.layout()),
         );
-        child.set_opacity(pose.alpha);
+        // `multiply_opacity`, не `set_opacity`: второй затирает прозрачность родителя, и fade перехода между экранами пропадал бы.
+        child.multiply_opacity(pose.alpha);
         match body {
             Body::Home => self.home_content(&mut child, theme),
             Body::Search => self.home_search_results(&mut child, theme),

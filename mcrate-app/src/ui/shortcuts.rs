@@ -3,8 +3,8 @@
 //!
 //! | Что нажали                                   | Что происходит                                    |
 //! |----------------------------------------------|---------------------------------------------------|
-//! | кнопка мыши «Назад» (4), Alt+←, клавиша «Назад» | на предыдущий экран (история, см. `nav_history`)  |
-//! | кнопка мыши «Вперёд» (5), Alt+→, клавиша «Вперёд» | на следующий экран                              |
+//! | кнопка мыши «Назад» (4), Alt+←, клавиша «Назад» | на уровень выше (см. `nav_history`)            |
+//! | кнопка мыши «Вперёд» (5), Alt+→, клавиша «Вперёд» | туда, откуда ушли «назад»                     |
 //! | Esc                                          | то же, что «Назад»; сначала закрывает окна и меню |
 //! | зажатая средняя кнопка мыши                  | прокрутка как в браузере, см. `autoscroll`        |
 //! | Пробел, клавиша Play/Pause                   | пауза / играть                                    |
@@ -26,11 +26,11 @@ use crate::ui::nav_history::Place;
 /// Что просит сделать нажатая клавиша или кнопка мыши.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Shortcut {
-    /// Шаг назад по истории экранов.
+    /// «Назад»: на уровень выше (из подэкрана в его раздел, из раздела на главный).
     Back,
-    /// Шаг вперёд по истории экранов.
+    /// «Вперёд»: туда, откуда ушли шагом «назад».
     Forward,
-    /// Esc: выйти с экрана (шаг назад). Отдельно от `Back`, потому что у него свои условия (см. `InputGuard`).
+    /// Esc: выйти с экрана (на уровень выше). Отдельно от `Back`, потому что у него свои условия (см. `InputGuard`).
     Escape,
     TogglePause,
     /// Клавиша Stop: ставит на паузу, но не запускает играть.
@@ -153,7 +153,7 @@ impl McrateApp {
             // Поиск не отдельный экран, а состояние главной: первым делом «назад» и Esc закрывают его.
             Shortcut::Back | Shortcut::Escape => {
                 if !self.close_home_search() {
-                    self.navigate_back();
+                    self.navigate_up();
                 }
             }
             Shortcut::Forward => self.navigate_forward(),
@@ -174,15 +174,15 @@ impl McrateApp {
         self.nav.observe(Place::new(self.view, self.open_playlist));
     }
 
-    /// Шаг назад по истории экранов (кнопка мыши 4, Alt+←, Esc).
-    pub(crate) fn navigate_back(&mut self) {
+    /// «Назад» (кнопка мыши 4, Alt+←, Esc): на уровень выше. С главного ничего не делает.
+    pub(crate) fn navigate_up(&mut self) {
         let ctl = &self.ctl;
-        if let Some(place) = self.nav.back(|p| place_exists(ctl, p)) {
+        if let Some(place) = self.nav.go_up(|p| place_exists(ctl, p)) {
             self.open_place(place);
         }
     }
 
-    /// Шаг вперёд по истории экранов (кнопка мыши 5, Alt+→).
+    /// «Вперёд» (кнопка мыши 5, Alt+→): на место, которое покинули шагом «назад».
     pub(crate) fn navigate_forward(&mut self) {
         let ctl = &self.ctl;
         if let Some(place) = self.nav.forward(|p| place_exists(ctl, p)) {
