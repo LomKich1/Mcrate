@@ -1,4 +1,4 @@
-//! Экран автора: шапка (аватар, сведения, «Слушать» и «Перемешать»), популярное, альбомы и все треки.
+//! Экран автора: шапка (аватар, сведения, «Слушать», «Перемешать» и «Подписаться»), популярное, альбомы и все треки.
 //!
 //! Один экран для всех источников. Данные приходят из `mcrate_providers::ArtistPages` (см. `Controller::open_artist_page`):
 //! у автора сервиса это ответы сервиса по частям, у своих файлов и у сервиса без ответа это треки, которые приложение
@@ -14,8 +14,8 @@ use mcrate_providers::{ArtistPage, Part, Problem};
 
 use super::components::{same_track_as, track_list};
 use super::format::followers_text;
-use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
 use super::home::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
+use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
 use super::playlists::tracks_count_text;
 use super::widgets::{ButtonKind, IconButton, apply_list_gap, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover};
 use crate::app::{McrateApp, View};
@@ -82,6 +82,8 @@ enum ArtistAction {
     Shuffle(ListKind),
     SelectSection(ArtistSection),
     Album(AlbumRef),
+    /// Переключить подписку на автора (звать `Controller::toggle_subscription` после кадра).
+    ToggleFollow(ArtistRef),
     Retry,
 }
 
@@ -106,6 +108,8 @@ impl McrateApp {
     fn artist_screen(&self, ui: &mut Ui, theme: &Theme, artist: &ArtistRef) -> (bool, Option<ArtistAction>) {
         let (mut back, mut action) = (false, None);
         let Some(page) = self.ctl.artist_page() else { return (back, action) };
+        // Состояние подписки читаем до отрисовки: внутри замыканий `ui` держим только `bool`, а не `self.ctl`.
+        let is_subscribed = self.ctl.is_subscribed(artist);
         centered_column(ui, f32::INFINITY, |ui| {
             // Место под строку навигации остаётся постоянным; её содержимое меняется после схлопывания большой шапки.
             let (sticky_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_HEADER_HEIGHT), Sense::hover());
@@ -118,7 +122,7 @@ impl McrateApp {
             let output = pane_scroll(ui, self.bleed.below_header(), scroll, |area, ui| {
                 area.show(ui, |ui| {
                     let header_top = ui.cursor().top();
-                    action = artist_head(ui, theme, page);
+                    action = artist_head(ui, theme, page, is_subscribed);
                     ui.add_space(HEAD_TABS_GAP);
                     action = artist_tabs(ui, theme, self.artist_section).or(action.take());
                     ui.add_space(TABS_CONTENT_GAP);
@@ -156,6 +160,7 @@ impl McrateApp {
             }
             ArtistAction::Album(album) => self.open_album(album),
             ArtistAction::SelectSection(section) => self.artist_section = section,
+            ArtistAction::ToggleFollow(artist) => self.ctl.toggle_subscription(&artist),
             ArtistAction::Retry => self.ctl.reload_artist_page(),
         }
     }
@@ -177,24 +182,20 @@ impl McrateApp {
             ArtistSection::All => match &page.tracks {
                 Part::Ready(tracks) if !tracks.is_empty() => {
                     section_title(ui, theme, "Все треки", Some(tracks.len()));
-                    action = self.artist_track_rows(ui, theme, tracks, "artist_all").map(|i| ArtistAction::Play(ListKind::All, i)).or(action);
+                    action =
+                        self.artist_track_rows(ui, theme, tracks, "artist_all").map(|i| ArtistAction::Play(ListKind::All, i)).or(action);
                 }
                 Part::Ready(_) => section_message(ui, theme, "Треков пока нет."),
                 part => {
-                    action = section_part_status(
-                        ui,
-                        theme,
-                        part,
-                        "Для этого автора нет доступных треков.",
-                        "Треки пока не найдены",
-                    )
-                    .or(action);
+                    action =
+                        section_part_status(ui, theme, part, "Для этого автора нет доступных треков.", "Треки пока не найдены").or(action);
                 }
             },
             ArtistSection::Popular => match &page.top {
                 Part::Ready(tracks) if !tracks.is_empty() => {
                     section_title(ui, theme, "Популярные треки", Some(tracks.len()));
-                    action = self.artist_track_rows(ui, theme, tracks, "artist_top").map(|i| ArtistAction::Play(ListKind::Top, i)).or(action);
+                    action =
+                        self.artist_track_rows(ui, theme, tracks, "artist_top").map(|i| ArtistAction::Play(ListKind::Top, i)).or(action);
                 }
                 Part::Ready(_) => section_message(ui, theme, "Популярных треков пока нет."),
                 part => {
@@ -286,11 +287,7 @@ fn compact_artist_details(ui: &mut Ui, theme: &Theme, page: &ArtistPage) {
 /// Прогресс превращения закреплённого заголовка в компактную шапку привязан к прокрутке.
 fn compact_header_progress(offset: f32, start: f32, reduce_motion: bool) -> f32 {
     let progress = ((offset - start) / COMPACT_HEADER_REVEAL_DISTANCE).clamp(0.0, 1.0);
-    if reduce_motion {
-        if progress >= 0.5 { 1.0 } else { 0.0 }
-    } else {
-        ease_in_out(progress)
-    }
+    if reduce_motion { if progress >= 0.5 { 1.0 } else { 0.0 } } else { ease_in_out(progress) }
 }
 
 /// Анимация индикатора: прямоугольники позволяют плавно менять и положение, и ширину линии.
@@ -304,12 +301,7 @@ struct TabIndicatorAnimation {
 
 impl Default for TabIndicatorAnimation {
     fn default() -> Self {
-        Self {
-            from: Rect::NOTHING,
-            to: Rect::NOTHING,
-            started_at: 0.0,
-            target_index: 0,
-        }
+        Self { from: Rect::NOTHING, to: Rect::NOTHING, started_at: 0.0, target_index: 0 }
     }
 }
 
@@ -414,26 +406,14 @@ fn interpolate_rect(from: Rect, to: Rect, progress: f32) -> Rect {
 /// Отрисовка вкладки Liquid Glass: спокойный текст без M3-заливки.
 fn paint_artist_tab_glass(ui: &Ui, theme: &Theme, response: &egui::Response, rect: Rect, label: &str, active: bool) {
     let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(theme.text_size(TextRole::TitleMedium)),
-        color,
-    );
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(theme.text_size(TextRole::TitleMedium)), color);
 }
 
 /// Отрисовка вкладки Material 3: слой нажатия и текст.
 fn paint_artist_tab_material3(ui: &Ui, theme: &Theme, response: &egui::Response, rect: Rect, label: &str, active: bool) {
     let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
     crate::ui::ripple::state_layer(ui, theme, ui.painter(), response, rect, TAB_RIPPLE_RADIUS);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(theme.text_size(TextRole::TitleMedium)),
-        color,
-    );
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(theme.text_size(TextRole::TitleMedium)), color);
 }
 
 /// Короткое состояние пустого раздела без отдельной карточки.
@@ -443,13 +423,7 @@ fn section_message(ui: &mut Ui, theme: &Theme, message: &str) {
 }
 
 /// Отображает состояние части страницы, которую ещё грузят, которую источник не поддерживает или которая завершилась ошибкой.
-fn section_part_status<T>(
-    ui: &mut Ui,
-    theme: &Theme,
-    part: &Part<T>,
-    unsupported: &str,
-    empty: &str,
-) -> Option<ArtistAction> {
+fn section_part_status<T>(ui: &mut Ui, theme: &Theme, part: &Part<T>, unsupported: &str, empty: &str) -> Option<ArtistAction> {
     match part {
         Part::Loading => {
             ui.vertical_centered(|ui| {
@@ -468,17 +442,14 @@ fn section_part_status<T>(
         }
         Part::Failed(error) => {
             section_message(ui, theme, &format!("Не удалось загрузить раздел: {error}"));
-            if pill_button(ui, theme, "Повторить", None, ButtonKind::Tonal).clicked() {
-                Some(ArtistAction::Retry)
-            } else {
-                None
-            }
+            if pill_button(ui, theme, "Повторить", None, ButtonKind::Tonal).clicked() { Some(ArtistAction::Retry) } else { None }
         }
     }
 }
 
-/// Шапка: круглый аватар, строка сведений и кнопки воспроизведения.
-fn artist_head(ui: &mut Ui, theme: &Theme, page: &ArtistPage) -> Option<ArtistAction> {
+/// Шапка: круглый аватар, строка сведений, кнопки воспроизведения и подписки.
+/// `is_subscribed`: локальное состояние подписки (источник — `Controller::is_subscribed`).
+fn artist_head(ui: &mut Ui, theme: &Theme, page: &ArtistPage, is_subscribed: bool) -> Option<ArtistAction> {
     let mut action = None;
     let playable = main_list(page);
     ui.horizontal(|ui| {
@@ -500,6 +471,17 @@ fn artist_head(ui: &mut Ui, theme: &Theme, page: &ArtistPage) -> Option<ArtistAc
                         }
                     }
                 });
+                // Подписка сейчас есть только у SoundCloud и только когда сервис знает id автора.
+                if page.artist.provider == ProviderKind::SoundCloud && page.artist.id.is_some() {
+                    let (label, kind) = if is_subscribed {
+                        ("Вы подписаны", ButtonKind::Tonal)
+                    } else {
+                        ("Подписаться", ButtonKind::Outlined)
+                    };
+                    if pill_button(ui, theme, label, None, kind).clicked() {
+                        action = Some(ArtistAction::ToggleFollow(page.artist.clone()));
+                    }
+                }
             });
         });
     });
