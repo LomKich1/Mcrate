@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use super::anim::{EMPHASIZED_DECELERATE, cubic_bezier};
 use super::ripple;
-use super::widgets::press_button;
+use super::widgets::{ButtonKind, dialog_button, press_button};
+use crate::account::AccountState;
 use crate::app::McrateApp;
+use crate::ui::components::{DialogChoice, TokenDialog, token_dialog};
 use crate::icons::{self, Icon};
 use crate::theme::{TextRole, Theme, glass};
 
@@ -58,6 +60,13 @@ pub(crate) enum Source {
 pub(crate) struct Message {
     source: Source,
     text: String,
+    action: Option<ToastAction>,
+}
+
+/// Действие, которое toast передаёт основному циклу приложения.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ToastAction {
+    PasteToken,
 }
 
 impl Message {
@@ -113,8 +122,25 @@ impl ToastState {
 }
 
 impl McrateApp {
+    /// Убирает непрочитанные сообщения, когда пользователь отключил всплывающие уведомления.
+    /// Вызывается и из фонового прохода, где UI и сам toast не рисуются.
+    pub(crate) fn discard_pending_toasts_if_disabled(&mut self) -> bool {
+        if self.prefs.notifications {
+            return false;
+        }
+        self.ctl.status = None;
+        self.ctl.download_status = None;
+        self.toast = ToastState::default();
+        true
+    }
+
     /// Сообщение над мини-плеером `bar`. Зовётся из основного прохода кадра (не из страницы стекла).
     pub(crate) fn show_toast(&mut self, ctx: &Context, theme: &Theme, bar: Rect) {
+        // Не запускаем ни вход, ни выход анимации. Сами сообщения удаляются также в background_logic,
+        // поскольку скрытое окно не вызывает этот метод.
+        if self.discard_pending_toasts_if_disabled() {
+            return;
+        }
         let wanted = self.wanted_toast();
         let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
         if self.toast.step(wanted, now, dt, theme.settings.reduce_motion) {
@@ -139,13 +165,64 @@ impl McrateApp {
                 toast_card(ui, theme, &message, width)
             });
         self.toast.height = area.response.rect.height();
-        self.expire_toast(ctx, &message, area.inner, area.response.contains_pointer(), now);
+        let (closed, action) = area.inner;
+        self.expire_toast(ctx, &message, closed || action.is_some(), area.response.contains_pointer(), now);
+        if action == Some(ToastAction::PasteToken) {
+            self.ctl.soundcloud_robot_check_prompt_opened();
+            self.robot_token_dialog = true;
+        }
+    }
+
+    /// Окно ручного восстановления авторизации, открываемое действием из toast.
+    pub(crate) fn show_robot_token_dialog(&mut self, ctx: &Context, theme: &Theme) {
+        if !self.robot_token_dialog {
+            return;
+        }
+        // Сам по себе SignedIn не означает, что восстановление завершено:
+        // при CAPTCHA прежний токен и состояние аккаунта могут оставаться активными.
+        // Закрываем окно только после успешного входа, запущенного из этого диалога.
+        if self.robot_token_sign_in_pending && matches!(self.ctl.soundcloud_state(), AccountState::SignedIn { .. }) {
+            self.robot_token_sign_in_pending = false;
+            self.robot_token_dialog = false;
+            self.robot_token_text.clear();
+            return;
+        }
+
+        let error = self.ctl.soundcloud_error().map(str::to_owned);
+        let spec = TokenDialog {
+            key: "soundcloud_robot_token",
+            title: "Авторизация SoundCloud",
+            instructions: "Скопируйте заголовок Authorization или cookies из DevTools на soundcloud.com (Network → api-v2.soundcloud.com).",
+            hint: "Authorization или oauth_token",
+            error: error.as_deref(),
+            busy: matches!(self.ctl.soundcloud_state(), AccountState::Checking),
+            confirm_label: "Сохранить",
+        };
+        match token_dialog(ctx, theme, &spec, &mut self.robot_token_text) {
+            Some(DialogChoice::Confirm) => {
+                self.robot_token_sign_in_pending = true;
+                self.ctl.soundcloud_sign_in(&self.robot_token_text);
+            }
+            Some(DialogChoice::Cancel) => {
+                self.ctl.soundcloud_dismiss_error();
+                self.robot_token_dialog = false;
+                self.robot_token_text.clear();
+                self.robot_token_sign_in_pending = false;
+            }
+            None => {}
+        }
     }
 
     /// Какое сообщение должно быть на экране: сначала про загрузку, затем общее.
     fn wanted_toast(&self) -> Option<Message> {
-        let download = self.ctl.download_status.clone().map(|text| Message { source: Source::Download, text });
-        download.or_else(|| self.ctl.status.clone().map(|text| Message { source: Source::Status, text }))
+        let download = self.ctl.download_status.clone().map(|text| Message { source: Source::Download, text, action: None });
+        download.or_else(|| {
+            self.ctl.status.clone().map(|text| Message {
+                source: Source::Status,
+                text,
+                action: self.ctl.soundcloud_robot_check_required().then_some(ToastAction::PasteToken),
+            })
+        })
     }
 
     /// Убирает сообщение по кнопке или по истечении времени.
@@ -170,8 +247,9 @@ impl McrateApp {
     }
 }
 
-/// Карточка сообщения: значок, заголовок с подробностями и кнопка «Закрыть». `true`: нажали «Закрыть».
-fn toast_card(ui: &mut Ui, theme: &Theme, message: &Message, width: f32) -> bool {
+/// Карточка сообщения: значок, текст, дополнительное действие и кнопка «Закрыть».
+/// Возвращает закрытие и выбранное действие.
+fn toast_card(ui: &mut Ui, theme: &Theme, message: &Message, width: f32) -> (bool, Option<ToastAction>) {
     let p = &theme.palette;
     let glassy = theme.glass_active();
     let slot = ui.painter().add(Shape::Noop);
@@ -182,26 +260,38 @@ fn toast_card(ui: &mut Ui, theme: &Theme, message: &Message, width: f32) -> bool
         frame.fill(p.surface_container_high).stroke(Stroke::new(1.0, p.on_surface.gamma_multiply(0.10))).shadow(ui.visuals().popup_shadow)
     };
     let shown = frame.show(ui, |ui| {
-        let inner_w = width - f32::from(PAD.0) * 2.0;
-        let text_w = inner_w - BADGE - CLOSE - SPACING * 2.0;
-        let (title, detail) = message.parts();
-        let title = wrapped(ui, title, FontId::proportional(theme.text_size(TextRole::BodyMedium)), p.on_surface, text_w);
-        let small = FontId::proportional(theme.text_size(TextRole::BodySmall));
-        let detail = detail.map(|d| wrapped(ui, d, small, p.on_surface_variant, text_w));
-        let text_h = title.size().y + detail.as_ref().map_or(0.0, |d| LINE_GAP + d.size().y);
-        let (rect, response) = ui.allocate_exact_size(vec2(inner_w, text_h.max(BADGE)), Sense::hover());
-
-        paint_badge(ui, theme, pos2(rect.left() + BADGE / 2.0, rect.center().y), message.is_error());
-        let x = rect.left() + BADGE + SPACING;
-        let y = rect.center().y - text_h / 2.0;
-        let title_h = title.size().y;
-        ui.painter().galley(pos2(x, y), title, p.on_surface);
-        if let Some(detail) = detail {
-            ui.painter().galley(pos2(x, y + title_h + LINE_GAP), detail, p.on_surface_variant);
-        }
-        response.on_hover_text(&message.text);
-        let close = Rect::from_center_size(pos2(rect.right() - CLOSE / 2.0, rect.center().y), vec2(CLOSE, CLOSE));
-        close_button(ui, theme, close)
+        ui.vertical(|ui| {
+            let inner_w = width - f32::from(PAD.0) * 2.0;
+            let text_w = inner_w - BADGE - CLOSE - SPACING * 2.0;
+            let (title, detail) = message.parts();
+            let title = wrapped(ui, title, FontId::proportional(theme.text_size(TextRole::BodyMedium)), p.on_surface, text_w);
+            let small = FontId::proportional(theme.text_size(TextRole::BodySmall));
+            let detail = detail.map(|d| wrapped(ui, d, small, p.on_surface_variant, text_w));
+            let text_h = title.size().y + detail.as_ref().map_or(0.0, |d| LINE_GAP + d.size().y);
+            let closed = ui.horizontal(|ui| {
+                let content_w = inner_w - CLOSE - SPACING;
+                let (rect, response) = ui.allocate_exact_size(vec2(content_w, text_h.max(BADGE)), Sense::hover());
+                paint_badge(ui, theme, pos2(rect.left() + BADGE / 2.0, rect.center().y), message.is_error());
+                let x = rect.left() + BADGE + SPACING;
+                let y = rect.center().y - text_h / 2.0;
+                let title_h = title.size().y;
+                ui.painter().galley(pos2(x, y), title, p.on_surface);
+                if let Some(detail) = detail {
+                    ui.painter().galley(pos2(x, y + title_h + LINE_GAP), detail, p.on_surface_variant);
+                }
+                response.on_hover_text(&message.text);
+                let (close_rect, _) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::hover());
+                close_button(ui, theme, close_rect)
+            }).inner;
+            let action = if message.action.is_some() {
+                ui.add_space(8.0);
+                dialog_button(ui, theme, "Вставить токен", None, ButtonKind::Tonal).clicked()
+                    .then_some(ToastAction::PasteToken)
+            } else {
+                None
+            };
+            (closed, action)
+        }).inner
     });
     if glassy {
         glass::paint_floating(ui, theme, slot, shown.response.rect, f32::from(RADIUS));
@@ -245,7 +335,7 @@ mod tests {
     use super::*;
 
     fn message(text: &str) -> Message {
-        Message { source: Source::Status, text: text.into() }
+        Message { source: Source::Status, text: text.into(), action: None }
     }
 
     fn run(state: &mut ToastState, wanted: Option<&str>, frames: usize) {

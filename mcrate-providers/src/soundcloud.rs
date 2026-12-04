@@ -232,7 +232,7 @@ impl SoundCloudProvider {
             let status = resp.status();
             let body = resp.text().await.map_err(net_err)?;
             // Проверяем раньше повтора: client_id тут ни при чём, а лишние запросы только усиливают подозрения антибота.
-            if status.as_u16() == 403 && is_bot_check(&body) {
+            if is_bot_check_response(status.as_u16(), &body) {
                 eprintln!("SoundCloud: антибот требует капчу на {}", url.path());
                 return Err(ProviderError::BotCheck);
             }
@@ -373,9 +373,26 @@ impl SoundCloudProvider {
     }
 }
 
-/// Отказ антибота (DataDome): вместо ответа API приходит адрес страницы с капчей.
+/// Проверяет только те статусы, под которыми SoundCloud обычно маскирует проверку.
+fn is_bot_check_response(status: u16, body: &str) -> bool {
+    matches!(status, 403 | 404) && is_bot_check(body)
+}
+
+/// Отказ антибота (DataDome/Cloudflare): вместо ответа API приходит страница проверки.
 fn is_bot_check(body: &str) -> bool {
-    body.contains("captcha-delivery.com")
+    let body = body.to_ascii_lowercase();
+    [
+        "captcha-delivery.com",
+        "datadome",
+        "cloudflare",
+        "cf-chl-",
+        "challenge-platform",
+        "verify you are human",
+        "are you a robot",
+        "captcha",
+    ]
+    .iter()
+    .any(|marker| body.contains(marker))
 }
 
 #[async_trait]
@@ -411,18 +428,26 @@ impl MusicProvider for SoundCloudProvider {
         Ok(if chosen.protocol == "hls" { StreamSource::HlsPlaylist(url) } else { StreamSource::DirectUrl(url) })
     }
 
-    /// НЕОФИЦИАЛЬНО: путь `PUT/DELETE /users/{я}/track_likes/{трек}` взят из того, что делает сайт, и не проверен
-    /// на живом аккаунте. Если SoundCloud его изменил, вернётся ошибка сети с кодом, а не тихий успех.
+    /// Ставит или снимает лайк через документированный SoundCloud API.
+    /// В отличие от прежнего неподтверждённого `/users/{me}/track_likes/{id}`, API использует
+    /// `/likes/tracks/{id}`: POST для лайка и DELETE для снятия.
     async fn set_like(&self, track: &Track, liked: bool) -> ProviderResult<()> {
         if track.provider != ProviderKind::SoundCloud {
             return Err(ProviderError::Unsupported);
         }
         let track_id = numeric_id(&track.id)?;
-        let me = self.account_id().await?; // без входа сразу NotAuthorized, без единого запроса
         let token = self.token.lock().unwrap().clone().ok_or(ProviderError::NotAuthorized)?;
-        let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
-        // Тело ответа не разбираем: нужно только «получилось».
-        self.request_text(method, &self.api(&format!("/users/{me}/track_likes/{track_id}")), &[], Some(&token)).await.map(|_| ())
+        let method = if liked { reqwest::Method::POST } else { reqwest::Method::DELETE };
+
+        // Для рабочего провайдера используем официальный API host. В тестах сохраняем подменённый api_base.
+        let likes_base = if self.api_base == API_BASE {
+            "https://api.soundcloud.com".to_string()
+        } else {
+            self.api_base.clone()
+        };
+        let track_urn = format!("soundcloud:tracks:{track_id}");
+        let url = format!("{likes_base}/likes/tracks/{track_urn}");
+        self.request_text(method, &url, &[], Some(&token)).await.map(|_| ())
     }
 
     /// НЕОФИЦИАЛЬНО: `GET /users/{я}/track_likes` (как у сайта, не проверено на живом аккаунте). Элементы списка
@@ -558,17 +583,41 @@ fn set_client_id(url: &mut Url, id: &str) {
     pairs.append_pair("client_id", id);
 }
 
-/// Приводит вставленный пользователем токен к чистому виду: без пробелов, кавычек и приставки `OAuth `.
-/// `None`, если после этого не осталось ничего похожего на токен.
+/// Извлекает токен из Authorization, Bearer, голой строки или cookies и возвращает только его значение.
+/// `None`, если токен не найден или содержит недопустимые символы.
 fn normalize_token(raw: &str) -> Option<String> {
-    let t = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-    // Приставка `OAuth` (как в заголовке запроса) отбрасывается, если за ней пробел или конец строки: «OAuth» одно не токен.
-    let t = match t.get(..5) {
-        Some(head) if head.eq_ignore_ascii_case("oauth") && t[5..].chars().next().is_none_or(char::is_whitespace) => t[5..].trim(),
-        _ => t,
-    };
-    let valid = !t.is_empty() && t.len() <= TOKEN_MAX_LEN && t.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
-    valid.then(|| t.to_string())
+    let mut value = raw.trim();
+
+    // Разрешаем вставить целиком строку заголовка из DevTools.
+    if let Some((name, content)) = value.split_once(':')
+        && (name.trim().eq_ignore_ascii_case("authorization") || name.trim().eq_ignore_ascii_case("cookie"))
+    {
+        value = content.trim();
+    }
+
+    // Из cookie берём только oauth_token, не отправляя остальные cookies провайдеру.
+    if value.contains('=') && !value.to_ascii_lowercase().starts_with("oauth ") && !value.to_ascii_lowercase().starts_with("bearer ") {
+        if let Some(cookie) = value.split(';').find_map(|part| {
+            let (name, value) = part.trim().split_once('=')?;
+            name.trim().eq_ignore_ascii_case("oauth_token").then_some(value.trim())
+        }) {
+            value = cookie;
+        }
+    }
+
+    value = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if value.eq_ignore_ascii_case("oauth") || value.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let (scheme, rest) = value.split_once(char::is_whitespace).unwrap_or(("", value));
+    if scheme.eq_ignore_ascii_case("oauth") || scheme.eq_ignore_ascii_case("bearer") {
+        value = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    }
+
+    let valid = !value.is_empty()
+        && value.len() <= TOKEN_MAX_LEN
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
+    valid.then(|| value.to_string())
 }
 
 /// Почему `normalize_token` отверг строку, без самого токена: длина, число недопустимых символов, есть ли не-ASCII.
@@ -1226,6 +1275,17 @@ mod tests {
     }
 
     #[test]
+    fn bot_check_detector_recognizes_datadome_and_cloudflare_markers() {
+        assert!(is_bot_check(r#"{"url":"https://geo.captcha-delivery.com/captcha/?cid=fake"}"#));
+        assert!(is_bot_check("<html>cf-chl- challenge-platform</html>"));
+        assert!(is_bot_check("DataDome verification"));
+        assert!(!is_bot_check(r#"{"error":"not found"}"#));
+        assert!(is_bot_check_response(403, "cloudflare challenge"));
+        assert!(is_bot_check_response(404, "captcha required"));
+        assert!(!is_bot_check_response(404, "ordinary not found"));
+    }
+
+    #[test]
     fn token_normalization() {
         assert_eq!(normalize_token("  OAuth 2-1-2-abc  ").as_deref(), Some("2-1-2-abc"));
         assert_eq!(normalize_token("oauth\t2-1-2-abc").as_deref(), Some("2-1-2-abc"));
@@ -1234,6 +1294,20 @@ mod tests {
         assert_eq!(normalize_token("2-1-2-abc_DEF.~+/=").as_deref(), Some("2-1-2-abc_DEF.~+/="));
         for bad in ["", "   ", "OAuth ", "oauth", "\"OAuth\"", "два слова", "токен", "a\nb", &"x".repeat(TOKEN_MAX_LEN + 1)] {
             assert_eq!(normalize_token(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn token_parser_accepts_authorization_bearer_and_cookie_input() {
+        for (input, expected) in [
+            ("Authorization: OAuth 2-1-2-abc", "2-1-2-abc"),
+            ("Authorization: OAuth \"2-1-2-abc\"", "2-1-2-abc"),
+            ("Bearer 2-1-2-abc", "2-1-2-abc"),
+            ("2-1-2-abc", "2-1-2-abc"),
+            ("oauth_token=2-1-2-abc; other=value", "2-1-2-abc"),
+            ("Cookie: oauth_token=2-1-2-abc; other=value", "2-1-2-abc"),
+        ] {
+            assert_eq!(normalize_token(input).as_deref(), Some(expected), "{input}");
         }
     }
 

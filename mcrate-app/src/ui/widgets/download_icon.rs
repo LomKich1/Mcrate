@@ -1,8 +1,10 @@
-//! Анимация скачивания на обложке строки: затемнение и значок.
+//! Анимация скачивания на обложке строки и кнопке массовой загрузки коллекции.
 //!
 //! Сначала стрелка падает в лоток. Если скачивание идёт дольше `SPIN_DELAY_SECS`, лоток под стрелкой плавно
 //! загибается в незамкнутое кольцо вокруг неё и начинает вращаться. После конца загрузки значок гаснет.
-//! При «уменьшении движения» кольцо появляется сразу и стоит на месте.
+//! При «уменьшении движения» кольцо появляется сразу и стоит на месте. Кнопка коллекции использует ту же геометрию,
+//! но стрелка в покое стоит в лотке (как глиф `Icon::Download`): клик опускает её по кривой и возвращает, затем лоток
+//! раскрывается в вращающееся кольцо вокруг стрелки; при наведении во время загрузки в крестик превращается только стрелка.
 //!
 //! Лоток и кольцо это одна ломаная: у каждой точки есть доля пути `u` (0..1), и при превращении точка едет по
 //! прямой от своего места в лотке к своему месту на кольце.
@@ -36,6 +38,31 @@ const TRAY_BOTTOM: f32 = 0.34;
 const ARROW_OFF_CENTER: f32 = 0.065;
 /// На сколько равных отрезков делим ломаную.
 const SEGMENTS: usize = 48;
+/// Сторона значка кнопки массовой загрузки, px: по размеру он близок к глифам `Icon::Download` соседних кнопок.
+const BUTTON_ICON_SIZE: f32 = 30.0;
+/// Радиус кольца кнопки, доля стороны значка: кольцо охватывает стрелку и не выходит за лоток.
+const BUTTON_RING_RADIUS: f32 = 0.46;
+/// Высота острия стрелки в покое, доля стороны значка от центра: острие лежит в устье лотка, как в глифе.
+const BUTTON_REST_TIP: f32 = 0.14;
+/// Высота острия, когда стрелка стоит ровно в центре кольца.
+const BUTTON_CENTERED_TIP: f32 = ARROW_LENGTH / 2.0;
+/// На сколько стрелка опускается при нажатии, доля стороны значка. Меньше глубины лотка, чтобы не пробить дно.
+const BUTTON_DIP: f32 = 0.13;
+/// Время падения стрелки при нажатии, с.
+const BUTTON_DROP_SECS: f32 = 0.22;
+/// Время возврата стрелки на место, с.
+const BUTTON_RETURN_SECS: f32 = 0.26;
+/// Вся анимация нажатия, с: после неё кольцо вправе раскрыться.
+pub(crate) const BUTTON_PRESS_SECS: f32 = BUTTON_DROP_SECS + BUTTON_RETURN_SECS;
+/// Время раскрытия лотка в кольцо и обратного схлопывания, с.
+const BUTTON_RING_SECS: f32 = 0.4;
+/// Время превращения стрелки в крестик и обратно, с.
+const BUTTON_CROSS_SECS: f32 = 0.18;
+/// Половина размаха крестика по каждой оси, доля стороны значка: крестик целиком лежит внутри кольца.
+const BUTTON_CROSS_HALF: f32 = 0.17;
+/// Длина стрелки от верха стебля до острия и вылет её «усов» вбок и вверх, доли стороны значка.
+const ARROW_LENGTH: f32 = 0.43;
+const ARROW_HEAD: f32 = 0.20;
 
 /// Затемнение обложки и значок скачивания.
 pub(super) fn paint_download_overlay(ui: &Ui, theme: &Theme, cover: Rect, radius: f32, download: DownloadVisual) {
@@ -122,10 +149,99 @@ impl IconPaint {
         let fall = u * u * u * start + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * end;
         let tip = pos2(center.x, center.y + size * (fall + ARROW_OFF_CENTER * morph));
         let painter = ui.painter();
-        painter.line_segment([tip - vec2(0.0, size * 0.43), tip], stroke);
-        painter.line_segment([tip + vec2(-size * 0.20, -size * 0.20), tip], stroke);
-        painter.line_segment([tip, tip + vec2(size * 0.20, -size * 0.20)], stroke);
+        painter.line_segment([tip - vec2(0.0, size * ARROW_LENGTH), tip], stroke);
+        painter.line_segment([pos2(center.x - size * ARROW_HEAD, tip.y - size * ARROW_HEAD), tip], stroke);
+        painter.line_segment([tip, pos2(center.x + size * ARROW_HEAD, tip.y - size * ARROW_HEAD)], stroke);
     }
+}
+
+/// Что сейчас происходит с кнопкой массовой загрузки.
+#[derive(Clone, Copy)]
+pub(crate) struct LikedButtonState {
+    /// Когда нажали кнопку (запуск анимации нажатия); `None`, если нажатия не было.
+    pub(crate) pressed_at: Option<Instant>,
+    /// Идёт ли скачивание.
+    pub(crate) active: bool,
+    /// Наведён ли курсор: во время скачивания стрелка превращается в крестик отмены.
+    pub(crate) hovered: bool,
+}
+
+/// Смещение стрелки при нажатии, 0..1 от `BUTTON_DIP`: вниз по кривой замедления, назад по стандартной кривой.
+fn press_dip(elapsed: f32) -> f32 {
+    if elapsed < BUTTON_DROP_SECS {
+        cubic_bezier(EMPHASIZED_DECELERATE, elapsed / BUTTON_DROP_SECS)
+    } else {
+        1.0 - cubic_bezier(STANDARD, (elapsed - BUTTON_DROP_SECS) / BUTTON_RETURN_SECS)
+    }
+}
+
+/// Высота острия стрелки (доля стороны значка): покой, нажатие `dip` и подъём в центр кольца при `ring` = 1.
+fn button_tip(dip: f32, ring: f32) -> f32 {
+    let resting = BUTTON_REST_TIP + BUTTON_DIP * dip;
+    resting + (BUTTON_CENTERED_TIP - resting) * ring
+}
+
+/// Рисует кнопку коллекции той же геометрией, что и обложка, но стрелка в покое стоит в лотке.
+/// Клик: стрелка падает и возвращается. Затем, пока идёт загрузка, лоток раскрывается в вращающееся кольцо вокруг стрелки.
+/// Наведение во время загрузки превращает в крестик только стрелку, кольцо не трогается.
+pub(crate) fn paint_liked_download_button(ui: &Ui, theme: &Theme, rect: Rect, state: LikedButtonState) {
+    let reduce = theme.settings.reduce_motion;
+    let id = ui.id().with(rect.min.x.to_bits()).with(rect.min.y.to_bits());
+    let elapsed = state.pressed_at.map(|at| Instant::now().saturating_duration_since(at).as_secs_f32());
+    let pressing = !reduce && elapsed.is_some_and(|e| e < BUTTON_PRESS_SECS);
+    let dip = if pressing { press_dip(elapsed.unwrap_or(0.0)) } else { 0.0 };
+
+    // Кольцо ждёт конца нажатия; схлопывается плавно, а не прыжком, когда загрузка кончилась или отменена.
+    let ring_wanted = state.active && !pressing;
+    let ring_raw = if reduce { f32::from(u8::from(ring_wanted)) } else { ui.ctx().animate_bool_with_time(id.with("ring"), ring_wanted, BUTTON_RING_SECS) };
+    let ring = cubic_bezier(STANDARD, ring_raw);
+    let cross_wanted = state.active && state.hovered;
+    let cross_raw = ui.ctx().animate_bool_with_time(id.with("cross"), cross_wanted, BUTTON_CROSS_SECS);
+    let cross = cubic_bezier(STANDARD, cross_raw);
+
+    // Кольцо крутится от часов, а не от начала загрузки: так оно не дёргается при повторном появлении.
+    let turn = if reduce { 0.0 } else { (ui.input(|i| i.time) as f32 * TAU / LAP_SECS) % TAU };
+    let size = BUTTON_ICON_SIZE;
+    let stroke = Stroke::new((size * 0.085).max(1.5), theme.palette.on_surface);
+    let points = button_base_points(rect.center(), size, ring, turn);
+    paint_polyline_with_caps(ui, &points, stroke);
+    paint_button_arrow(ui, rect.center(), size, button_tip(dip, ring), cross, stroke);
+
+    if pressing || (ring > 0.0 && !reduce) {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Стрелка кнопки и её превращение в крестик: `cross` = 0 стрелка, 1 крестик с центром в середине стрелки.
+/// Стебель становится диагональю «\», «усы» распрямляются в диагональ «/».
+fn paint_button_arrow(ui: &Ui, center: Pos2, size: f32, tip_y: f32, cross: f32, stroke: Stroke) {
+    let tip = pos2(center.x, center.y + size * tip_y);
+    let top = tip - vec2(0.0, size * ARROW_LENGTH);
+    let mid = top.lerp(tip, 0.5);
+    let head = size * ARROW_HEAD;
+    let reach = size * BUTTON_CROSS_HALF;
+    let stem = [top.lerp(mid + vec2(-reach, -reach), cross), tip.lerp(mid + vec2(reach, reach), cross)];
+    let chevron = [
+        pos2(center.x - head, tip.y - head).lerp(mid + vec2(-reach, reach), cross),
+        tip.lerp(mid, cross),
+        pos2(center.x + head, tip.y - head).lerp(mid + vec2(reach, -reach), cross),
+    ];
+    paint_polyline_with_caps(ui, &stem, stroke);
+    paint_polyline_with_caps(ui, &chevron, stroke);
+}
+
+/// Ломаная со скруглёнными концами: у стандартной линии egui концы плоские, а глифы приложения скруглены.
+fn paint_polyline_with_caps(ui: &Ui, points: &[Pos2], stroke: Stroke) {
+    let painter = ui.painter();
+    painter.add(Shape::line(points.to_vec(), stroke));
+    for end in [points.first(), points.last()].into_iter().flatten() {
+        painter.circle_filled(*end, stroke.width / 2.0, stroke.color);
+    }
+}
+
+/// Лоток кнопки, превращающийся в кольцо радиуса `BUTTON_RING_RADIUS`.
+fn button_base_points(center: Pos2, size: f32, ring: f32, turn: f32) -> Vec<Pos2> {
+    path_stops().into_iter().map(|u| tray_point(center, size, u).lerp(ring_point_r(center, size * BUTTON_RING_RADIUS, u, turn), ring)).collect()
 }
 
 /// Точки ломаной под стрелкой: от левого верхнего конца через низ к правому.
@@ -158,8 +274,13 @@ fn tray_point(center: Pos2, size: f32, u: f32) -> Pos2 {
 
 /// Точка кольца на доле пути `u`: середина пути внизу, концы сходятся к разрыву наверху.
 fn ring_point(center: Pos2, size: f32, u: f32, turn: f32) -> Pos2 {
+    ring_point_r(center, RING_RADIUS * size, u, turn)
+}
+
+/// То же кольцо, но с радиусом в пикселях: кнопка берёт свой радиус.
+fn ring_point_r(center: Pos2, radius: f32, u: f32, turn: f32) -> Pos2 {
     let angle = FRAC_PI_2 + RING_SWEEP * (0.5 - u) + turn; // ось y смотрит вниз: π/2 это низ
-    center + vec2(angle.cos(), angle.sin()) * (RING_RADIUS * size)
+    center + vec2(angle.cos(), angle.sin()) * radius
 }
 
 #[cfg(test)]
@@ -207,6 +328,32 @@ mod tests {
         assert!(tray.iter().any(|p| p.distance(corner) < 0.01));
         for p in base_points(CENTER, SIZE, RingState { morph: 1.0, turn: 1.0 }) {
             assert!((p.distance(CENTER) - RING_RADIUS * SIZE).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn button_arrow_dips_and_returns_to_rest() {
+        assert_eq!(press_dip(0.0), 0.0);
+        assert!((press_dip(BUTTON_DROP_SECS) - 1.0).abs() < 1e-3);
+        assert!(press_dip(BUTTON_PRESS_SECS).abs() < 1e-3);
+        assert_eq!(button_tip(0.0, 0.0), BUTTON_REST_TIP);
+    }
+
+    #[test]
+    fn button_arrow_is_centered_in_the_ring() {
+        // Середина стрелки (острие минус полдлины) совпадает с центром кольца.
+        assert!((button_tip(0.0, 1.0) - ARROW_LENGTH / 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn button_dip_stays_inside_the_tray() {
+        assert!(BUTTON_REST_TIP + BUTTON_DIP < TRAY_BOTTOM);
+    }
+
+    #[test]
+    fn button_ring_is_round_with_its_own_radius() {
+        for p in button_base_points(CENTER, SIZE, 1.0, 0.7) {
+            assert!((p.distance(CENTER) - BUTTON_RING_RADIUS * SIZE).abs() < 0.01);
         }
     }
 }

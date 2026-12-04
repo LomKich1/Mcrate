@@ -7,6 +7,7 @@ mod buttons;
 mod cover;
 mod cover_images;
 mod download_icon;
+pub(crate) use download_icon::{BUTTON_PRESS_SECS, LikedButtonState, paint_liked_download_button};
 mod feedback;
 mod glide;
 mod loading_indicator;

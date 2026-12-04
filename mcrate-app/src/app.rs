@@ -208,6 +208,12 @@ pub struct McrateApp {
     pub np: NowPlayingState,
     /// Всплывающее сообщение над мини-плеером (`ui/toast.rs`).
     pub(crate) toast: crate::ui::toast::ToastState,
+    /// Окно ручного восстановления авторизации SoundCloud.
+    pub(crate) robot_token_dialog: bool,
+    /// Временный ввод секрета; очищается после входа или отмены.
+    pub(crate) robot_token_text: String,
+    /// Закрывать окно только после успешного входа, инициированного из этого окна.
+    pub(crate) robot_token_sign_in_pending: bool,
     /// Открытое меню действий трека («три точки» в строке списка), см. `ui/track_menu.rs`.
     pub track_menu: Option<crate::ui::track_menu::OpenTrackMenu>,
     /// Открытое окно плейлистов (выбор плейлиста для трека, создание, переименование, удаление), см. `ui/playlists.rs`.
@@ -310,6 +316,9 @@ impl McrateApp {
             seek_drag: None,
             np: NowPlayingState::default(),
             toast: Default::default(),
+            robot_token_dialog: false,
+            robot_token_text: String::new(),
+            robot_token_sign_in_pending: false,
             track_menu: None,
             playlist_dialog: None,
             open_playlist: None,
@@ -687,6 +696,7 @@ impl eframe::App for McrateApp {
         self.finish_thanos_removals(&ctx, self.frame_time);
         let bar = mini_bar_rect(content_pane_rect(full, rail_width), full.bottom());
         self.show_toast(&ctx, &theme, bar);
+        self.show_robot_token_dialog(&ctx, &theme);
         self.show_playlist_dialog(&ctx, &theme);
         self.show_tray_menu(&ctx, &theme);
         self.paint_drop_overlay(&ctx);

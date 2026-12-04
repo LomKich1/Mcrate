@@ -69,10 +69,12 @@ impl McrateApp {
         if unseen {
             // Окно скрыто: `ui` не вызывается, движок опрашиваем сами и просим разбудить нас снова.
             self.ctl.tick();
+            self.discard_pending_toasts_if_disabled();
             ctx.request_repaint_after(HIDDEN_TICK);
         } else if self.occlusion.is_occluded() {
             // Окно перекрыто: `ui` выйдет сразу и не опросит движок и не закажет следующий проход, делаем это здесь.
             self.ctl.tick();
+            self.discard_pending_toasts_if_disabled();
             ctx.request_repaint_after(COVERED_TICK);
         }
     }

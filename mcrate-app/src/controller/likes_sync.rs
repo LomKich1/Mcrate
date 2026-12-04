@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use mcrate_core::likes_sync::{LikesPushOutcome, LikesSyncPlan, apply_toggles, push_plan};
-use mcrate_core::{ProviderKind, Track};
+use mcrate_core::{ProviderError, ProviderKind, Track};
 
 use super::{AccountState, Controller, liked_keys};
 
@@ -21,7 +21,9 @@ pub(super) enum LikesEvent {
     /// Своё отправлено в аккаунт: `remote` это список до отправки, `outcome` её итог.
     Pushed { remote: Vec<Track>, outcome: LikesPushOutcome },
     /// Одиночная отправка не удалась. Локально лайк не откатываем: сверка отправит его позже.
-    SendFailed { track: Track, message: String },
+    SendFailed { track: Track, liked: bool, error: ProviderError },
+    /// Повторная отправка после ручной авторизации завершилась успешно.
+    SendRetried,
 }
 
 impl Controller {
@@ -32,10 +34,27 @@ impl Controller {
 
     /// Отправляет в аккаунт поставленный или снятый здесь лайк (в фоне). Лайки других сервисов и работа без входа ничего не делают.
     pub(super) fn send_like(&mut self, track: &Track, liked: bool) {
+        self.send_like_request(track, liked, false);
+    }
+
+    /// Повторяет только последний лайк, остановленный антибот-проверкой.
+    pub(super) fn retry_robot_like(&mut self, track: &Track, liked: bool) {
+        self.send_like_request(track, liked, true);
+    }
+
+    /// Отправляет лайк в фоне; `retry` нужен, чтобы показать результат восстановления, не засоряя обычные клики.
+    fn send_like_request(&mut self, track: &Track, liked: bool, retry: bool) {
         if track.provider != SYNCED || !matches!(self.soundcloud_state(), AccountState::SignedIn { .. }) {
             return;
         }
         let Some(sc) = self.soundcloud.clone() else { return };
+        // Новое действие становится актуальным вместо предыдущего запроса, который мог ждать ручной авторизации.
+        self.pending_robot_retry = None;
+        self.robot_check_status = None;
+        if retry {
+            self.status = Some("Повторяем отправку лайка на SoundCloud…".to_string());
+            eprintln!("SoundCloud: повторная отправка лайка запущена");
+        }
         if self.likes_syncing {
             // Список аккаунта мог быть получен до этого клика: сверка поправит его (`apply_toggles`).
             self.likes_toggled.push((track.clone(), liked));
@@ -43,8 +62,14 @@ impl Controller {
         let (tx, track) = (self.likes_tx.clone(), track.clone());
         self.rt().spawn(async move {
             use mcrate_core::MusicProvider; // метод `set_like` принадлежит трейту
-            if let Err(e) = sc.set_like(&track, liked).await {
-                let _ = tx.send(LikesEvent::SendFailed { track, message: e.to_string() });
+            match sc.set_like(&track, liked).await {
+                Ok(()) if retry => {
+                    let _ = tx.send(LikesEvent::SendRetried);
+                }
+                Err(error) => {
+                    let _ = tx.send(LikesEvent::SendFailed { track, liked, error });
+                }
+                Ok(()) => {}
             }
         });
     }
@@ -126,12 +151,20 @@ impl Controller {
                     self.status = Some(format!("Не удалось сверить лайки: {e}"));
                 }
                 LikesEvent::Pushed { remote, outcome } => self.finish_likes_sync(remote, outcome),
-                LikesEvent::SendFailed { track, message } => {
+                LikesEvent::SendRetried => {
+                    self.status = Some("Добавлено в понравившиеся SoundCloud".to_string());
+                }
+                LikesEvent::SendFailed { track, liked, error } => {
                     // До аккаунта этот клик не дошёл: сверка не должна считать его выполненным.
                     if let Some(i) = self.likes_toggled.iter().rposition(|(t, _)| t.provider == track.provider && t.id == track.id) {
                         self.likes_toggled.remove(i);
                     }
-                    self.status = Some(format!("Не удалось отправить лайк на SoundCloud: {message}"));
+                    let status = format!("Не удалось отправить лайк на SoundCloud: {error}");
+                    if matches!(&error, ProviderError::BotCheck) {
+                        self.robot_check_status = Some(status.clone());
+                        self.pending_robot_retry = Some((track, liked));
+                    }
+                    self.status = Some(status);
                 }
             }
         }

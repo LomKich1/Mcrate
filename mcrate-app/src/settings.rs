@@ -314,7 +314,7 @@ pub const CROSSFADE_OPTIONS: [u8; 5] = [0, 1, 3, 5, 10];
 #[serde(default)]
 pub struct Preferences {
     pub language: Language,
-    /// Показывать уведомления (пока только переключатель, системных уведомлений нет).
+    /// Показывать всплывающие сообщения (toast) внутри приложения.
     pub notifications: bool,
     /// Скачивать обновления автоматически (пока только переключатель: механизма обновлений нет).
     pub auto_update: bool,

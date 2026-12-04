@@ -16,8 +16,8 @@ use super::like_reveal;
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding, wheel_scroll_area};
 use super::window_layout::EDGE;
 use super::widgets::{
-    ButtonKind, apply_list_gap, collage_sample, error_banner, loading_indicator, pill_button,
-    pill_button_width, playlist_cover,
+    BUTTON_PRESS_SECS, ButtonKind, LikedButtonState, apply_list_gap, collage_sample, error_banner, loading_indicator,
+    paint_liked_download_button, pill_button, pill_button_width, playlist_cover,
 };
 use crate::app::{McrateApp, View};
 use crate::controller::Controller;
@@ -65,6 +65,8 @@ const PLAYBACK_BUTTON_H: f32 = 44.0;
 const PLAYBACK_BUTTON_GAP: f32 = 8.0;
 /// Зазор между строкой «назад + название» и карточкой коллекции в широкой раскладке, px.
 const SIDE_TOP_GAP: f32 = 10.0;
+/// Сторона интерактивной области кнопки массовой загрузки, px.
+const LIKED_DOWNLOAD_BUTTON_SIDE: f32 = 44.0;
 
 /// Источник треков, для которого строится общая страница коллекции.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -601,62 +603,26 @@ fn tracks_caption(ui: &mut Ui, theme: &Theme, cover: Rect, count: usize) {
     ui.painter().galley(count_pos, small, p.on_surface_variant);
 }
 
-/// Плоская кнопка массовой загрузки. Вся область 44×44 является нажимаемой; фон не рисуется.
-/// Во время активной загрузки наведение плавно превращает стрелку в крестик отмены.
+/// Плоская кнопка массовой загрузки без подложки. Вся область 44×44 остаётся нажимаемой.
 fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Response {
-    use egui::{Color32, CursorIcon, Sense, Stroke, pos2, vec2};
-    use std::time::Duration;
+    use egui::{CursorIcon, Sense, vec2};
+    use std::time::{Duration, Instant};
 
-    const SIDE: f32 = 44.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(SIDE, SIDE), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(LIKED_DOWNLOAD_BUTTON_SIDE, LIKED_DOWNLOAD_BUTTON_SIDE), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    let morph = ui.ctx().animate_bool_with_time(
-        response.id.with("liked_download_cancel_morph"),
-        active && response.hovered(),
-        0.18,
-    );
-    if active && morph > 0.0 && morph < 1.0 {
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    let animation_id = response.id.with("liked_download_click_animation");
+    let stored = || ui.ctx().data(|data| data.get_temp::<Option<Instant>>(animation_id).flatten());
+    // Анимацию нажатия запускает только клик, начинающий загрузку: клик по крестику отмены её не повторяет,
+    // иначе кольцо схлопывалось бы и раскрывалось заново. Загрузка, начатая не здесь, тоже получает «нажатие».
+    if (response.clicked() && !active) || (active && stored().is_none()) {
+        ui.ctx().data_mut(|data| data.insert_temp(animation_id, Some(Instant::now())));
     }
-    let color = theme.palette.on_surface;
-    let stroke = Stroke::new(2.0, color);
-    let center = rect.center();
-    let size = 17.0;
+    let pressed_at = stored();
+    let state = LikedButtonState { pressed_at, active, hovered: response.hovered() };
+    paint_liked_download_button(ui, theme, rect, state);
 
-    // Лоток и стрелка загрузки.
-    let tray_alpha = 1.0 - morph;
-    if tray_alpha > 0.01 {
-        let tray_color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (255.0 * tray_alpha) as u8);
-        let tray_stroke = Stroke::new(stroke.width, tray_color);
-        let left = center.x - size * 0.62;
-        let right = center.x + size * 0.62;
-        let top = center.y - size * 0.10;
-        let bottom = center.y + size * 0.50;
-        ui.painter().line_segment([pos2(left, top), pos2(left, bottom)], tray_stroke);
-        ui.painter().line_segment([pos2(left, bottom), pos2(right, bottom)], tray_stroke);
-        ui.painter().line_segment([pos2(right, bottom), pos2(right, top)], tray_stroke);
-    }
-
-    // Вертикальный стержень стрелки плавно становится первой диагональю X;
-    // наконечник — второй диагональю. Третья сторона наконечника растворяется.
-    let arrow_top = pos2(center.x, center.y - size * 0.66);
-    let arrow_tip = pos2(center.x, center.y + size * 0.20);
-    let x_left_top = pos2(center.x - size * 0.48, center.y - size * 0.48);
-    let x_right_bottom = pos2(center.x + size * 0.48, center.y + size * 0.48);
-    let x_right_top = pos2(center.x + size * 0.48, center.y - size * 0.48);
-    let x_left_bottom = pos2(center.x - size * 0.48, center.y + size * 0.48);
-    let shaft_start = arrow_top.lerp(x_left_top, morph);
-    let shaft_end = arrow_tip.lerp(x_right_bottom, morph);
-    ui.painter().line_segment([shaft_start, shaft_end], stroke);
-    let head_alpha = 1.0 - morph;
-    if head_alpha > 0.01 {
-        let head_color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (255.0 * head_alpha) as u8);
-        let head_stroke = Stroke::new(stroke.width, head_color);
-        ui.painter().line_segment([pos2(center.x - size * 0.28, center.y - size * 0.08), arrow_tip], head_stroke);
-        ui.painter().line_segment([arrow_tip, pos2(center.x + size * 0.28, center.y - size * 0.08)], head_stroke);
-    }
-    if morph > 0.01 {
-        ui.painter().line_segment([x_right_top, x_left_bottom], Stroke::new(stroke.width * morph, color));
+    if !active && pressed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs_f32(BUTTON_PRESS_SECS)) {
+        ui.ctx().data_mut(|data| data.insert_temp(animation_id, Option::<Instant>::None));
     }
     response.on_hover_text(if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
 }

@@ -129,6 +129,10 @@ pub struct Controller {
     /// Ответы фоновых задач входа (их шлют задачи в среде tokio, читает `tick`).
     account_tx: std::sync::mpsc::Sender<AccountEvent>,
     account_rx: std::sync::mpsc::Receiver<AccountEvent>,
+    /// Последний лайк, остановленный проверкой антибота: повторяем только после успешного входа.
+    pending_robot_retry: Option<(Track, bool)>,
+    /// Признак типизированной ошибки антибота для кнопки в toast.
+    robot_check_status: Option<String>,
     /// Обложки (`None`, если не вышло создать HTTP-клиент: тогда везде заглушки).
     covers: Option<Arc<CoverHub>>,
     engine: Option<PlaybackEngine>,
@@ -308,6 +312,8 @@ impl Controller {
             account,
             account_tx,
             account_rx,
+            pending_robot_retry: None,
+            robot_check_status: None,
             covers,
             engine,
             audio_error,
@@ -849,6 +855,16 @@ impl Controller {
         self.account.clear_error();
     }
 
+    /// Требуется ли ручная проверка SoundCloud после ответа антибота.
+    pub fn soundcloud_robot_check_required(&self) -> bool {
+        self.robot_check_status.as_deref().is_some_and(|text| self.status.as_deref() == Some(text))
+    }
+
+    /// Кнопка восстановления уже открыла окно: не прикрепляем действие к следующим уведомлениям.
+    pub fn soundcloud_robot_check_prompt_opened(&mut self) {
+        self.robot_check_status = None;
+    }
+
     /// Войти по токену (значение `oauth_token` с сайта). Проверка идёт в фоне, итог придёт в `tick`.
     /// Принятый токен сохраняется в хранилище паролей Windows, а не в файле.
     pub fn soundcloud_sign_in(&mut self, raw_token: &str) {
@@ -875,6 +891,8 @@ impl Controller {
         if let Some(sc) = &self.soundcloud {
             sc.logout();
         }
+        self.pending_robot_retry = None;
+        self.robot_check_status = None;
         let storage_error = TokenStore::new().delete(ProviderKind::SoundCloud).err().map(|e| e.to_string());
         self.account.sign_out(storage_error);
         // Следующий вход снова запустит сверку подписок.
@@ -885,12 +903,24 @@ impl Controller {
     /// Забирает ответы фоновых задач входа.
     fn poll_account(&mut self) {
         while let Ok(event) = self.account_rx.try_recv() {
+            let signed_in = matches!(&event, AccountEvent::SignIn { result: Ok(_), .. });
             if self.account.apply(event) {
                 // Сервис отказал в сохранённом токене: перестаём его отправлять и стираем из хранилища.
                 if let Some(sc) = &self.soundcloud {
                     sc.logout();
                 }
                 let _ = TokenStore::new().delete(ProviderKind::SoundCloud);
+            } else if signed_in {
+                // Убираем устаревший toast CAPTCHA до запуска повторного запроса: иначе старое сообщение
+                // остаётся на экране даже после успешного лайка и создаёт впечатление, что ничего не произошло.
+                if let Some(previous) = self.robot_check_status.take()
+                    && self.status.as_deref() == Some(previous.as_str())
+                {
+                    self.status = None;
+                }
+                if let Some((track, liked)) = self.pending_robot_retry.take() {
+                    self.retry_robot_like(&track, liked);
+                }
             }
         }
     }
