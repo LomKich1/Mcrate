@@ -9,7 +9,7 @@ use std::time::Duration;
 use egui::layers::{LayerId, Order};
 use egui::{Context, Id, Painter, Rect, Shape, vec2};
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
-use mcrate_core::Track;
+use mcrate_core::{ProviderKind, Track};
 
 use crate::ui::anim::{STANDARD, cubic_bezier};
 
@@ -53,13 +53,15 @@ pub(crate) struct FinishedRemoval {
     pub(crate) kind: RemovalKind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RowPaintRange {
     /// Видимая часть строки с учётом клиппинга прокручиваемого списка.
     rect: Rect,
     /// Позиция строки в исходном списке на момент запроса удаления.
     index: usize,
     count: usize,
+    /// Какой трек показан в строке: по нему находят строку, когда лайк снят вне списка (мини-плеер).
+    key: (ProviderKind, String),
 }
 
 /// Изменение скругления соседней строки начинается сразу при запросе удаления,
@@ -314,12 +316,22 @@ fn empty_capture() -> CapturedRow {
 }
 
 /// Запоминает видимую область строки для однократного снимка при выборе удаления.
-pub(crate) fn record_row(ctx: &Context, row_id: Id, rect: Rect, index: usize, count: usize) {
+pub(crate) fn record_row(ctx: &Context, row_id: Id, rect: Rect, (index, count): (usize, usize), track: &Track) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
     let shared = shared_state(ctx);
-    lock_state(&shared).rows.insert(row_id, RowPaintRange { rect, index, count });
+    let key = (track.provider, track.id.clone());
+    lock_state(&shared).rows.insert(row_id, RowPaintRange { rect, index, count, key });
+}
+
+/// Находит строку, в которой в прошлом кадре был показан `track`. Нужна, когда лайк снимают не в самой строке
+/// (мини-плеер, «Сейчас играет»), но анимация распада всё равно должна пройти на экране понравившихся.
+/// `None` — трека нет среди видимых строк, и удалять его надо сразу.
+pub(crate) fn row_id_for_track(ctx: &Context, track: &Track) -> Option<Id> {
+    let shared = shared_state(ctx);
+    let state = lock_state(&shared);
+    state.rows.iter().find(|(_, row)| row.key.0 == track.provider && row.key.1 == track.id).map(|(id, _)| *id)
 }
 
 /// Возвращает прогресс появления новых внешних углов у соседней строки.
@@ -364,7 +376,7 @@ pub(crate) fn start(ctx: &Context, row_id: Id, track: Track, kind: RemovalKind, 
     if state.pending.is_some() || !state.effects.is_empty() {
         return false;
     }
-    let Some(row) = state.rows.get(&row_id).copied() else { return false };
+    let Some(row) = state.rows.get(&row_id).cloned() else { return false };
     state.segment_transition = Some(SegmentTransition {
         row_id,
         removed_index: row.index,

@@ -106,7 +106,7 @@ impl McrateApp {
                     let center = pos2(ui.max_rect().right() - LIKE_SIZE / 2.0, rect.center().y);
                     let liked = self.ctl.is_liked(&t);
                     if place_at(ui, center, LIKE_SIZE, |ui| like_button(ui, theme, liked, LIKE_SIZE)).clicked() {
-                        self.ctl.toggle_like(&t);
+                        crate::ui::track_menu::like_from_player(self, ui.ctx(), &t);
                     }
                 }
             }

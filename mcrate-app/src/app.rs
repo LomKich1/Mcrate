@@ -3,12 +3,14 @@
 //! Раскладка (как в проводнике Windows 11): слева навигация, справа основная область
 //! со скруглёнными углами, снизу плавающая панель плеера.
 
+use std::cell::Cell;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Frame, Margin, Rect, Sense, UiBuilder};
 use mcrate_audio::{PlaybackSettings, Volume};
 use mcrate_core::Track;
+use mcrate_providers::SearchScope;
 
 use crate::controller::Controller;
 use crate::icons;
@@ -195,10 +197,17 @@ pub struct McrateApp {
     /// Поле поиска главной: по своим файлам и сервисам сразу.
     pub home_query: String,
     pub filtered: Vec<Track>,
+    /// Какой сервис выбран вкладкой на экране «Понравившиеся» (`All` = все лайки).
+    pub(crate) liked_scope: SearchScope,
+    /// Вкладка, по которой щёлкнули в этом кадре. Отрисовка читает приложение через `&self`, поэтому клик кладётся сюда,
+    /// а применяет его `refresh_filter` в начале следующего кадра.
+    pub(crate) liked_scope_pick: Cell<Option<SearchScope>>,
     filter_key: Option<(String, usize, View)>,
     pub seek_drag: Option<f32>,
     /// Состояние экрана «Сейчас играет»: панель текста, её анимация, раскладка карточек.
     pub np: NowPlayingState,
+    /// Всплывающее сообщение над мини-плеером (`ui/toast.rs`).
+    pub(crate) toast: crate::ui::toast::ToastState,
     /// Открытое меню действий трека («три точки» в строке списка), см. `ui/track_menu.rs`.
     pub track_menu: Option<crate::ui::track_menu::OpenTrackMenu>,
     /// Открытое окно плейлистов (выбор плейлиста для трека, создание, переименование, удаление), см. `ui/playlists.rs`.
@@ -295,9 +304,12 @@ impl McrateApp {
             search: String::new(),
             home_query: String::new(),
             filtered: Vec::new(),
+            liked_scope: SearchScope::All,
+            liked_scope_pick: Cell::new(None),
             filter_key: None,
             seek_drag: None,
             np: NowPlayingState::default(),
+            toast: Default::default(),
             track_menu: None,
             playlist_dialog: None,
             open_playlist: None,
@@ -536,6 +548,13 @@ impl McrateApp {
 
     /// Пересчитываем список только при изменении запроса, источника или числа треков.
     fn refresh_filter(&mut self) {
+        // Клик по вкладке сервиса на «Понравившихся» из прошлого кадра: меняем область и пересчитываем список.
+        if let Some(scope) = self.liked_scope_pick.take()
+            && scope != self.liked_scope
+        {
+            self.liked_scope = scope;
+            self.filter_key = None;
+        }
         if self.view == View::CollectionDownloaded
             && !self.filter_key.as_ref().is_some_and(|(_, _, view)| *view == View::CollectionDownloaded)
         {
@@ -566,7 +585,7 @@ impl McrateApp {
         self.filtered = match self.view {
             View::Library => self.ctl.search(&self.search),
             View::CollectionDownloaded => filter_tracks(&self.ctl.downloaded, &self.search),
-            View::CollectionLiked => filter_tracks(self.ctl.likes.items(), &self.search),
+            View::CollectionLiked => filter_tracks(&scoped_likes(self.ctl.likes.items(), self.liked_scope), &self.search),
             View::TrackCollection => filter_tracks(self.ctl.album_tracks(), &self.search),
             _ => Vec::new(),
         };
@@ -589,6 +608,11 @@ impl McrateApp {
             p.on_primary_container,
         );
     }
+}
+
+/// Лайки одного сервиса или все (`SearchScope::All`); порядок сохраняется (самый свежий первым).
+fn scoped_likes(items: &[Track], scope: SearchScope) -> Vec<Track> {
+    items.iter().filter(|track| scope.includes(track.provider)).cloned().collect()
 }
 
 /// Поиск по названию и исполнителю в готовом списке (загрузки, лайки). Загрузки движок уже отдал
@@ -632,6 +656,7 @@ impl eframe::App for McrateApp {
         self.ctl.tick();
         self.sync_row_state(&ctx);
         crate::ui::thanos::begin_frame(&ctx);
+        crate::ui::like_reveal::begin_frame(&ctx, &self.ctl.liked_keys(), self.theme.settings.reduce_motion);
         self.refresh_filter();
         self.sync_home_search();
         self.update_transition(&ctx);
@@ -660,7 +685,8 @@ impl eframe::App for McrateApp {
         self.show_track_menu(&ctx, &theme);
         crate::ui::thanos::paint(&ctx, self.frame_time);
         self.finish_thanos_removals(&ctx, self.frame_time);
-        self.show_download_status(&ctx, &theme);
+        let bar = mini_bar_rect(content_pane_rect(full, rail_width), full.bottom());
+        self.show_toast(&ctx, &theme, bar);
         self.show_playlist_dialog(&ctx, &theme);
         self.show_tray_menu(&ctx, &theme);
         self.paint_drop_overlay(&ctx);

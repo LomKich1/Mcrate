@@ -18,6 +18,7 @@ use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::format::{artists_text, fmt_time};
 use crate::ui::ripple::{self, LayerArea};
 use crate::controller::DownloadVisual;
+use crate::ui::like_reveal;
 use crate::ui::thanos;
 use crate::ui::track_menu::{MenuAnchor, download_visual, is_liked, request_like, request_menu};
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -74,7 +75,44 @@ pub(crate) fn track_row(ui: &mut Ui, theme: &Theme, index: usize, track: &Track,
 }
 
 /// Строка для «Скачанных» и поиска: на обложке дополнительно показывает короткую метку источника.
+/// Если трек только что лайкнули и открыт список «Понравившихся», строка разворачивается (`like_reveal`).
 pub(crate) fn track_row_with_provider_badge(
+    ui: &mut Ui,
+    theme: &Theme,
+    index: usize,
+    track: &Track,
+    playback: RowPlayback,
+    pos: SegmentPos,
+    show_provider_badge: bool,
+) -> Response {
+    let now = ui.input(|input| input.time);
+    match like_reveal::row_progress(ui.ctx(), track, (pos.index, pos.count), now) {
+        Some(progress) => reveal_row(ui, theme.list_item_height(2), progress, |ui| {
+            track_row_body(ui, theme, index, track, playback, pos, show_provider_badge)
+        }),
+        None => track_row_body(ui, theme, index, track, playback, pos, show_provider_badge),
+    }
+}
+
+/// Рисует строку в полную высоту, но показывает её через окно, которое растёт от 0 до высоты строки, пока она
+/// проявляется (`progress` 0..1). Содержимое не сжимается, а «открывается», поэтому текст не прыгает.
+/// Зазор до следующей строки растёт вместе с окном, иначе он появился бы сразу целиком.
+fn reveal_row(ui: &mut Ui, full_height: f32, progress: f32, draw: impl FnOnce(&mut Ui) -> Response) -> Response {
+    let width = ui.available_width();
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = spacing * progress;
+    let (window, _) = ui.allocate_exact_size(vec2(width, full_height * progress), Sense::hover());
+    ui.spacing_mut().item_spacing.y = spacing;
+    // `new_child` не резервирует место в родителе: оно уже выделено окном выше.
+    let full = Rect::from_min_size(window.min, vec2(width, full_height));
+    let mut child = ui.new_child(UiBuilder::new().id_salt("like_reveal_row").max_rect(full));
+    child.set_clip_rect(window.intersect(ui.clip_rect()));
+    child.set_opacity(progress);
+    draw(&mut child)
+}
+
+/// Сама строка (геометрия, слои, нажатия). Обёртка выше решает, показывать ли её целиком или разворачивать.
+fn track_row_body(
     ui: &mut Ui,
     theme: &Theme,
     index: usize,
@@ -122,9 +160,10 @@ pub(crate) fn track_row_with_provider_badge(
     // нажатия и содержимым, и по сжатому `body`.
     let segment = (!theme.glass_active()).then(|| {
         let mut radius = segment_radius(theme, pos);
-        if let Some((reveal_top, reveal_bottom, progress)) =
-            thanos::segment_corner_progress(ui.ctx(), row_id, pos.index, now)
-        {
+        // Соседу удаляемой строки углы растут, соседу появляющейся (`like_reveal`) уменьшаются.
+        let changing = thanos::segment_corner_progress(ui.ctx(), row_id, pos.index, now)
+            .or_else(|| like_reveal::neighbor_corner_progress(ui.ctx(), pos.index, now));
+        if let Some((reveal_top, reveal_bottom, progress)) = changing {
             let inner = f32::from(SEGMENT_INNER_RADIUS);
             let outer = f32::from(theme.shape_radius(ShapeRole::ExtraLarge));
             let animated = (inner + (outer - inner) * progress).round().clamp(0.0, 255.0) as u8;
@@ -163,7 +202,7 @@ pub(crate) fn track_row_with_provider_badge(
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let accessible_label = format!("{} — {}", track.title, artists_text(track));
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_current, accessible_label.clone()));
-    thanos::record_row(ui.ctx(), row_id, rect.intersect(ui.clip_rect()), pos.index, pos.count);
+    thanos::record_row(ui.ctx(), row_id, rect.intersect(ui.clip_rect()), (pos.index, pos.count), track);
     resp
 }
 

@@ -390,7 +390,7 @@ pub struct PushOutcome {
 }
 
 /// Отправляет в аккаунт то, что нужно отправить из плана. Ошибки по отдельным авторам не прерывают остальных;
-/// отказ во входе прерывает всё (остальные тоже получат отказ).
+/// отказ во входе или капча антибота прерывают всё (остальные тоже получат отказ).
 pub async fn push_plan(provider: &dyn MusicProvider, plan: &SyncPlan) -> PushOutcome {
     let mut out = PushOutcome::default();
     let jobs = plan.follow_remote.iter().map(|id| (id, true)).chain(plan.unfollow_remote.iter().map(|id| (id, false)));
@@ -400,7 +400,7 @@ pub async fn push_plan(provider: &dyn MusicProvider, plan: &SyncPlan) -> PushOut
             (Ok(()), true) => out.followed.push(id.clone()),
             (Ok(()), false) => out.unfollowed.push(id.clone()),
             (Err(e), follow) => {
-                if matches!(e, ProviderError::NotAuthorized) && out.stopped_by.is_none() {
+                if matches!(e, ProviderError::NotAuthorized | ProviderError::BotCheck) && out.stopped_by.is_none() {
                     out.stopped_by = Some(e.to_string());
                 }
                 if follow { out.failed_follow.push(id.clone()) } else { out.failed_unfollow.push(id.clone()) }

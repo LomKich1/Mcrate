@@ -83,6 +83,14 @@ impl CoverHub {
         Arc::new(Self { store, runtime, inner: Mutex::default(), repaint: OnceLock::new(), retry_after, max_ready_bytes })
     }
 
+    /// Забывает все готовые картинки и отметки неудач (полный сброс приложения): дальше всё грузится заново.
+    /// Загрузки, которые уже идут, дойдут и запишутся как обычно.
+    pub(crate) fn clear(&self) {
+        let mut inner = self.lock();
+        inner.slots.retain(|_, slot| matches!(slot, Slot::Pending));
+        inner.ready_bytes = 0;
+    }
+
     /// Что вызвать, когда обложка догрузилась (обычно `ctx.request_repaint()`). Второй вызов игнорируется.
     pub(crate) fn set_repaint(&self, repaint: impl Fn() + Send + Sync + 'static) {
         let _ = self.repaint.set(Box::new(repaint));
@@ -292,6 +300,24 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second), "повторный запрос отдаёт ту же картинку, а не грузит заново");
         assert!(fx.hub.peek(&track, CoverSize::Small).is_some());
         assert!(fx.hub.peek(&track, CoverSize::Large).is_none(), "другой размер это другая запись");
+        drop(fx.rt);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_forgets_ready_and_absent_covers() {
+        let dir = temp_dir("clear");
+        let fx = fixture(RETRY_AFTER, MAX_READY_BYTES);
+        let with_cover = local_track(&dir, "a", Some(300));
+        let bare = local_track(&dir, "b", None);
+        assert!(matches!(settle(&fx.hub, &with_cover, CoverSize::Small), CoverState::Ready(_)));
+        assert!(matches!(settle(&fx.hub, &bare, CoverSize::Small), CoverState::Missing));
+
+        fx.hub.clear();
+
+        assert!(fx.hub.lock().slots.is_empty());
+        assert_eq!(fx.hub.lock().ready_bytes, 0);
+        assert!(matches!(fx.hub.get(&with_cover, CoverSize::Small), CoverState::Pending), "после сброса картинка грузится заново");
         drop(fx.rt);
         let _ = std::fs::remove_dir_all(dir);
     }

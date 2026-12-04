@@ -124,11 +124,6 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 }
 
 impl TopoSim {
-    /// Нужна ли перерисовка с высокой частотой: музыка играет или рельеф ещё не осел.
-    pub(crate) fn busy(&self) -> bool {
-        self.play > 0.02 || self.energy > 0.01 || self.expand > 0.002
-    }
-
     /// Во сколько раз рельеф растянут от центра: 1.0 в покое, чуть больше при музыке.
     fn zoom(&self) -> f32 {
         1.0 + PLAY_EXPAND * self.expand + ENERGY_EXPAND * self.energy
@@ -732,7 +727,7 @@ mod tests {
         }
         assert_eq!(sim.phase, 0.0);
         assert_eq!(sim.energy, 0.0);
-        assert!(!sim.busy());
+        assert_eq!(sim.expand, 0.0);
     }
 
     #[test]
@@ -740,9 +735,9 @@ mod tests {
         let loud = [0.8; VISUALIZER_POINTS];
         let (mut sim, mut t) = (TopoSim::default(), 0.0);
         run(&mut sim, &mut t, 240, true, &loud);
-        assert!(sim.energy > 0.3 && sim.busy(), "энергия {}", sim.energy);
+        assert!(sim.energy > 0.3, "энергия {}", sim.energy);
         run(&mut sim, &mut t, 1200, false, &loud); // на паузе спектр игнорируется
-        assert!(sim.energy < 0.01 && !sim.busy(), "энергия {}", sim.energy);
+        assert!(sim.energy < 0.01, "энергия {}", sim.energy);
     }
 
     #[test]

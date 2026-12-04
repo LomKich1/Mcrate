@@ -33,6 +33,7 @@ use egui::{RichText, ScrollArea, Ui};
 use header::{HEADER_GAP, HOME_HEADER_H};
 
 pub(crate) use media_card::{MediaCard, MediaCardInteraction, media_card, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH};
+pub(crate) use search_results::{LIKED_SCOPE_TABS, scope_tab_strip};
 pub(crate) use search_swap::SearchSwap;
 
 impl McrateApp {
@@ -89,15 +90,13 @@ impl McrateApp {
         }
     }
 
-    /// Пустая библиотека: подсказка вместо полок.
+    /// Пустая библиотека: заголовок и кнопка вместо полок.
     fn home_empty(&mut self, ui: &mut Ui, theme: &Theme) {
-        let p = &theme.palette;
         ui.label(RichText::new("Здесь пока пусто").size(theme.text_size(TextRole::TitleLarge)).strong());
-        ui.add_space(4.0);
-        ui.label(RichText::new("Перетащите файлы в окно или добавьте музыку в «Библиотека → Локальная коллекция».").color(p.on_surface_variant));
         ui.add_space(12.0);
         if pill_button(ui, theme, "Добавить музыку", Some(Icon::Plus), ButtonKind::Filled).clicked() {
             self.view = View::Library;
         }
     }
 }
+

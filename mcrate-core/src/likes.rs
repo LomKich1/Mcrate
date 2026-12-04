@@ -1,10 +1,17 @@
 //! «Понравившиеся»: треки, которым владелец поставил сердечко, самый свежий первым. Без лимита.
 //! Хранятся на диске (`likes.txt`, формат строки в `track_codec`) и переживают перезапуск.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::track_codec::{decode_track, encode_track, save_or_log};
+use crate::likes_sync::{LikesPushOutcome, LikesSyncPlan};
+use crate::track_codec::{decode_track, encode_track, escape, save_or_log, unescape};
 use crate::{ProviderKind, Track};
+
+/// Разделитель id в строке `@synced`. Тот же символ, что у подписок: в `escape` он не встречается в id.
+const ID_SEP: char = '\u{1f}';
+/// Начало служебной строки со списком «согласованных» с аккаунтом id (в `likes.txt` после треков).
+const SYNCED_TAG: &str = "@synced";
 
 /// Понравившиеся треки с сохранением в файл.
 #[derive(Debug)]
@@ -12,13 +19,16 @@ pub struct Likes {
     items: Vec<Track>,
     /// Куда сохранять; `None` = только в памяти (нет папки приложения, или тест).
     path: Option<PathBuf>,
+    /// Какие лайки сервиса в последний раз были и там и тут: по ним видно, кто из двух сторон лайк снял.
+    /// Запись сервиса есть, если сверка с ним уже шла (пусть и с пустым списком).
+    synced: Vec<(ProviderKind, Vec<String>)>,
 }
 
 impl Likes {
     /// Открывает список из файла `path` (нет файла = пусто). `None` = только в памяти.
     pub fn open(path: Option<PathBuf>) -> Self {
-        let items = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|text| parse(&text)).unwrap_or_default();
-        Self { items, path }
+        let (items, synced) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|text| parse(&text)).unwrap_or_default();
+        Self { items, path, synced }
     }
 
     /// Треки, самый свежий лайк первым.
@@ -35,7 +45,7 @@ impl Likes {
     /// Возвращает, стоит ли лайк теперь.
     pub fn toggle(&mut self, track: &Track) -> bool {
         let liked = toggle_in(&mut self.items, track);
-        save_or_log(&self.path, "понравившиеся", &serialize(&self.items));
+        self.save();
         liked
     }
 
@@ -46,7 +56,7 @@ impl Likes {
             return false;
         }
         self.items.insert(0, track.clone());
-        save_or_log(&self.path, "понравившиеся", &serialize(&self.items));
+        self.save();
         true
     }
 
@@ -56,9 +66,92 @@ impl Likes {
         self.items.retain(|track| !(track.provider == provider && track.id == id));
         let removed = self.items.len() != before;
         if removed {
-            save_or_log(&self.path, "понравившиеся", &serialize(&self.items));
+            self.save();
         }
         removed
+    }
+
+    /// Что сделать, чтобы лайки сервиса `provider` совпали с его аккаунтом, если там сейчас `remote`.
+    /// Лайк есть только с одной стороны: если он был «согласован» (стоял с обеих), его сняла вторая сторона;
+    /// если не был, его поставила первая. Треки других сервисов в `remote` игнорируются.
+    pub fn sync_plan(&self, provider: ProviderKind, remote: &[Track]) -> LikesSyncPlan {
+        let synced: HashSet<&str> = self.synced_for(provider).iter().map(String::as_str).collect();
+        let remote_ids: HashSet<&str> = remote.iter().filter(|t| t.provider == provider).map(|t| t.id.as_str()).collect();
+        let local_ids: HashSet<&str> = self.items.iter().filter(|t| t.provider == provider).map(|t| t.id.as_str()).collect();
+
+        let mut plan = LikesSyncPlan::default();
+        for track in self.items.iter().filter(|t| t.provider == provider && !remote_ids.contains(t.id.as_str())) {
+            if synced.contains(track.id.as_str()) {
+                plan.remove_local.push(track.id.clone()); // было и там и тут, на сайте лайк сняли
+            } else {
+                plan.like_remote.push(track.clone()); // поставили здесь, туда ещё не отправили
+            }
+        }
+        for track in remote.iter().filter(|t| t.provider == provider && !local_ids.contains(t.id.as_str())) {
+            if synced.contains(track.id.as_str()) {
+                plan.unlike_remote.push(track.clone()); // сняли здесь, туда ещё не отправили
+            } else if !plan.add_local.iter().any(|t| t.id == track.id) {
+                plan.add_local.push(track.clone()); // лайкнули на сайте
+            }
+        }
+        plan
+    }
+
+    /// Применяет к локальным лайкам то, что пришло из аккаунта: снятые на сайте снимаются, новые добавляются.
+    /// Первая сверка с сервисом кладёт чужие лайки ПОСЛЕ своих (давних лайков аккаунта могут быть тысячи, и они
+    /// не новее того, что поставлено здесь); дальше всё пришедшее новое и ложится наверх, в порядке аккаунта.
+    pub fn apply_pulled(&mut self, provider: ProviderKind, plan: &LikesSyncPlan) {
+        let first_sync = !self.synced.iter().any(|(p, _)| *p == provider);
+        let before = self.items.len();
+        self.items.retain(|t| !(t.provider == provider && plan.remove_local.contains(&t.id)));
+        let mut changed = self.items.len() != before;
+        let fresh: Vec<Track> = plan.add_local.iter().filter(|t| !self.contains(t.provider, &t.id)).cloned().collect();
+        changed |= !fresh.is_empty();
+        if first_sync {
+            self.items.extend(fresh);
+        } else {
+            self.items.splice(0..0, fresh);
+        }
+        if changed {
+            self.save();
+        }
+    }
+
+    /// Запоминает итог сверки: какие лайки теперь есть с обеих сторон. Вызывается после `apply_pulled` и отправки плана.
+    /// Не удавшееся снятие лайка в аккаунте остаётся «согласованным»: иначе при следующей сверке лайк вернулся бы сюда.
+    pub fn finish_sync(&mut self, provider: ProviderKind, remote: &[Track], outcome: &LikesPushOutcome) {
+        let mut remote_after: HashSet<String> = remote.iter().filter(|t| t.provider == provider).map(|t| t.id.clone()).collect();
+        remote_after.extend(outcome.liked.iter().cloned());
+        for id in &outcome.unliked {
+            remote_after.remove(id);
+        }
+        let mut agreed: Vec<String> =
+            self.items.iter().filter(|t| t.provider == provider && remote_after.contains(&t.id)).map(|t| t.id.clone()).collect();
+        agreed.extend(outcome.failed_unlike.iter().cloned());
+        agreed.sort();
+        agreed.dedup();
+        match self.synced.iter_mut().find(|(p, _)| *p == provider) {
+            Some((_, ids)) => *ids = agreed,
+            None => self.synced.push((provider, agreed)),
+        }
+        self.save();
+    }
+
+    /// Забывает, что было согласовано с сервисом (выход из аккаунта): следующая сверка снова первая и ничего не снимает здесь.
+    pub fn forget_sync(&mut self, provider: ProviderKind) {
+        let before = self.synced.len();
+        self.synced.retain(|(p, _)| *p != provider);
+        if self.synced.len() != before {
+            self.save();
+        }
+    }
+
+    fn synced_for(&self, provider: ProviderKind) -> &[String] {
+        self.synced.iter().find(|(p, _)| *p == provider).map(|(_, ids)| ids.as_slice()).unwrap_or(&[])
+    }
+
+    fn save(&self) {
+        save_or_log(&self.path, "понравившиеся", &serialize(&self.items, &self.synced));
     }
 }
 
@@ -72,12 +165,29 @@ fn toggle_in(items: &mut Vec<Track>, track: &Track) -> bool {
     true
 }
 
-fn serialize(items: &[Track]) -> String {
-    items.iter().map(|t| encode_track(t) + "\n").collect()
+fn serialize(items: &[Track], synced: &[(ProviderKind, Vec<String>)]) -> String {
+    let mut text: String = items.iter().map(|t| encode_track(t) + "\n").collect();
+    for (provider, ids) in synced {
+        let ids: Vec<String> = ids.iter().map(|id| escape(id)).collect();
+        text.push_str(&format!("{SYNCED_TAG}\t{}\t{}\n", provider.key(), ids.join(&ID_SEP.to_string())));
+    }
+    text
 }
 
-fn parse(text: &str) -> Vec<Track> {
-    text.lines().filter_map(decode_track).collect()
+fn parse(text: &str) -> (Vec<Track>, Vec<(ProviderKind, Vec<String>)>) {
+    let mut items = Vec::new();
+    let mut synced = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(SYNCED_TAG).and_then(|r| r.strip_prefix('\t')) {
+            let Some((provider, ids)) = rest.split_once('\t') else { continue };
+            if let Some(provider) = ProviderKind::from_key(provider) {
+                synced.push((provider, ids.split(ID_SEP).filter(|i| !i.is_empty()).map(unescape).collect()));
+            }
+        } else if let Some(track) = decode_track(line) {
+            items.push(track);
+        }
+    }
+    (items, synced)
 }
 
 #[cfg(test)]
@@ -176,7 +286,7 @@ mod tests {
     #[test]
     fn broken_lines_are_skipped_not_fatal() {
         let good = encode_track(&track("ok", ProviderKind::Local));
-        let items = parse(&format!("мусор\n{good}\nlocal\tx\n"));
+        let (items, _) = parse(&format!("мусор\n{good}\nlocal\tx\n"));
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "ok");
     }
@@ -184,5 +294,109 @@ mod tests {
     #[test]
     fn no_file_means_no_likes() {
         assert!(Likes::open(Some(temp_file("likes", "missing"))).items().is_empty());
+    }
+
+    use ProviderKind::{SoundCloud as SC, Vk};
+
+    fn ids(items: &[Track]) -> Vec<&str> {
+        items.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    fn likes_with(ids: &[&str]) -> Likes {
+        let mut likes = Likes::open(None);
+        for id in ids.iter().rev() {
+            likes.add(&track(id, SC)); // add кладёт наверх, поэтому с конца: порядок как в `ids`
+        }
+        likes
+    }
+
+    #[test]
+    fn plan_first_sync_takes_remote_and_sends_local_only() {
+        let likes = likes_with(&["mine", "both"]);
+        let plan = likes.sync_plan(SC, &[track("site", SC), track("both", SC)]);
+        assert_eq!((ids(&plan.add_local), ids(&plan.like_remote)), (vec!["site"], vec!["mine"]));
+        assert!(plan.remove_local.is_empty() && plan.unlike_remote.is_empty());
+    }
+
+    #[test]
+    fn plan_tells_who_removed_a_synced_like() {
+        let mut likes = likes_with(&["gone_on_site", "gone_here", "kept"]);
+        likes.finish_sync(SC, &[track("gone_on_site", SC), track("gone_here", SC), track("kept", SC)], &Default::default());
+        likes.remove(SC, "gone_here"); // сняли здесь
+        let plan = likes.sync_plan(SC, &[track("gone_here", SC), track("kept", SC)]); // на сайте сняли gone_on_site
+        assert_eq!(plan.remove_local, ["gone_on_site"]);
+        assert_eq!(ids(&plan.unlike_remote), ["gone_here"]);
+        assert!(plan.add_local.is_empty() && plan.like_remote.is_empty());
+    }
+
+    #[test]
+    fn plan_ignores_other_services() {
+        let mut likes = Likes::open(None);
+        likes.add(&track("1", Vk));
+        let plan = likes.sync_plan(SC, &[track("1", Vk)]);
+        assert!(plan.is_empty(), "лайки VK не касаются сверки с SoundCloud");
+    }
+
+    #[test]
+    fn first_pull_goes_below_local_and_later_pulls_go_on_top() {
+        let mut likes = likes_with(&["mine"]);
+        let plan = likes.sync_plan(SC, &[track("s1", SC), track("s2", SC)]);
+        likes.apply_pulled(SC, &plan);
+        assert_eq!(ids(likes.items()), ["mine", "s1", "s2"]);
+        likes.finish_sync(SC, &[track("s1", SC), track("s2", SC), track("mine", SC)], &Default::default());
+
+        let plan = likes.sync_plan(SC, &[track("n1", SC), track("n2", SC), track("s1", SC), track("s2", SC), track("mine", SC)]);
+        likes.apply_pulled(SC, &plan);
+        assert_eq!(ids(likes.items()), ["n1", "n2", "mine", "s1", "s2"], "новое с сайта наверху, в порядке аккаунта");
+    }
+
+    #[test]
+    fn apply_pulled_removes_likes_taken_off_on_site() {
+        let mut likes = likes_with(&["a", "b"]);
+        likes.finish_sync(SC, &[track("a", SC), track("b", SC)], &Default::default());
+        let plan = likes.sync_plan(SC, &[track("a", SC)]);
+        likes.apply_pulled(SC, &plan);
+        assert_eq!(ids(likes.items()), ["a"]);
+    }
+
+    #[test]
+    fn finish_sync_counts_sent_likes_and_keeps_failed_unlikes_for_retry() {
+        let mut likes = likes_with(&["sent", "unsent"]);
+        let outcome = LikesPushOutcome {
+            liked: vec!["sent".into()],
+            failed_like: vec!["unsent".into()],
+            failed_unlike: vec!["stuck".into()],
+            ..Default::default()
+        };
+        likes.finish_sync(SC, &[], &outcome);
+        assert_eq!(likes.synced_for(SC), ["sent", "stuck"]);
+        // «stuck» снят здесь, но в аккаунте остался: следующая сверка снова пошлёт снятие, а не вернёт лайк сюда
+        let plan = likes.sync_plan(SC, &[track("sent", SC), track("stuck", SC)]);
+        assert_eq!(ids(&plan.unlike_remote), ["stuck"]);
+        assert!(plan.add_local.is_empty());
+    }
+
+    #[test]
+    fn forgetting_sync_makes_next_sync_a_merge_that_removes_nothing() {
+        let mut likes = likes_with(&["a"]);
+        likes.finish_sync(SC, &[track("a", SC)], &Default::default());
+        likes.forget_sync(SC); // вышли; зашли под другим аккаунтом, где «a» нет
+        let plan = likes.sync_plan(SC, &[track("other", SC)]);
+        assert!(plan.remove_local.is_empty(), "чужой аккаунт не должен стирать здешние лайки");
+        assert_eq!((ids(&plan.like_remote), ids(&plan.add_local)), (vec!["a"], vec!["other"]));
+    }
+
+    #[test]
+    fn synced_state_survives_restart_and_tracks_stay_intact() {
+        let path = temp_file("likes", "synced");
+        let mut likes = Likes::open(Some(path.clone()));
+        likes.add(&track("1", SC));
+        likes.finish_sync(SC, &[track("1", SC)], &Default::default());
+        likes.finish_sync(Vk, &[], &Default::default()); // пустая запись тоже помнится: «сверка с VK уже была»
+        let reopened = Likes::open(Some(path.clone()));
+        assert_eq!(ids(reopened.items()), ["1"]);
+        assert_eq!(reopened.synced_for(SC), ["1"]);
+        assert!(reopened.synced.iter().any(|(p, ids)| *p == Vk && ids.is_empty()));
+        cleanup(&path);
     }
 }

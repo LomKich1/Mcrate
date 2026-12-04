@@ -32,6 +32,25 @@ const SCOPE_TABS: [(&str, SearchScope); 5] = [
     ("VK", SearchScope::Only(ProviderKind::Vk)),
 ];
 
+/// Вкладки «Понравившихся»: те же, что в поиске, и ещё «Локальные» (лайки своих файлов). В поиск «Локальные» не входят:
+/// свои файлы там ищутся вместе со всем остальным во вкладке «Все».
+pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 6] = [
+    SCOPE_TABS[0],
+    SCOPE_TABS[1],
+    SCOPE_TABS[2],
+    SCOPE_TABS[3],
+    SCOPE_TABS[4],
+    ("Локальные", SearchScope::Only(ProviderKind::Local)),
+];
+
+/// Полоса вкладок с выбранной `current` из набора `scopes`. Возвращает область, по вкладке которой щёлкнули. Одна на поиск главной
+/// и на «Понравившиеся»: выбор сервиса там и там выглядит и устроен одинаково. `salt` различает индикаторы разных экранов.
+pub(crate) fn scope_tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, scopes: &[(&str, SearchScope)], current: SearchScope) -> Option<SearchScope> {
+    let selected = scopes.iter().position(|(_, scope)| *scope == current).unwrap_or(0);
+    let tabs: Vec<Tab> = scopes.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+    tab_strip(ui, theme, salt, &tabs, selected).map(|index| scopes[index].1)
+}
+
 /// Строка над списком про один источник.
 #[derive(Debug, PartialEq)]
 enum Note {
@@ -67,11 +86,8 @@ impl McrateApp {
     /// Выбор сервиса для поиска: «Все» и по одному сервису, вкладками как на экране автора.
     /// `set_scope` ничего не делает, если область та же, поэтому повторный вызов во втором проходе Liquid Glass безвреден.
     fn search_scope_tabs(&mut self, ui: &mut Ui, theme: &Theme) {
-        let current = self.ctl.find.scope();
-        let selected = SCOPE_TABS.iter().position(|(_, scope)| *scope == current).unwrap_or(0);
-        let tabs: Vec<Tab> = SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
-        if let Some(index) = tab_strip(ui, theme, "home_scope_indicator", &tabs, selected) {
-            self.ctl.find.set_scope(SCOPE_TABS[index].1);
+        if let Some(scope) = scope_tab_strip(ui, theme, "home_scope_indicator", &SCOPE_TABS, self.ctl.find.scope()) {
+            self.ctl.find.set_scope(scope);
         }
         ui.add_space(SCOPE_TABS_GAP);
     }

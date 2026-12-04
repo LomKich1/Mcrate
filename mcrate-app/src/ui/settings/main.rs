@@ -12,10 +12,9 @@ use egui_material_icons::icons as mi;
 use super::controls::{Glyph, Row, Tile, Trailing, group_label, profile_card, settings_group, settings_tiles};
 use super::profile::profile_subtitle;
 use crate::app::{McrateApp, View};
-use crate::settings::{GraphicsSettings, Preferences};
 use crate::theme::Theme;
 use crate::ui::layout::{centered_column, pane_scroll, responsive_column, scroll_end_padding};
-use crate::ui::widgets::{ButtonKind, pill_button};
+use crate::ui::widgets::ButtonKind;
 
 /// Имя профиля по умолчанию: имя пользователя операционной системы. Показывается только на экране,
 /// никуда не сохраняется и не отправляется (учётных записей в приложении нет). Без имени: «Гость».
@@ -50,10 +49,7 @@ impl McrateApp {
 
                         // ---------- сброс ----------
                         ui.add_space(20.0);
-                        if pill_button(ui, theme, "Сбросить все настройки", None, ButtonKind::Outlined).clicked() {
-                            self.settings = GraphicsSettings::default();
-                            self.prefs = Preferences::default();
-                        }
+                        self.reset_all_row(ui, theme, ButtonKind::Outlined);
                         scroll_end_padding(ui, self.bottom_inset);
                     });
                 })

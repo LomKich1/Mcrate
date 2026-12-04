@@ -84,6 +84,9 @@ impl TrackCache {
 const API_BASE: &str = "https://api-v2.soundcloud.com";
 /// Сколько страниц каталога автора читаем (по `PAGE_LIMIT` треков): у огромных каталогов хвост не нужен, а запросов было бы десятки.
 const CATALOG_PAGES: usize = 10;
+/// Сколько страниц лайков читаем (по `PAGE_LIMIT`): лайков у людей много больше, чем треков у автора. Сверка по неполному
+/// списку сочла бы нечитанное «снятым на сайте» и стёрла бы лайки здесь, поэтому сверх этого предела отдаём ошибку, а не часть.
+const LIKES_PAGES: usize = 200;
 /// Сколько элементов просим на страницу.
 const PAGE_LIMIT: &str = "100";
 /// Сколько треков плейлиста сервис отдаёт за один запрос «по списку id».
@@ -227,6 +230,12 @@ impl SoundCloudProvider {
             }
             let resp = request.send().await.map_err(net_err)?;
             let status = resp.status();
+            let body = resp.text().await.map_err(net_err)?;
+            // Проверяем раньше повтора: client_id тут ни при чём, а лишние запросы только усиливают подозрения антибота.
+            if status.as_u16() == 403 && is_bot_check(&body) {
+                eprintln!("SoundCloud: антибот требует капчу на {}", url.path());
+                return Err(ProviderError::BotCheck);
+            }
             if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 {
                 self.forget_client_id(); // забываем старый (и в файле), на втором круге добудем новый
                 continue;
@@ -236,7 +245,6 @@ impl SoundCloudProvider {
                 eprintln!("SoundCloud: 401 на {} при свежем client_id, токен не принят", url.path());
                 return Err(ProviderError::NotAuthorized); // client_id свежий, значит не принят токен
             }
-            let body = resp.text().await.map_err(net_err)?;
             if !status.is_success() {
                 eprintln!("SoundCloud: код {status} на {}", url.path()); // 403 здесь часто значит антибот (DataDome), а не токен
                 return Err(ProviderError::Network(format!("код {status}: {}", short(&body, 150))));
@@ -291,14 +299,20 @@ impl SoundCloudProvider {
 
     /// Сырые элементы списка с несколькими страницами (не больше `CATALOG_PAGES`).
     async fn get_pages(&self, path: &str) -> ProviderResult<Vec<Value>> {
+        Ok(self.get_pages_up_to(path, CATALOG_PAGES).await?.0)
+    }
+
+    /// То же, но предел страниц задаёт вызывающий. Второе значение: `true`, если список прочитан до конца
+    /// (адреса следующей страницы больше нет), `false`, если остановились на пределе.
+    async fn get_pages_up_to(&self, path: &str, max_pages: usize) -> ProviderResult<(Vec<Value>, bool)> {
         let (mut all, mut next) = self.get_page(&self.api(path), &[("limit", PAGE_LIMIT), ("linked_partitioning", "1")]).await?;
-        for _ in 1..CATALOG_PAGES {
+        for _ in 1..max_pages {
             let Some(href) = next.take() else { break };
             let (items, more) = self.get_page(&href, &[]).await?;
             all.extend(items);
             next = more;
         }
-        Ok(all)
+        Ok((all, next.is_none()))
     }
 
     /// Вход по токену из браузера (значение `oauth_token` с сайта soundcloud.com). Токен проверяется запросом «кто я»;
@@ -359,6 +373,11 @@ impl SoundCloudProvider {
     }
 }
 
+/// Отказ антибота (DataDome): вместо ответа API приходит адрес страницы с капчей.
+fn is_bot_check(body: &str) -> bool {
+    body.contains("captcha-delivery.com")
+}
+
 #[async_trait]
 impl MusicProvider for SoundCloudProvider {
     fn kind(&self) -> ProviderKind {
@@ -392,8 +411,35 @@ impl MusicProvider for SoundCloudProvider {
         Ok(if chosen.protocol == "hls" { StreamSource::HlsPlaylist(url) } else { StreamSource::DirectUrl(url) })
     }
 
-    async fn set_like(&self, _track: &Track, _liked: bool) -> ProviderResult<()> {
-        Err(ProviderError::Unsupported) // без входа в аккаунт лайкать нельзя
+    /// НЕОФИЦИАЛЬНО: путь `PUT/DELETE /users/{я}/track_likes/{трек}` взят из того, что делает сайт, и не проверен
+    /// на живом аккаунте. Если SoundCloud его изменил, вернётся ошибка сети с кодом, а не тихий успех.
+    async fn set_like(&self, track: &Track, liked: bool) -> ProviderResult<()> {
+        if track.provider != ProviderKind::SoundCloud {
+            return Err(ProviderError::Unsupported);
+        }
+        let track_id = numeric_id(&track.id)?;
+        let me = self.account_id().await?; // без входа сразу NotAuthorized, без единого запроса
+        let token = self.token.lock().unwrap().clone().ok_or(ProviderError::NotAuthorized)?;
+        let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+        // Тело ответа не разбираем: нужно только «получилось».
+        self.request_text(method, &self.api(&format!("/users/{me}/track_likes/{track_id}")), &[], Some(&token)).await.map(|_| ())
+    }
+
+    /// НЕОФИЦИАЛЬНО: `GET /users/{я}/track_likes` (как у сайта, не проверено на живом аккаунте). Элементы списка
+    /// это `{created_at, track}`; сам трек лежит в поле `track`.
+    async fn liked_tracks(&self) -> ProviderResult<Vec<Track>> {
+        let me = self.account_id().await?;
+        let (items, complete) = self.get_pages_up_to(&format!("/users/{me}/track_likes"), LIKES_PAGES).await?;
+        if !complete {
+            return Err(ProviderError::UnexpectedResponse(format!("лайков больше, чем читаем за раз ({} шт.)", LIKES_PAGES * 100)));
+        }
+        let mut raw = liked_track_values(&items);
+        // В память провайдера (`TrackCache`) помещается лишь часть, и вытесняются самые первые записи: кладём с конца,
+        // чтобы остались самые свежие лайки (их и включают чаще всего).
+        raw.reverse();
+        let mut tracks = self.collect_tracks(&raw);
+        tracks.reverse();
+        Ok(tracks)
     }
 
     async fn search_artists(&self, query: &str) -> ProviderResult<Vec<ArtistInfo>> {
@@ -486,6 +532,12 @@ impl MusicProvider for SoundCloudProvider {
         // Сам исходный трек в «похожих» не нужен.
         Ok(self.collect_tracks(&items).into_iter().filter(|t| t.id != track.id).collect())
     }
+}
+
+/// Треки из элементов списка лайков: у каждого элемента сам трек лежит в поле `track`. Удалённые и закрытые треки
+/// приходят с пустым полем (или без него): они пропускаются.
+fn liked_track_values(items: &[Value]) -> Vec<Value> {
+    items.iter().map(|item| &item["track"]).filter(|track| track.is_object()).cloned().collect()
 }
 
 /// Идентификатор SoundCloud это число; всё остальное в адрес не подставляем (чтобы из id нельзя было сделать другой путь).
@@ -781,6 +833,18 @@ mod tests {
                   "format": { "protocol": "hls", "mime_type": "audio/mpegurl" } }
             ] }
         })
+    }
+
+    #[test]
+    fn liked_items_are_unwrapped_and_empty_ones_skipped() {
+        let items = vec![
+            json!({ "created_at": "2026-01-02T00:00:00Z", "kind": "like", "track": sample("ALLOW") }),
+            json!({ "created_at": "2026-01-01T00:00:00Z", "kind": "like", "track": null }),
+            json!({ "created_at": "2025-12-31T00:00:00Z", "kind": "like" }),
+        ];
+        let tracks = liked_track_values(&items);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0]["id"], 123456u64);
     }
 
     #[test]
@@ -1234,6 +1298,25 @@ mod tests {
         assert!(seen2.lock().unwrap()[0].contains("offset=3"));
         // Второй раз «кто я» не спрашиваем: сервер больше ответов не даёт, а id запомнен.
         assert_eq!(p.account_id.lock().unwrap().as_deref(), Some("99"));
+    }
+
+    #[tokio::test]
+    async fn bot_check_is_not_retried_and_does_not_leak_the_captcha_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = r#"{"url":"https://geo.captcha-delivery.com/captcha/?cid=fake"}"#;
+            let reply = format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes());
+        });
+        let p = provider_at(&base);
+        p.set_token(Some("2-1-2-abc"));
+        let error = p.set_follow("5", true).await.unwrap_err();
+        assert!(matches!(error, ProviderError::BotCheck), "{error:?}");
+        assert!(!error.to_string().contains("captcha-delivery"));
+        assert!(p.client_id.lock().unwrap().is_some(), "client_id не забываем");
     }
 
     #[tokio::test]

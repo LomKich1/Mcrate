@@ -203,6 +203,29 @@ impl DownloadStore {
         Ok(())
     }
 
+    /// Полный сброс: удаляет все файлы из папки загрузок (и недокачанные тоже) и забывает метаданные.
+    /// Папка остаётся. Первая ошибка удаления возвращается после того, как остальное уже стёрто.
+    pub(crate) fn clear_all(&self) -> Result<(), String> {
+        let mut first_error = None;
+        if let Ok(entries) = fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        first_error.get_or_insert(format!("не удалось удалить {}: {error}", path.display()));
+                    }
+                }
+            }
+        }
+        self.index.lock().unwrap_or_else(|error| error.into_inner()).clear();
+        first_error.map_or(Ok(()), Err)
+    }
+
     /// Возвращает существующие загрузки, новые первыми по времени файла. Старые файлы без индекса
     /// тоже показываем: имя содержит сервис и id, поэтому создаём минимальную запись, пока метаданные
     /// не удастся восстановить из истории или плейлиста на стороне Controller.
@@ -568,6 +591,23 @@ mod tests {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].provider, ProviderKind::Vk);
         assert_eq!(remaining[0].id, "42");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_all_removes_every_download_and_the_index() {
+        let dir = temp_dir("downloads-clear-all");
+        let store = DownloadStore::new(dir.clone());
+        store.index.lock().unwrap().add(&track("1", ProviderKind::SoundCloud));
+        let file = make_file(&dir, "soundcloud-1.m4a", 0);
+        let partial = dir.join("soundcloud-2.m4a.part");
+        fs::write(&partial, b"partial").unwrap();
+
+        store.clear_all().unwrap();
+
+        assert!(!file.exists() && !partial.exists());
+        assert!(store.tracks().is_empty());
+        assert!(dir.is_dir(), "папку загрузок оставляем");
         let _ = fs::remove_dir_all(&dir);
     }
 

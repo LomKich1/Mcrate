@@ -77,6 +77,8 @@ enum Command {
     Stop,
     /// Очистить кэш скачанных треков (кроме играющего и следующего).
     ClearCache,
+    /// Полный сброс: остановить звук, очистить очередь, кэш потока и постоянные загрузки.
+    ResetLocalData,
     /// Сохранить трек в постоянную папку загрузок.
     DownloadTrack(Track),
     /// Внутренняя: пользовательская загрузка завершилась.
@@ -260,6 +262,13 @@ impl PlaybackEngine {
     /// команду исполняет поток движка, поэтому новый размер видно со следующего кадра.
     pub fn cache_clear(&self) {
         self.send(Command::ClearCache);
+    }
+
+    /// Полный сброс локальных данных движка: останавливает звук, очищает очередь (и режимы перемешивания и повтора),
+    /// удаляет весь кэш потока и все постоянные загрузки. Команду исполняет поток движка, поэтому результат
+    /// видно со следующего кадра. Файлы очереди и индекса загрузок стирает вызывающий (`mcrate_core::reset`).
+    pub fn reset_local_data(&self) {
+        self.send(Command::ResetLocalData);
     }
 
     /// Скачать онлайн-трек в постоянную папку, не меняя очередь и текущее воспроизведение.
@@ -705,6 +714,7 @@ impl Worker {
             }
             Command::Stop => self.set_idle(),
             Command::ClearCache => self.clear_cache(),
+            Command::ResetLocalData => self.reset_local_data(),
             Command::DownloadTrack(track) => self.start_download(track),
             Command::DownloadFinished { track, result } => self.on_download_finished(track, result),
             Command::LoadFinished { request, result } => self.on_load_finished(request, result),
@@ -1387,6 +1397,22 @@ impl Worker {
         self.cache.clear(&keep);
     }
 
+    /// Полный сброс (см. `PlaybackEngine::reset_local_data`). Звук гасится первым, чтобы файл не был занят
+    /// при удалении (в Windows открытый файл удалить нельзя), и только потом чистятся диски.
+    fn reset_local_data(&mut self) {
+        self.set_idle();
+        self.drop_preload();
+        self.queue.clear();
+        self.queue.set_shuffle(false);
+        self.queue.set_repeat(RepeatMode::Off);
+        self.emit(PlaybackEvent::QueueChanged { len: 0 });
+        self.emit_modes();
+        self.cache.clear(&[]);
+        if let Err(error) = self.downloads.clear_all() {
+            eprintln!("сброс: {error}");
+        }
+    }
+
     fn set_idle(&mut self) {
         self.cancel_loading();
         self.start_paused = false;
@@ -1970,6 +1996,20 @@ mod tests {
         assert!(!fx.log.iter().any(|e| matches!(e, PlaybackEvent::TrackChanged(Some(_)))), "после стопа звук включаться не должен");
         let st = fx.engine.state();
         assert!(!st.is_loading && !st.is_playing && st.current.is_none());
+    }
+
+    #[test]
+    fn reset_local_data_stops_playback_and_empties_the_queue() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut fx) = Fixture::new("reset", &[("a", 0), ("b", 0)]) else { return };
+
+        fx.engine.play_queue(vec![track("a"), track("b")], 0);
+        assert!(fx.wait_for(2000, is_started("a")));
+        fx.engine.reset_local_data();
+        assert!(fx.wait_for(2000, |e| matches!(e, PlaybackEvent::QueueChanged { len: 0 })));
+        let st = fx.engine.state();
+        assert!(!st.is_playing && st.current.is_none(), "после сброса ничего не играет");
+        assert_eq!(fx.engine.cache_stats().files, 0, "кэш потока очищен целиком, в том числе играющий файл");
     }
 
     /// Провайдер, отдающий ссылку на локальный HTTP-сервер: трек идёт по пути «играем во время докачки».

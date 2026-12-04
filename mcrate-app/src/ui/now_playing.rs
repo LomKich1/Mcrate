@@ -369,7 +369,7 @@ impl McrateApp {
                         np_artists(ui, theme, track);
                         ui.add_space(10.0);
                         if like_button(ui, theme, self.ctl.is_liked(track), NP_LIKE_SIZE).clicked() {
-                            self.ctl.toggle_like(track);
+                            crate::ui::track_menu::like_from_player(self, ui.ctx(), track);
                         }
                         ui.add_space(10.0);
                         let queue_count = self.ctl.queue.len();

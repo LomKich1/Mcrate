@@ -12,8 +12,14 @@
 //! переключение делаем сразу (кнопка не мигает), `set_follow` шлём в фоне; полная сверка с аккаунтом
 //! запускается один раз после входа (`sync_subscriptions`).
 //!
+//! Лайки SoundCloud: лайк ставится в `Likes` сразу и уходит в аккаунт в фоне; полная сверка списка идёт после входа
+//! (`controller/likes_sync.rs`).
+//!
 //! Жанры: `GenreCache` (ядро), файл `genres.txt`. Жанры из тегов игравшего трека запоминаются, чтобы знать их
 //! и у копии того же трека без тегов. UI спрашивает `genre_state`, фильтрам отдаётся `genre_cache`.
+
+mod likes_sync; // лайки и аккаунт SoundCloud: отправка и сверка
+mod reset; // полный сброс: стирание локальных данных и выход из сервисов
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -183,6 +189,15 @@ pub struct Controller {
     subscriptions_toggled: Vec<(ArtistRef, bool)>,
     /// Сверка уже запускалась с момента последнего входа (сбрасывается при выходе).
     subscriptions_synced_since_sign_in: bool,
+    /// Ответы фоновых задач лайков (шлёт задача в среде tokio, читает `tick`).
+    likes_tx: std::sync::mpsc::Sender<likes_sync::LikesEvent>,
+    likes_rx: std::sync::mpsc::Receiver<likes_sync::LikesEvent>,
+    /// Идёт ли сейчас сверка лайков.
+    likes_syncing: bool,
+    /// Лайки, поставленные или снятые за время идущей сверки (трек и новое состояние), см. `apply_toggles`.
+    likes_toggled: Vec<(Track, bool)>,
+    /// Сверка лайков уже запускалась с момента последнего входа (сбрасывается при выходе).
+    likes_synced_since_sign_in: bool,
     /// Профили авторов из сверки подписок и открытых страниц: аватар и число подписчиков.
     /// В `subscriptions.txt` хранятся только имя и id, поэтому экран подписок берёт превью отсюда.
     subscription_profiles: HashMap<(ProviderKind, String), ArtistInfo>,
@@ -282,6 +297,7 @@ impl Controller {
         let genres = GenreCache::open(paths::genres_file());
         let subscriptions = Subscriptions::open(paths::subscriptions_file());
         let (subscriptions_tx, subscriptions_rx) = std::sync::mpsc::channel();
+        let (likes_tx, likes_rx) = std::sync::mpsc::channel();
         let mut downloaded = PlaybackEngine::list_downloaded_tracks();
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
         let now = restore_playback(engine.as_ref(), &history, QueueStore::new(paths::queue_file()));
@@ -324,6 +340,11 @@ impl Controller {
             subscriptions_syncing: false,
             subscriptions_toggled: Vec::new(),
             subscriptions_synced_since_sign_in: false,
+            likes_tx,
+            likes_rx,
+            likes_syncing: false,
+            likes_toggled: Vec::new(),
+            likes_synced_since_sign_in: false,
             subscription_profiles: HashMap::new(),
             playing: false,
             loading: false,
@@ -423,6 +444,8 @@ impl Controller {
         self.poll_account();
         self.poll_avatar();
         self.poll_subscriptions();
+        self.poll_likes();
+        self.sync_likes_after_sign_in();
         // Первая сверка подписок после входа: одна на сеанс входа, повторно не дёргаем.
         if !self.subscriptions_synced_since_sign_in && matches!(self.soundcloud_state(), AccountState::SignedIn { .. }) {
             self.subscriptions_synced_since_sign_in = true;
@@ -525,6 +548,7 @@ impl Controller {
             || self.account.is_busy()
             || self.avatar_busy
             || self.subscriptions_syncing
+            || self.likes_syncing
     }
 
     // ---------- автор ----------
@@ -712,6 +736,9 @@ impl Controller {
 
     /// Забирает ответы фоновых задач подписок. Флаг сверки гасят только события самой сверки.
     fn poll_subscriptions(&mut self) {
+        if self.drop_stale_sync_events() {
+            return;
+        }
         while let Ok(event) = self.subscriptions_rx.try_recv() {
             match event {
                 SubscriptionsEvent::Fetched(Ok(remote)) => self.push_subscriptions(remote),
@@ -848,6 +875,7 @@ impl Controller {
         self.account.sign_out(storage_error);
         // Следующий вход снова запустит сверку подписок.
         self.subscriptions_synced_since_sign_in = false;
+        self.forget_likes_sync();
     }
 
     /// Забирает ответы фоновых задач входа.
@@ -936,10 +964,12 @@ impl Controller {
         Arc::clone(&self.download_visuals)
     }
 
-    /// Поставить или снять лайк; возвращает, стоит ли он теперь. Всё делает ядро (`Likes::toggle`).
+    /// Поставить или снять лайк; возвращает, стоит ли он теперь. Всё делает ядро (`Likes::toggle`);
+    /// лайк трека SoundCloud заодно уходит в аккаунт.
     pub fn toggle_like(&mut self, track: &Track) -> bool {
         let liked = self.likes.toggle(track);
         self.liked = Arc::new(liked_keys(self.likes.items()));
+        self.send_like(track, liked);
         liked
     }
 
@@ -948,6 +978,7 @@ impl Controller {
         let removed = self.likes.remove(track.provider, &track.id);
         if removed {
             self.liked = Arc::new(liked_keys(self.likes.items()));
+            self.send_like(track, false);
         }
         removed
     }

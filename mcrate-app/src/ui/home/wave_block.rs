@@ -15,6 +15,8 @@ const WAVE_H_COMPACT: f32 = 148.0;
 const WAVE_COLS_QUANTUM: usize = 20;
 const WAVE_COLS_MIN: usize = 180;
 const WAVE_COLS_MAX: usize = 900;
+/// Период перерисовки топографии, мс (60 кадров в секунду).
+const TOPO_FRAME_MS: u64 = 16;
 
 impl McrateApp {
     /// «Моя волна»: заголовок, две кнопки и анимированная волна из точек.
@@ -95,19 +97,13 @@ impl McrateApp {
         let reduce_motion = theme.settings.reduce_motion;
         let state_id = ui.scope_id().with("topo_state");
 
-        let input = TopoInput {
-            now,
-            playing,
-            spectrum: Some(&self.ctl.visualizer().samples[..]),
-            reduce_motion,
-        };
+        let input = TopoInput { now, playing, spectrum: Some(&self.ctl.visualizer().samples[..]), reduce_motion };
         let mut sim: TopoSim = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
         sim.step(&input);
 
         if !backdrop_pass && !reduce_motion {
-            // Под музыку 60 к/с; в покое рельеф дрейфует очень медленно, хватает 20 к/с.
-            let ms = if sim.busy() { 16 } else { 50 };
-            ui.ctx().request_repaint_after(Duration::from_millis(ms));
+            // Всегда 60 к/с, и в покое тоже: при падении частоты в конце затухания музыки рельеф дёргался.
+            ui.ctx().request_repaint_after(Duration::from_millis(TOPO_FRAME_MS));
         }
         let colors = TopoColors { low: p.secondary, index: p.primary, peak: p.tertiary, dark: p.dark };
         let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));

@@ -70,6 +70,13 @@ impl LocalProvider {
         Ok(unavailable)
     }
 
+    /// Забыть всю библиотеку и записать пустой список (полный сброс приложения). Сами музыкальные файлы
+    /// не удаляются: библиотека хранит только пути к ним.
+    pub fn clear(&self) {
+        self.entries.write().unwrap().clear();
+        self.save_or_log();
+    }
+
     /// Записать список путей в файл сохранения: одна строка = один путь.
     /// Пишем сначала во временный файл, потом переименовываем: если программа упадёт
     /// посреди записи, старый файл останется целым (переименование происходит разом).
@@ -308,6 +315,26 @@ mod tests {
         assert_eq!(tracks[0].duration_secs, 1);
 
         let _ = std::fs::remove_dir_all(&dir); // прибираем за собой
+    }
+
+    #[tokio::test]
+    async fn clear_forgets_the_library_but_keeps_the_music_files() {
+        let dir = temp_dir("clear");
+        let wav = dir.join("song.wav");
+        write_test_wav(&wav);
+        let store = dir.join("library.txt");
+
+        let provider = LocalProvider::with_storage(store.clone());
+        provider.add_file(&wav).unwrap();
+        provider.clear();
+
+        assert!(provider.search("").await.unwrap().is_empty());
+        assert!(wav.exists(), "музыка пользователя остаётся на месте");
+        let reopened = LocalProvider::with_storage(store);
+        assert!(reopened.load().unwrap().is_empty());
+        assert!(reopened.search("").await.unwrap().is_empty(), "после перезапуска библиотека тоже пуста");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

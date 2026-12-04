@@ -43,6 +43,12 @@ impl Downloads {
         }
         removed
     }
+
+    /// Забывает все метаданные (полный сброс приложения) и сразу сохраняет пустой индекс.
+    pub fn clear(&mut self) {
+        self.items.clear();
+        save_or_log(&self.path, "индекс загрузок", &serialize(&self.items));
+    }
 }
 
 fn serialize(items: &[Track]) -> String {
@@ -74,6 +80,18 @@ mod tests {
         downloads.add(&track("a", ProviderKind::SoundCloud));
         let ids: Vec<&str> = downloads.items().iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn clear_forgets_everything_and_is_persisted() {
+        let path = temp_file("downloads", "clear");
+        let mut downloads = Downloads::open(Some(path.clone()));
+        downloads.add(&track("1", ProviderKind::SoundCloud));
+        downloads.add(&track("2", ProviderKind::Vk));
+        downloads.clear();
+        assert!(downloads.items().is_empty());
+        assert!(Downloads::open(Some(path.clone())).items().is_empty());
+        cleanup(&path);
     }
 
     #[test]

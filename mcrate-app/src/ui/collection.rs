@@ -7,7 +7,7 @@
 //! «Понравившиеся», «Плейлисты» и один плейлист (`View::CollectionPlaylist`) лежат здесь;
 //! история хранится на диске (`Controller::history`).
 
-use egui::{FontId, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
+use egui::{CursorIcon, FontId, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
 use mcrate_core::{ArtistRef, Track};
 
 use egui_material_icons::icons as mi;
@@ -22,7 +22,7 @@ use super::layout::{
 };
 use super::playlists::{PlaylistDialog, playlist_row, tracks_count_text};
 use super::settings::controls::{Row, Trailing, settings_group};
-use super::widgets::{ButtonKind, SegmentPos, apply_list_gap, artist_avatar, collage_sample, elided, pill_button, playlist_cover, segment_gap};
+use super::widgets::{ButtonKind, SegmentPos, apply_list_gap, artist_avatar, collage_sample, elided, pill_button, playlist_cover, press_rect, segment_gap};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
@@ -35,6 +35,10 @@ const SUBSCRIPTION_CARD_W: f32 = 128.0;
 const SUBSCRIPTION_CARD_H: f32 = 168.0;
 /// Зазор между карточками в сетке, px.
 const SUBSCRIPTION_GAP: f32 = 12.0;
+/// Насколько затемняется аватар под курсором (непрозрачность слоя состояния): намёк, что карточку можно нажать.
+const SUBSCRIPTION_HOVER_ALPHA: f32 = 0.10;
+/// За сколько секунд подсветка наведения появляется и гаснет.
+const SUBSCRIPTION_HOVER_SECS: f32 = 0.14;
 
 /// Сколько последних треков показываем внизу главного экрана раздела.
 const RECENT_COUNT: usize = 10;
@@ -379,36 +383,37 @@ impl McrateApp {
 }
 
 /// Круглый аватар, имя и число подписчиков. `true`, если нажали карточку.
+///
+/// Наведение: курсор-«рука», затемнение аватара и имя цвета акцента. Нажатие вдавливает только аватар (`press_rect`);
+/// подписи стоят на месте. Клик ловится по всей карточке, а не по сжатому кругу, поэтому край не дрожит под курсором.
 fn subscription_card(ui: &mut Ui, theme: &Theme, name: &str, avatar_url: Option<&str>, followers: Option<u64>) -> bool {
     let p = &theme.palette;
     let (rect, resp) = ui.allocate_exact_size(vec2(SUBSCRIPTION_CARD_W, SUBSCRIPTION_CARD_H), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if !ui.is_rect_visible(rect) {
         return false;
     }
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("subscription_hover"), resp.hovered(), SUBSCRIPTION_HOVER_SECS);
     let avatar_side = SUBSCRIPTION_AVATAR.min(rect.width());
-    let avatar_rect = egui::Rect::from_center_size(pos2(rect.center().x, rect.top() + avatar_side * 0.5), Vec2::splat(avatar_side));
+    let avatar_rest = egui::Rect::from_center_size(pos2(rect.center().x, rect.top() + avatar_side * 0.5), Vec2::splat(avatar_side));
+    // Вдавливается только аватар: имя и подпись ниже рисуются от `avatar_rest`, то есть от места в покое.
+    let avatar_rect = press_rect(ui, resp.id, &resp, avatar_rest);
     // Именно `new_child`, а не `scope_builder`: scope после выхода сдвигает курсор родителя на свой `min_rect`,
     // а карточка уже выделена целиком через `allocate_exact_size`. Двойное выделение ломало раскладку
     // `horizontal_wrapped`, и карточки наезжали друг на друга по диагонали.
     let mut avatar_ui = ui.new_child(egui::UiBuilder::new().max_rect(avatar_rect));
-    artist_avatar(&mut avatar_ui, theme, avatar_rect, avatar_url, name, avatar_side * 0.5);
+    artist_avatar(&mut avatar_ui, theme, avatar_rect, avatar_url, name, avatar_rect.width() * 0.5);
     let painter = ui.painter();
+    painter.circle_filled(avatar_rect.center(), avatar_rect.width() * 0.5, p.on_surface.gamma_multiply(SUBSCRIPTION_HOVER_ALPHA * hover));
     let text_w = rect.width() - 4.0;
-    let name_pos = pos2(rect.center().x, avatar_rect.bottom() + 10.0);
-    let name_galley = elided(painter, name, FontId::proportional(13.0), p.on_surface, text_w);
-    painter.galley(
-        pos2(name_pos.x - name_galley.size().x * 0.5, name_pos.y),
-        name_galley,
-        p.on_surface,
-    );
+    let name_color = p.on_surface.lerp_to_gamma(p.primary, hover);
+    let name_pos = pos2(rect.center().x, avatar_rest.bottom() + 10.0);
+    let name_galley = elided(painter, name, FontId::proportional(13.0), name_color, text_w);
+    painter.galley(pos2(name_pos.x - name_galley.size().x * 0.5, name_pos.y), name_galley, name_color);
     if let Some(count) = followers {
         let caption = followers_text(count);
         let sub = elided(painter, &caption, FontId::proportional(12.0), p.on_surface_variant, text_w);
-        painter.galley(
-            pos2(rect.center().x - sub.size().x * 0.5, name_pos.y + 18.0),
-            sub,
-            p.on_surface_variant,
-        );
+        painter.galley(pos2(rect.center().x - sub.size().x * 0.5, name_pos.y + 18.0), sub, p.on_surface_variant);
     }
     resp.clicked()
 }

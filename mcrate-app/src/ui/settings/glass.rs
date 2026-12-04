@@ -47,10 +47,7 @@ impl McrateApp {
 
                 ui.add_space(12.0);
                 let reset_kind = if theme.glass_active() { ButtonKind::Tonal } else { ButtonKind::Outlined };
-                if pill_button(ui, theme, "Сбросить все настройки", None, reset_kind).clicked() {
-                    self.settings = GraphicsSettings::default();
-                    self.prefs = crate::settings::Preferences::default();
-                }
+                self.reset_all_row(ui, theme, reset_kind);
                 scroll_end_padding(ui, self.bottom_inset);
             });
         });

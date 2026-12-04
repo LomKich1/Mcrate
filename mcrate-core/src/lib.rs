@@ -11,12 +11,14 @@ pub mod genres; // кэш жанров треков и состояние «жа
 pub mod history; // история прослушивания на диске
 pub mod import; // импорт списков треков из файлов (m3u, csv) в коллекции
 pub mod likes; // понравившиеся треки на диске
+pub mod likes_sync; // сверка понравившихся с аккаунтом сервиса
 pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
 pub mod profile; // никнейм и дата создания профиля владельца
 pub mod queue_store; // очередь воспроизведения на диске
 pub mod quick_pick; // подборка «Быстрый выбор» по истории, лайкам и подпискам
+pub mod reset; // полный сброс: стирание всех локальных данных приложения
 pub mod secrets; // секреты (токены) в хранилище системы
 pub mod subscriptions; // подписки на авторов
 mod track_codec; // запись трека строкой и атомарная запись файла (общее для history/likes/playlists)
@@ -26,6 +28,7 @@ pub use filters::{FilterContext, SourceKind, Tag, TagGroup, TagInfo, TagSelectio
 pub use genres::{GenreCache, GenreState};
 pub use history::{HISTORY_MAX, History, PlayStats};
 pub use likes::Likes;
+pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};
 pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
@@ -121,6 +124,9 @@ pub enum StreamSource {
 pub enum ProviderError {
     #[error("сервис не подключён или токен недействителен")]
     NotAuthorized,
+    /// Антибот сервиса требует капчу. Повторять запрос бесполезно; ответ сервиса сюда не кладём: в нём адрес с параметрами.
+    #[error("сервис требует проверку «вы не робот» и не принял запрос; сделайте это действие на сайте")]
+    BotCheck,
     #[error("ошибка сети: {0}")] // {0} подставит строку из скобок ниже
     Network(String),
     #[error("неожиданный ответ сервиса (возможно, API изменился): {0}")]
@@ -151,6 +157,12 @@ pub trait MusicProvider: Send + Sync {
 
     /// Поставить или снять лайк.
     async fn set_like(&self, track: &Track, liked: bool) -> ProviderResult<()>;
+
+    /// Все лайки аккаунта на сервисе, самый свежий первым. Без входа `NotAuthorized`. Список обязан быть полным:
+    /// по нему сверка решает, что лайк снят на сайте, поэтому обрезанный ответ сервис должен отдавать ошибкой.
+    async fn liked_tracks(&self) -> ProviderResult<Vec<Track>> {
+        Err(ProviderError::Unsupported)
+    }
 
     // Авторы, плейлисты и похожие треки. Не каждый сервис это умеет: по умолчанию `Unsupported`,
     // чтобы существующие провайдеры не пришлось менять. Кто умеет, переопределяет нужные методы.

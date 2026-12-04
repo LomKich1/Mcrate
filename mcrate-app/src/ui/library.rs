@@ -11,15 +11,17 @@ use super::components::{
     draw_header_in, empty_state, empty_state_top_space, empty_state_with, narrow_title_shown, reserve_header, side_center_x, main_column_left, split_is_wide, split_page,
     title_scroll_page, title_search_row, track_list,
 };
+use super::home::{LIKED_SCOPE_TABS, scope_tab_strip};
+use super::like_reveal;
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding, wheel_scroll_area};
 use super::window_layout::EDGE;
-use super::widgets::{ButtonKind, apply_list_gap, collage_sample, error_banner, loading_indicator, pill_button, pill_button_width, playlist_cover, status_snackbar};
+use super::widgets::{ButtonKind, apply_list_gap, collage_sample, error_banner, loading_indicator, pill_button, pill_button_width, playlist_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::Controller;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use mcrate_core::{ProviderKind, Track};
-use mcrate_providers::Problem;
+use mcrate_providers::{Problem, SearchScope};
 
 /// Расширения для диалога выбора файлов. Список такой же, как в LocalProvider.
 const AUDIO_EXT: [&str; 6] = ["mp3", "flac", "ogg", "wav", "m4a", "aac"];
@@ -42,6 +44,12 @@ const ALBUM_LOADING_SIZE: f32 = 36.0;
 const SEARCH_HINT: &str = "Поиск по названию и исполнителю";
 /// Ширина блока кнопок «Файлы» и «Папка» справа от поиска у локальной коллекции, px.
 const LOCAL_BUTTONS_W: f32 = 250.0;
+/// Отступ между вкладками сервисов «Понравившихся» и списком, px.
+const LIKED_TABS_GAP: f32 = 6.0;
+/// Сторона индикатора «идёт синхронизация» под вкладками, px.
+const SYNC_INDICATOR_SIZE: f32 = 20.0;
+/// Отступ после строки «идёт синхронизация», px.
+const SYNC_NOTE_GAP: f32 = 8.0;
 /// Размер числа треков под обложкой, px.
 const COUNT_SIZE: f32 = 13.0;
 /// Зазор между словом «Треки» и числом, px.
@@ -253,20 +261,9 @@ impl McrateApp {
         retry
     }
 
-    /// Строки над списком: статус добавления файлов (у локальной коллекции) и пояснение альбома.
-    /// `true`: нажали «Повторить» у альбома.
+    /// Строки над списком: пояснение альбома. `true`: нажали «Повторить» у альбома.
+    /// Ошибки и итоги действий показывает общее сообщение над плеером (`ui/toast.rs`).
     fn collection_notices(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) -> bool {
-        let p = &theme.palette;
-        if kind == TrackCollectionKind::Local
-            && let Some(status) = self.ctl.status.clone()
-        {
-            if theme.glass_active() {
-                ui.label(RichText::new(status).size(13.0).color(p.on_surface_variant));
-            } else if status_snackbar(ui, theme, &status) {
-                self.ctl.status = None;
-            }
-            ui.add_space(8.0);
-        }
         kind == TrackCollectionKind::Album && self.album_notice(ui, theme)
     }
 
@@ -361,7 +358,9 @@ impl McrateApp {
     ) -> Option<usize> {
         let (count, current, playing) = view;
         if count == 0 {
-            ui.label(RichText::new("Ничего не найдено").color(theme.palette.on_surface_variant));
+            // Вкладки нужны и здесь: пустой сервис не должен запирать пользователя на пустой вкладке.
+            self.liked_scope_header(ui, theme, kind);
+            ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
             return None;
         }
         let end_inset = self.bottom_inset;
@@ -383,6 +382,7 @@ impl McrateApp {
                 area.show(ui, |ui| {
                     // Первая строка стоит там же, где стояла бы под поиском; над ней область пустая и уходит под поиск.
                     ui.add_space(free.top() - top);
+                    self.liked_scope_header(ui, theme, kind);
                     clicked = self.track_collection_rows(ui, theme, &self.filtered, current, playing, kind);
                     if !theme.glass_active() {
                         ui.add_space(10.0);
@@ -411,15 +411,47 @@ impl McrateApp {
                 self.track_collection_panel(ui, theme, PanelInfo { filtered: count, cover_size: 96.0, vertical: false, kind })
             });
             page.main(ui, |ui| {
+                self.liked_scope_header(ui, theme, kind);
                 collection_list_header(ui, theme, count);
                 if count == 0 {
-                    ui.label(RichText::new("Ничего не найдено").color(theme.palette.on_surface_variant));
+                    ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
                 } else {
                     clicked = self.track_collection_rows(ui, theme, &self.filtered, current, playing, kind);
                 }
             });
         });
         clicked
+    }
+
+    /// Над списком «Понравившихся»: вкладки «Все / сервисы» (как в поиске главной) и строка, пока идёт сверка с аккаунтом.
+    /// У остальных коллекций ничего не рисует. Клик не меняет состояние сразу: его применяет `refresh_filter` в следующем кадре.
+    fn liked_scope_header(&self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
+        if kind != TrackCollectionKind::Liked {
+            return;
+        }
+        centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
+            if let Some(scope) = scope_tab_strip(ui, theme, "liked_scope_indicator", &LIKED_SCOPE_TABS, self.liked_scope) {
+                self.liked_scope_pick.set(Some(scope));
+                ui.ctx().request_repaint(); // без запроса следующий кадр мог бы не прийти, пока мышь не двинется
+            }
+            ui.add_space(LIKED_TABS_GAP);
+            if self.ctl.likes_syncing() {
+                ui.horizontal(|ui| {
+                    loading_indicator(ui, theme, SYNC_INDICATOR_SIZE);
+                    ui.label(RichText::new("Синхронизация лайков с SoundCloud…").size(13.0).color(theme.palette.on_surface_variant));
+                });
+                ui.add_space(SYNC_NOTE_GAP);
+            }
+        });
+    }
+
+    /// Что сказать, когда список пуст: после выбора сервиса без лайков причина не в поиске, а в самом сервисе.
+    fn nothing_found_text(&self, kind: TrackCollectionKind) -> &'static str {
+        if kind == TrackCollectionKind::Liked && self.search.trim().is_empty() && self.liked_scope != SearchScope::All {
+            "Лайков с этого сервиса пока нет"
+        } else {
+            "Ничего не найдено"
+        }
     }
 
     /// Видимые строки коллекции; `rows_in_view` резервирует высоту полного списка, не создавая невидимые виджеты.
@@ -432,7 +464,9 @@ impl McrateApp {
         playing: bool,
         kind: TrackCollectionKind,
     ) -> Option<usize> {
-        centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
+        // Анимация появления новой строки нужна только в «Понравившихся» (см. `like_reveal`).
+        like_reveal::set_liked_page(ui.ctx(), kind == TrackCollectionKind::Liked);
+        let clicked = centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
             apply_list_gap(ui, theme);
             rows_in_view(ui, items.len(), theme.list_item_height(2), |ui, range| {
                 let rows = range.map(|index| (index, &items[index]));
@@ -443,7 +477,9 @@ impl McrateApp {
                     track_list(ui, theme, rows, items.len(), is_current, playing)
                 }
             })
-        })
+        });
+        like_reveal::set_liked_page(ui.ctx(), false);
+        clicked
     }
 
     /// Пустая коллекция: подсказка своего вида (у альбома ещё и индикатор, пока треки грузятся).

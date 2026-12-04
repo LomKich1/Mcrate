@@ -10,7 +10,6 @@ use crate::app::{McrateApp, View};
 use crate::controller::{DownloadVisual, LikeKey};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, glass, with_alpha};
-use crate::ui::widgets::status_snackbar;
 use crate::ui::playlists::PlaylistDialog;
 use crate::ui::ripple;
 use crate::ui::thanos::{self, RemovalKind};
@@ -109,7 +108,18 @@ pub(crate) fn download_visual(ctx: &Context, track: &Track) -> Option<DownloadVi
 
 /// Строка просит поставить или снять лайк с `track`; `row_id` нужен для анимации удаления из понравившихся.
 pub(crate) fn request_like(ctx: &Context, track: &Track, row_id: Id) {
-    ctx.data_mut(|d| d.insert_temp(like_request_id(), (track.clone(), row_id)));
+    ctx.data_mut(|d| d.insert_temp(like_request_id(), (track.clone(), Some(row_id))));
+}
+
+/// Лайк из мини-плеера или экрана «Сейчас играет»: на экране понравившихся снятие лайка проходит
+/// с тем же распадом строки, что и из самого списка. На остальных экранах лайк меняется сразу.
+pub(crate) fn like_from_player(app: &mut McrateApp, ctx: &Context, track: &Track) {
+    if app.view == View::CollectionLiked && app.ctl.is_liked(track) {
+        ctx.data_mut(|d| d.insert_temp(like_request_id(), (track.clone(), None::<Id>)));
+        ctx.request_repaint(); // запрос заберёт следующий кадр
+    } else {
+        app.ctl.toggle_like(track);
+    }
 }
 
 /// Строка просит открыть меню для `track` в месте `anchor` (у кнопки или у курсора).
@@ -127,16 +137,18 @@ impl McrateApp {
             None => {}
         }
         let request = ctx.data_mut(|d| {
-            let request = d.get_temp::<(Track, Id)>(like_request_id());
-            d.remove::<(Track, Id)>(like_request_id());
+            let request = d.get_temp::<(Track, Option<Id>)>(like_request_id());
+            d.remove::<(Track, Option<Id>)>(like_request_id());
             request
         });
         if let Some((track, row_id)) = request {
+            // Лайк снят вне списка (мини-плеер): строку ищем по треку среди видимых в прошлом кадре.
+            let row_id = row_id.or_else(|| thanos::row_id_for_track(ctx, &track));
             // На экране понравившихся снятие лайка одновременно удаляет строку.
             // Запускаем тот же Thanos-эффект, что и в контекстном меню, и снимаем лайк
             // только после завершения анимации.
             let remove_from_liked = self.view == View::CollectionLiked && is_liked(ctx, &track);
-            if remove_from_liked {
+            if remove_from_liked && let Some(row_id) = row_id {
                 // Одновременно поддерживаем только один распад: иначе виртуализированный
                 // список изменит геометрию под уже захваченным снимком.
                 if !thanos::has_active_removal(ctx)
@@ -152,6 +164,7 @@ impl McrateApp {
                     self.ctl.remove_like(&track);
                 }
             } else {
+                // Не экран понравившихся либо трека нет среди видимых строк: лайк снимается сразу, без распада.
                 self.ctl.toggle_like(&track);
             }
         }
@@ -224,22 +237,6 @@ impl McrateApp {
         }
         if chosen.is_some() || outside_press || escape {
             self.track_menu = None;
-        }
-    }
-
-    /// Показывает ошибки фоновой загрузки; успешное сохранение отмечается анимацией на обложке трека.
-    pub(crate) fn show_download_status(&mut self, ctx: &Context, theme: &Theme) {
-        let Some(message) = self.ctl.download_status.clone() else { return };
-        let dismissed = Area::new(Id::unique("download_status"))
-            .order(Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -104.0))
-            .show(ctx, |ui| {
-                ui.set_max_width((ctx.content_rect().width() - 32.0).min(560.0));
-                status_snackbar(ui, theme, &message)
-            })
-            .inner;
-        if dismissed {
-            self.ctl.download_status = None;
         }
     }
 
