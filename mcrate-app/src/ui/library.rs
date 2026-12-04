@@ -15,7 +15,10 @@ use super::home::{LIKED_SCOPE_TABS, scope_tab_strip};
 use super::like_reveal;
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding, wheel_scroll_area};
 use super::window_layout::EDGE;
-use super::widgets::{ButtonKind, apply_list_gap, collage_sample, error_banner, loading_indicator, pill_button, pill_button_width, playlist_cover};
+use super::widgets::{
+    ButtonKind, apply_list_gap, collage_sample, error_banner, loading_indicator, pill_button,
+    pill_button_width, playlist_cover,
+};
 use crate::app::{McrateApp, View};
 use crate::controller::Controller;
 use crate::icons::Icon;
@@ -343,6 +346,20 @@ impl McrateApp {
                 self.ctl.play_list(self.filtered.clone(), 0);
             }
         }
+        if kind == TrackCollectionKind::Liked && !self.collection_items(kind).is_empty() {
+            ui.add_space(10.0);
+            ui.vertical_centered(|ui| {
+                let active = self.ctl.liked_downloads_in_progress();
+                let response = liked_download_button(ui, theme, active);
+                if response.clicked() {
+                    if active {
+                        self.ctl.cancel_liked_downloads();
+                    } else {
+                        self.ctl.download_liked_tracks();
+                    }
+                }
+            });
+        }
     }
 
     /// Отдельная прокрутка треков в правой колонке широкой страницы. `view`: сколько найдено, какой трек сейчас играет и
@@ -582,6 +599,66 @@ fn tracks_caption(ui: &mut Ui, theme: &Theme, cover: Rect, count: usize) {
     let count_pos = pos2(left + big.size().x + COUNT_GAP, small_y);
     ui.painter().galley(pos2(left, slot.top()), big, p.on_surface);
     ui.painter().galley(count_pos, small, p.on_surface_variant);
+}
+
+/// Плоская кнопка массовой загрузки. Вся область 44×44 является нажимаемой; фон не рисуется.
+/// Во время активной загрузки наведение плавно превращает стрелку в крестик отмены.
+fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Response {
+    use egui::{Color32, CursorIcon, Sense, Stroke, pos2, vec2};
+    use std::time::Duration;
+
+    const SIDE: f32 = 44.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(SIDE, SIDE), Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let morph = ui.ctx().animate_bool_with_time(
+        response.id.with("liked_download_cancel_morph"),
+        active && response.hovered(),
+        0.18,
+    );
+    if active && morph > 0.0 && morph < 1.0 {
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+    }
+    let color = theme.palette.on_surface;
+    let stroke = Stroke::new(2.0, color);
+    let center = rect.center();
+    let size = 17.0;
+
+    // Лоток и стрелка загрузки.
+    let tray_alpha = 1.0 - morph;
+    if tray_alpha > 0.01 {
+        let tray_color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (255.0 * tray_alpha) as u8);
+        let tray_stroke = Stroke::new(stroke.width, tray_color);
+        let left = center.x - size * 0.62;
+        let right = center.x + size * 0.62;
+        let top = center.y - size * 0.10;
+        let bottom = center.y + size * 0.50;
+        ui.painter().line_segment([pos2(left, top), pos2(left, bottom)], tray_stroke);
+        ui.painter().line_segment([pos2(left, bottom), pos2(right, bottom)], tray_stroke);
+        ui.painter().line_segment([pos2(right, bottom), pos2(right, top)], tray_stroke);
+    }
+
+    // Вертикальный стержень стрелки плавно становится первой диагональю X;
+    // наконечник — второй диагональю. Третья сторона наконечника растворяется.
+    let arrow_top = pos2(center.x, center.y - size * 0.66);
+    let arrow_tip = pos2(center.x, center.y + size * 0.20);
+    let x_left_top = pos2(center.x - size * 0.48, center.y - size * 0.48);
+    let x_right_bottom = pos2(center.x + size * 0.48, center.y + size * 0.48);
+    let x_right_top = pos2(center.x + size * 0.48, center.y - size * 0.48);
+    let x_left_bottom = pos2(center.x - size * 0.48, center.y + size * 0.48);
+    let shaft_start = arrow_top.lerp(x_left_top, morph);
+    let shaft_end = arrow_tip.lerp(x_right_bottom, morph);
+    ui.painter().line_segment([shaft_start, shaft_end], stroke);
+    let head_alpha = 1.0 - morph;
+    if head_alpha > 0.01 {
+        let head_color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (255.0 * head_alpha) as u8);
+        let head_stroke = Stroke::new(stroke.width, head_color);
+        ui.painter().line_segment([pos2(center.x - size * 0.28, center.y - size * 0.08), arrow_tip], head_stroke);
+        ui.painter().line_segment([arrow_tip, pos2(center.x + size * 0.28, center.y - size * 0.08)], head_stroke);
+    }
+    if morph > 0.01 {
+        ui.painter().line_segment([x_right_top, x_left_bottom], Stroke::new(stroke.width * morph, color));
+    }
+    response.on_hover_text(if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
 }
 
 /// Кнопки «Перемешать» и «Слушать». Под обложкой (`cover`) делят её ширину пополам: левая граница первой совпадает

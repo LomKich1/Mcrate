@@ -489,7 +489,11 @@ impl Controller {
                         visual.finished_at = Some(Instant::now());
                     }
                     downloads_changed |= result.is_ok();
-                    self.download_status = result.err().map(|reason| format!("Не удалось скачать «{}»: {reason}", track.title));
+                    self.download_status = match result {
+                        Err(reason) if reason == "загрузка отменена" => None,
+                        Err(reason) => Some(format!("Не удалось скачать «{}»: {reason}", track.title)),
+                        Ok(_) => None,
+                    };
                 }
                 PlaybackEvent::TrackFailed { track, reason } => {
                     let msg = format!("Не удалось сыграть «{}»: {reason}", track.title);
@@ -1007,6 +1011,44 @@ impl Controller {
             return;
         };
         engine.download_track(track);
+    }
+
+    /// Поставить в очередь движка все онлайн-треки из «Понравившихся», которых ещё нет в загрузках.
+    pub fn download_liked_tracks(&mut self) {
+        let downloaded: std::collections::HashSet<_> =
+            self.downloaded.iter().map(|track| (track.provider, track.id.as_str())).collect();
+        let tracks: Vec<Track> = self.likes.items().iter()
+            .filter(|track| track.provider != ProviderKind::Local && !downloaded.contains(&(track.provider, track.id.as_str())))
+            .cloned()
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        let Some(engine) = &self.engine else {
+            self.download_status = Some(format!("Нет звукового движка: {}", self.audio_error.clone().unwrap_or_default()));
+            return;
+        };
+        engine.download_tracks(tracks);
+    }
+
+
+    /// Отменить все ещё выполняющиеся загрузки из «Понравившихся».
+    pub fn cancel_liked_downloads(&mut self) {
+        let active = &self.download_visuals;
+        let tracks: Vec<Track> = self.likes.items().iter()
+            .filter(|track| active.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none()))
+            .cloned()
+            .collect();
+        if let Some(engine) = &self.engine {
+            engine.cancel_downloads(tracks);
+        }
+    }
+
+    /// Есть ли сейчас хотя бы одна незавершённая загрузка из «Понравившихся».
+    pub fn liked_downloads_in_progress(&self) -> bool {
+        self.likes.items().iter().any(|track| {
+            self.download_visuals.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none())
+        })
     }
 
     /// Очистить кэш онлайн-треков. Играющий и готовящийся следующий трек остаются; движок делает это

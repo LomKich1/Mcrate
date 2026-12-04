@@ -81,6 +81,10 @@ enum Command {
     ResetLocalData,
     /// Сохранить трек в постоянную папку загрузок.
     DownloadTrack(Track),
+    /// Сохранить несколько треков; параллелизм ограничивается слотами загрузчика.
+    DownloadTracks(Vec<Track>),
+    /// Отменить отдельные пользовательские загрузки.
+    CancelDownloads(Vec<Track>),
     /// Внутренняя: пользовательская загрузка завершилась.
     DownloadFinished { track: Track, result: Result<PathBuf, String> },
     Shutdown,
@@ -276,6 +280,16 @@ impl PlaybackEngine {
         self.send(Command::DownloadTrack(track));
     }
 
+    /// Скачать несколько треков, не меняя очередь и текущее воспроизведение.
+    pub fn download_tracks(&self, tracks: Vec<Track>) {
+        self.send(Command::DownloadTracks(tracks));
+    }
+
+    /// Отменить загрузки указанных треков.
+    pub fn cancel_downloads(&self, tracks: Vec<Track>) {
+        self.send(Command::CancelDownloads(tracks));
+    }
+
     /// То же, что `new`, но папку временного кэша задаёшь сам (нужно тестам и примерам).
     pub fn with_stream_cache(providers: Vec<Arc<dyn MusicProvider>>, cache_dir: PathBuf) -> Result<Self, AudioError> {
         Self::with_stores(providers, cache_dir, DownloadStore::default_dir())
@@ -357,6 +371,8 @@ impl PlaybackEngine {
                 preload_analysis: None,
                 downloads_in_progress: HashSet::new(),
                 download_tasks: HashMap::new(),
+                cancelled_downloads: HashSet::new(),
+                download_slots: Arc::new(tokio::sync::Semaphore::new(4)),
                 queue_store: None,
                 saved_revision: 0,
             }
@@ -586,6 +602,8 @@ struct Worker {
     preload_analysis: Option<Arc<AtomicBool>>,         // Some = идёт замер следующего трека; внутри флаг отмены
     downloads_in_progress: HashSet<TrackKey>,          // не запускаем две пользовательские загрузки одного трека
     download_tasks: HashMap<TrackKey, tokio::task::JoinHandle<()>>,
+    cancelled_downloads: HashSet<TrackKey>,
+    download_slots: Arc<tokio::sync::Semaphore>,
     queue_store: Option<QueueStore>, // куда сохранять очередь (`None`: не сохраняем)
     saved_revision: u64,             // `queue.revision()` на момент последней записи: пока не изменилась, файл не трогаем
 }
@@ -716,6 +734,12 @@ impl Worker {
             Command::ClearCache => self.clear_cache(),
             Command::ResetLocalData => self.reset_local_data(),
             Command::DownloadTrack(track) => self.start_download(track),
+            Command::DownloadTracks(tracks) => {
+                for track in tracks {
+                    self.start_download(track);
+                }
+            }
+            Command::CancelDownloads(tracks) => self.cancel_downloads(tracks),
             Command::DownloadFinished { track, result } => self.on_download_finished(track, result),
             Command::LoadFinished { request, result } => self.on_load_finished(request, result),
             Command::StreamReady { request, part, dest, progress } => self.on_stream_ready(request, part, dest, progress),
@@ -769,8 +793,10 @@ impl Worker {
     /// Начать отдельную загрузку трека, не меняя текущую очередь и звук.
     fn start_download(&mut self, track: Track) {
         let key = key_of(&track);
-        if !self.downloads_in_progress.insert(key.clone()) {
-            return; // повторный клик не запускает второй запрос того же трека
+        if self.downloads.find(&crate::stream_cache::StreamCache::stem(&track)).is_some()
+            || !self.downloads_in_progress.insert(key.clone())
+        {
+            return; // готовый или уже загружающийся трек повторно не скачиваем
         }
         let Some(provider) = self.providers.get(&track.provider).cloned() else {
             self.downloads_in_progress.remove(&key);
@@ -787,20 +813,35 @@ impl Worker {
         };
         self.emit(PlaybackEvent::DownloadStarted(track.clone()));
         let guard = TrackDownloadGuard { tx: self.commands_tx.clone(), track: track.clone(), sent: false };
-        let task = self.runtime.spawn(run_track_download(
-            provider,
-            downloader,
-            self.cache.clone(),
-            self.downloads.clone(),
-            track,
-            guard,
-        ));
+        let slots = Arc::clone(&self.download_slots);
+        let cache = self.cache.clone();
+        let downloads = self.downloads.clone();
+        let task = self.runtime.spawn(async move {
+            let Ok(_slot) = slots.acquire_owned().await else { return };
+            run_track_download(provider, downloader, cache, downloads, track, guard).await;
+        });
         self.download_tasks.insert(key, task);
+    }
+
+    /// Отменяет пользовательские загрузки; Drop-уведомление их сторожей подавляется.
+    fn cancel_downloads(&mut self, tracks: Vec<Track>) {
+        for track in tracks {
+            let key = key_of(&track);
+            if let Some(task) = self.download_tasks.remove(&key) {
+                self.cancelled_downloads.insert(key.clone());
+                self.downloads_in_progress.remove(&key);
+                task.abort();
+                self.emit(PlaybackEvent::DownloadFinished { track, result: Err("загрузка отменена".to_string()) });
+            }
+        }
     }
 
     /// Освобождает слот и передаёт результат приложению.
     fn on_download_finished(&mut self, track: Track, result: Result<PathBuf, String>) {
         let key = key_of(&track);
+        if self.cancelled_downloads.remove(&key) {
+            return;
+        }
         self.downloads_in_progress.remove(&key);
         self.download_tasks.remove(&key);
         if result.is_ok() {
