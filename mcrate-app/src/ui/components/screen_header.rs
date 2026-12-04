@@ -2,7 +2,8 @@
 
 use crate::icons::Icon;
 use crate::theme::{TextRole, Theme};
-use crate::ui::widgets::{IconButton, glass_icon_button, search_bar};
+use crate::ui::layout::Bleed;
+use crate::ui::widgets::{IconButton, elided, glass_icon_button, icon_button, paint_search_shadow, search_bar, search_bar_fixed};
 use egui::{Align, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
 /// Шапка подэкрана: круглая кнопка «назад» и заголовок. Возвращает `true`, если нажали «назад».
@@ -15,13 +16,30 @@ pub(in crate::ui) fn back_header(ui: &mut Ui, theme: &Theme, title: &str) -> boo
     .inner
 }
 
+/// Кнопка «назад» без подложки: в Liquid Glass `glass_icon_button` рисует под стрелкой стеклянный круг,
+/// а шапке библиотечных экранов нужна только сама стрелка на прозрачном фоне.
+fn flat_back_button(ui: &mut Ui, theme: &Theme) -> Response {
+    icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад"))
+}
+
+/// Прозрачная шапка подэкрана: стрелка «назад» без подложки и заголовок. Возвращает `true`, если нажали «назад».
+pub(in crate::ui) fn flat_back_header(ui: &mut Ui, theme: &Theme, title: &str) -> bool {
+    ui.horizontal(|ui| {
+        let clicked = flat_back_button(ui, theme).clicked();
+        ui.heading(title);
+        clicked
+    })
+    .inner
+}
+
 /// Крупный заголовок экрана (как «Моя волна» на главной).
 pub(in crate::ui) fn screen_title(ui: &mut Ui, theme: &Theme, title: &str) {
     ui.add(egui::Label::new(RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).strong()).truncate());
 }
 
 /// Высота строки шапки, px.
-const ROW_H: f32 = 60.0;
+pub(in crate::ui) const HEADER_ROW_H: f32 = 60.0;
+const ROW_H: f32 = HEADER_ROW_H;
 /// Ширина места под кнопку «назад», px.
 const BACK_W: f32 = 48.0;
 /// Зазор между заголовком и полем поиска, px.
@@ -86,7 +104,7 @@ pub(in crate::ui) fn title_search_row(
 fn back_button(ui: &mut Ui, theme: &Theme, row: Rect) -> bool {
     let r = Rect::from_min_max(pos2(row.left(), row.top()), pos2(row.left() + BACK_W, row.bottom()));
     ui.scope_builder(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)), |ui| {
-        glass_icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад")).clicked()
+        flat_back_button(ui, theme).clicked()
     })
     .inner
 }
@@ -106,3 +124,75 @@ fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, title: &str, shown
 }
 
 
+
+/// «Назад» в левом краю `row` и заголовок, середина которого стоит на `title_center_x` (например, на середине обложки
+/// под ним). Без фона: на той же строке справа лежит поиск (`column_search_row`). Заголовок не заезжает на стрелку
+/// и не выходит за правый край строки (длинный обрезается многоточием).
+/// Рисуется в дочернем `Ui` и НЕ сдвигает курсор родителя: страница ниже начинается с того же верха, поэтому её колонки
+/// сами оставляют под эту строку место (`HEADER_ROW_H`). Возвращает `true`, если нажали «назад».
+pub(in crate::ui) fn corner_title(ui: &mut Ui, theme: &Theme, row: Rect, title: (&str, f32)) -> bool {
+    let (title, title_center_x) = title;
+    // `new_child`, а не `scope_builder`: scope сдвинул бы курсор родителя на высоту строки.
+    let mut child = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)));
+    let back = flat_back_button(&mut child, theme).clicked();
+
+    let color = theme.palette.on_surface;
+    let font = egui::TextStyle::Heading.resolve(ui.style());
+    let left_bound = row.left() + BACK_W;
+    let galley = elided(ui.painter(), title, font, color, (row.right() - left_bound).max(1.0));
+    let half = galley.size().x * 0.5;
+    // Середину держим на `title_center_x`, но не дальше границ строки.
+    let center = title_center_x.clamp(left_bound + half, (row.right() - half).max(left_bound + half));
+    ui.painter().galley(pos2(center - half, row.center().y - galley.size().y * 0.5), galley, color);
+    back
+}
+
+/// Поле поиска на всю ширину текущей колонки (оно заполняет её от левого края до правого, за вычетом блока кнопок
+/// справа, если `trailing_w` > 0). Колонка задаёт границы сама, поэтому поиск встаёт ровно над плашками треков.
+pub(in crate::ui) fn column_search_row(
+    ui: &mut Ui,
+    theme: &Theme,
+    hint: &str,
+    value: &mut String,
+    trailing_w: f32,
+    trailing: &mut dyn FnMut(&mut Ui),
+) -> Response {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    let right_edge = if trailing_w > 0.0 { row.right() - trailing_w - 12.0 } else { row.right() };
+    let search_rect = Rect::from_min_max(row.min, pos2(right_edge, row.bottom()));
+    let layout = Layout::left_to_right(Align::Center);
+    // Поиск лежит поверх уходящего под него списка: тень отделяет поле от строк.
+    paint_search_shadow(ui, theme, search_rect);
+    let search = ui.scope_builder(UiBuilder::new().max_rect(search_rect).layout(layout), |ui| {
+        search_bar_fixed(ui, theme, value, hint, search_rect.width())
+    });
+    if trailing_w > 0.0 {
+        let r = Rect::from_min_max(pos2(row.right() - trailing_w, row.top()), row.max);
+        ui.scope_builder(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)), |ui| trailing(ui));
+    }
+    search.inner
+}
+
+/// Высота шапки «назад + заголовок» (стрелка 40 px и запас), px.
+pub(in crate::ui) const FLAT_HEADER_H: f32 = 44.0;
+
+/// Резервирует место под прозрачную шапку и возвращает его прямоугольник. Саму шапку рисуют ПОСЛЕ прокручиваемого
+/// содержимого (`draw_header_in`): содержимое уходит под неё до верха панели, а не обрезается жёсткой линией под шапкой.
+pub(in crate::ui) fn reserve_header(ui: &mut Ui, height: f32) -> Rect {
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    ui.allocate_rect(rect, Sense::hover());
+    rect
+}
+
+/// Вылет прокрутки, расширенный вверх до верха шапки `header`: область прокрутки начинается у верха панели, а её содержимое
+/// (поля вылета компенсируют расширение) стоит там же, где стояло бы под шапкой. Вызывать там же, где потом вызывают
+/// прокрутку: курсор `ui` должен стоять на её верху.
+pub(in crate::ui) fn bleed_under_header(ui: &Ui, bleed: Bleed, header: Rect) -> Bleed {
+    Bleed { top: bleed.top + (ui.cursor().top() - header.top()).max(0.0), ..bleed }
+}
+
+/// Рисует шапку в зарезервированном `rect` дочерним `Ui` (поверх прокрутки; курсор родителя не двигается).
+pub(in crate::ui) fn draw_header_in<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+    add(&mut child)
+}

@@ -45,6 +45,11 @@ pub fn history_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("history.txt"))
 }
 
+/// Очередь воспроизведения: `queue.txt`.
+pub fn queue_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("queue.txt"))
+}
+
 /// Понравившиеся треки: `likes.txt`.
 pub fn likes_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("likes.txt"))

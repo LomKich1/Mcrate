@@ -22,6 +22,17 @@ impl RepeatMode {
     }
 }
 
+/// Полное состояние очереди для записи на диск и восстановления: элементы, порядок проигрывания, позиция и режимы.
+#[derive(Debug, Clone)]
+pub struct QueueSnapshot<T> {
+    pub items: Vec<T>,
+    /// Порядок проигрывания: номера элементов из `items`, каждый ровно один раз.
+    pub order: Vec<usize>,
+    pub pos: usize,
+    pub repeat: RepeatMode,
+    pub shuffle: bool,
+}
+
 /// Очередь элементов типа T (T может быть путём к файлу, треком и т.д.).
 pub struct PlayQueue<T> {
     items: Vec<T>,     // сами элементы, порядок добавления не меняется
@@ -30,6 +41,7 @@ pub struct PlayQueue<T> {
     repeat: RepeatMode,
     shuffle: bool,
     rng_state: u64, // состояние генератора случайных чисел
+    revision: u64,  // растёт при любом изменении очереди: по нему движок понимает, что пора сохранить
 }
 
 impl<T> PlayQueue<T> {
@@ -48,7 +60,39 @@ impl<T> PlayQueue<T> {
             repeat: RepeatMode::Off,
             shuffle: false,
             rng_state: seed | 1, // `| 1` гарантирует, что состояние не равно нулю
+            revision: 0,
         }
+    }
+
+    /// Номер изменения очереди (элементы, порядок, позиция или режимы). Новая очередь имеет 0; значение только растёт.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Состояние очереди целиком.
+    pub fn snapshot(&self) -> QueueSnapshot<T>
+    where
+        T: Clone,
+    {
+        QueueSnapshot { items: self.items.clone(), order: self.order.clone(), pos: self.pos, repeat: self.repeat, shuffle: self.shuffle }
+    }
+
+    /// Возвращает очередь в записанное состояние (вместе с порядком перемешивания). `false`, если части не согласованы
+    /// (порядок не перестановка, позиция вне очереди, очередь пуста): тогда очередь не меняется.
+    pub fn restore(&mut self, snap: QueueSnapshot<T>) -> bool {
+        let n = snap.items.len();
+        let mut seen = vec![false; n];
+        let is_permutation = snap.order.len() == n && snap.order.iter().all(|&i| i < n && !std::mem::replace(&mut seen[i], true));
+        if n == 0 || !is_permutation || snap.pos >= n {
+            return false;
+        }
+        self.items = snap.items;
+        self.order = snap.order;
+        self.pos = snap.pos;
+        self.repeat = snap.repeat;
+        self.shuffle = snap.shuffle;
+        self.revision += 1;
+        true
     }
 
     /// Маленький генератор случайных чисел (xorshift).
@@ -91,18 +135,21 @@ impl<T> PlayQueue<T> {
         let start = start.min(self.items.len().saturating_sub(1)); // не выходим за границы
         let current = if self.items.is_empty() { None } else { Some(start) };
         self.rebuild_order(current);
+        self.revision += 1;
     }
 
     /// Добавить в конец очереди.
     pub fn push(&mut self, item: T) {
         self.items.push(item);
         self.order.push(self.items.len() - 1);
+        self.revision += 1;
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
         self.order.clear();
         self.pos = 0;
+        self.revision += 1;
     }
 
     pub fn len(&self) -> usize {
@@ -135,6 +182,7 @@ impl<T> PlayQueue<T> {
         } else {
             return None; // конец очереди, остаёмся на последнем
         }
+        self.revision += 1;
         self.current()
     }
 
@@ -149,6 +197,7 @@ impl<T> PlayQueue<T> {
         } else if self.repeat == RepeatMode::All {
             self.pos = self.order.len() - 1;
         }
+        self.revision += 1;
         self.current()
     }
 
@@ -183,7 +232,10 @@ impl<T> PlayQueue<T> {
         self.repeat
     }
     pub fn set_repeat(&mut self, mode: RepeatMode) {
-        self.repeat = mode;
+        if mode != self.repeat {
+            self.repeat = mode;
+            self.revision += 1;
+        }
     }
     pub fn shuffle(&self) -> bool {
         self.shuffle
@@ -197,6 +249,7 @@ impl<T> PlayQueue<T> {
         let current = self.order.get(self.pos).copied(); // номер текущего элемента в items
         self.shuffle = on;
         self.rebuild_order(current);
+        self.revision += 1;
     }
 }
 
@@ -242,6 +295,75 @@ mod tests {
         q.set_repeat(RepeatMode::One);
         assert_eq!(q.track_finished(), Some(&1)); // доиграл: снова первый
         assert_eq!(q.next(), Some(&2)); // кнопка «следующий» работает
+    }
+
+    #[test]
+    fn snapshot_restores_shuffled_order_so_prev_and_next_still_work() {
+        let mut q = queue_of(8);
+        q.set_shuffle(true);
+        q.set_repeat(RepeatMode::All);
+        q.next();
+        q.next();
+        let (before, snap) = (q.current().copied(), q.snapshot());
+        let walk_forward: Vec<i32> = (0..3).filter_map(|_| q.next().copied()).collect();
+
+        // «Новый запуск»: пустая очередь получает записанное состояние.
+        let mut fresh = PlayQueue::with_seed(1);
+        assert!(fresh.restore(snap));
+        assert_eq!(fresh.current().copied(), before, "играет тот же трек");
+        assert!(fresh.shuffle() && fresh.repeat() == RepeatMode::All, "режимы вернулись");
+        let again: Vec<i32> = (0..3).filter_map(|_| fresh.next().copied()).collect();
+        assert_eq!(again, walk_forward, "порядок перемешивания сохранился");
+        assert!(fresh.prev().is_some(), "назад листать можно");
+    }
+
+    #[test]
+    fn restore_rejects_inconsistent_snapshots_and_keeps_the_queue() {
+        let mut q = queue_of(3);
+        let good = q.snapshot();
+        for bad in [
+            QueueSnapshot { order: vec![0, 0, 1], ..good.clone() },
+            QueueSnapshot { order: vec![0, 1], ..good.clone() },
+            QueueSnapshot { order: vec![0, 1, 3], ..good.clone() },
+            QueueSnapshot { pos: 3, ..good.clone() },
+            QueueSnapshot { items: vec![], order: vec![], pos: 0, ..good.clone() },
+        ] {
+            assert!(!q.restore(bad));
+            assert_eq!(q.len(), 3);
+            assert_eq!(q.current(), Some(&1), "очередь не тронута");
+        }
+    }
+
+    #[test]
+    fn revision_grows_on_every_change_and_only_then() {
+        let mut q = queue_of(3);
+        let mut last = q.revision();
+        let mut changed = |q: &PlayQueue<i32>, what: &str| {
+            assert!(q.revision() > last, "{what}: ревизия должна вырасти");
+            last = q.revision();
+        };
+        q.next();
+        changed(&q, "next");
+        q.prev();
+        changed(&q, "prev");
+        q.push(9);
+        changed(&q, "push");
+        q.set_shuffle(true);
+        changed(&q, "shuffle");
+        q.set_repeat(RepeatMode::One);
+        changed(&q, "repeat");
+        q.set(vec![1, 2], 0);
+        changed(&q, "set");
+        // Ничего не изменилось: нечего сохранять.
+        q.set_repeat(RepeatMode::One);
+        q.set_shuffle(true);
+        q.peek_next();
+        assert_eq!(q.revision(), last);
+        // Конец очереди: `next` остаётся на месте и не считается изменением.
+        let mut end = queue_of(1);
+        let rev = end.revision();
+        assert!(end.next().is_none());
+        assert_eq!(end.revision(), rev);
     }
 
     #[test]

@@ -8,16 +8,17 @@
 //! Рисование только читает страницу (`&self`), а нажатия складываются в `ArtistAction` и выполняются после кадра:
 //! страница лежит в контроллере, и менять его, пока она занята отрисовкой, нельзя.
 
-use egui::{Align, Align2, CursorIcon, FontId, Id, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align, FontId, Layout, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, PlaylistInfo, ProviderKind, Track};
 use mcrate_providers::{ArtistPage, Part, Problem};
 
-use super::components::{same_track_as, track_list};
+use super::artist_swap::{Frame, Layer, Pose, Reach};
+use super::components::{Tab, ease_in_out, same_track_as, tab_strip, track_list};
 use super::format::followers_text;
 use super::home::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
-use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
+use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
 use super::playlists::tracks_count_text;
-use super::widgets::{ButtonKind, IconButton, apply_list_gap, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover};
+use super::widgets::{ButtonKind, IconButton, apply_list_gap, artist_avatar, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
 use crate::icons::Icon;
@@ -25,22 +26,8 @@ use crate::theme::{TextRole, Theme};
 
 /// Сторона круглого аватара в шапке, px.
 const AVATAR_SIZE: f32 = 112.0;
-/// Высота полосы переключения разделов автора, px.
-const TAB_HEIGHT: f32 = 42.0;
 /// Ширина вкладок «Все», «Популярные», «Альбомы», px.
 const TAB_WIDTHS: [f32; 3] = [62.0, 126.0, 92.0];
-/// Расстояние между вкладками, px.
-const TAB_GAP: f32 = 4.0;
-/// Скругление области ripple вкладки, px.
-const TAB_RIPPLE_RADIUS: f32 = 8.0;
-/// Боковой отступ индикатора выбранной вкладки, px.
-const TAB_INDICATOR_INSET: f32 = 8.0;
-/// Толщина индикатора выбранной вкладки Material 3, px.
-const TAB_INDICATOR_STROKE: f32 = 2.0;
-/// Толщина индикатора выбранной вкладки Liquid Glass, px.
-const GLASS_TAB_INDICATOR_STROKE: f32 = 1.5;
-/// Зазор индикатора от нижней границы вкладки, px.
-const TAB_INDICATOR_BOTTOM: f32 = 1.0;
 /// Отступ между шапкой автора и вкладками, px.
 const HEAD_TABS_GAP: f32 = 10.0;
 /// Отступ между вкладками и содержимым раздела, px.
@@ -51,16 +38,26 @@ const SECTION_MESSAGE_GAP: f32 = 24.0;
 const SECTION_LOADING_GAP: f32 = 24.0;
 /// Размер индикатора загрузки раздела, px.
 const SECTION_LOADING_SIZE: f32 = 36.0;
-/// Длительность перемещения индикатора между вкладками, секунды.
-const TAB_ANIMATION_SECONDS: f64 = 0.17;
-/// Высота фиксированной строки навигации, которая превращается в компактную шапку, px.
+/// Высота мини-шапки (кнопка «назад», аватар и ник), px.
 const COMPACT_HEADER_HEIGHT: f32 = 56.0;
+/// Пустое место сверху прокручиваемого содержимого: под ним лежит мини-шапка, пока большая шапка не прокручена, px.
+const COMPACT_CONTENT_TOP: f32 = COMPACT_HEADER_HEIGHT + 6.0;
+/// Радиус скругления правого нижнего угла мини-шапки (как у списка треков), px.
+const COMPACT_PANEL_RADIUS: u8 = 16;
+/// Отступ справа от ника до края мини-шапки, px.
+const COMPACT_PANEL_PADDING_END: f32 = 18.0;
 /// Размер аватара в закреплённой строке автора, px.
 const COMPACT_AVATAR_SIZE: f32 = 36.0;
 /// Ширина фиксированной области кнопки «назад», px.
 const COMPACT_HEADER_BACK_WIDTH: f32 = 48.0;
-/// Дополнительный участок прокрутки, на котором компактная строка проявляется, px.
-const COMPACT_HEADER_REVEAL_DISTANCE: f32 = 28.0;
+/// Участок прокрутки, на котором аватар успевает уменьшиться до размера мини-шапки и сдвинуться к своему месту, px.
+/// Он короче пути подъёма, поэтому аватар становится маленьким ещё до того, как доберётся до строки с кнопкой «назад».
+const COMPACT_AVATAR_SHRINK_DISTANCE: f32 = 110.0;
+/// Участок прокрутки, на котором аватар доезжает до мини-шапки, px. Длиннее естественного пути подъёма (около 90 px):
+/// аватар сначала идёт вместе с содержимым, а потом плавно тормозит у своего места, а не «щёлкает» в него.
+const COMPACT_AVATAR_RISE_DISTANCE: f32 = 170.0;
+/// Зазор между аватаром и ником в закреплённой строке, px.
+const COMPACT_AVATAR_GAP: f32 = 10.0;
 
 /// Выбранный раздел страницы автора. Это состояние представления: сами данные загружает `ArtistPages`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,6 +66,16 @@ pub(crate) enum ArtistSection {
     All,
     Popular,
     Albums,
+}
+
+impl ArtistSection {
+    /// Разделы в порядке полосы вкладок. По этому порядку `artist_swap` выбирает сторону, куда едет смена.
+    pub(crate) const ALL: [Self; 3] = [Self::All, Self::Popular, Self::Albums];
+
+    /// Номер раздела в `ALL` (он же номер вкладки).
+    pub(crate) fn index(self) -> usize {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -95,7 +102,9 @@ impl McrateApp {
             return;
         };
         self.ctl.open_artist_page(&artist);
-        let (back, action) = self.artist_screen(ui, theme, &artist);
+        // Шаг времени смены разделов делаем тут (нужен `&mut self`); повторный вызов в том же кадре, как у Liquid Glass, ничего не двигает.
+        let frame = self.artist_swap.step(artist_scope(&artist), self.artist_section.index(), self.frame_time, !theme.settings.reduce_motion);
+        let (back, action) = self.artist_screen(ui, theme, &artist, frame);
         if back {
             self.navigate_up();
         }
@@ -104,41 +113,39 @@ impl McrateApp {
         }
     }
 
-    /// Рисует страницу с фиксированной строкой навигации и одной прокручиваемой областью содержимого.
-    fn artist_screen(&self, ui: &mut Ui, theme: &Theme, artist: &ArtistRef) -> (bool, Option<ArtistAction>) {
+    /// Рисует страницу: одна прокручиваемая область на всю высоту и маленькая мини-шапка поверх неё.
+    fn artist_screen(&self, ui: &mut Ui, theme: &Theme, artist: &ArtistRef, frame: Frame) -> (bool, Option<ArtistAction>) {
         let (mut back, mut action) = (false, None);
         let Some(page) = self.ctl.artist_page() else { return (back, action) };
         // Состояние подписки читаем до отрисовки: внутри замыканий `ui` держим только `bool`, а не `self.ctl`.
         let is_subscribed = self.ctl.is_subscribed(artist);
         centered_column(ui, f32::INFINITY, |ui| {
-            // Место под строку навигации остаётся постоянным; её содержимое меняется после схлопывания большой шапки.
-            let (sticky_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_HEADER_HEIGHT), Sense::hover());
-            ui.add_space(6.0);
+            // Мини-шапка рисуется поверх прокручиваемой области в её левом верхнем углу и места в раскладке не занимает:
+            // вся высота колонки отдана содержимому, как у списка треков на всю страницу.
+            let sticky_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), COMPACT_HEADER_HEIGHT));
 
-            let mut header_extent = 0.0;
             let scroll = ScrollArea::vertical()
-                .id_salt(("artist_section", &artist.name, artist.provider, &artist.id, self.artist_section))
+                .id_salt(("artist_section", &artist.name, artist.provider, &artist.id))
                 .auto_shrink([false, false]);
-            let output = pane_scroll(ui, self.bleed.below_header(), scroll, |area, ui| {
+            // Где в этом кадре лежит большой аватар. Сам он в содержимом не рисуется: его рисует мини-шапка
+            // и по мере прокрутки уменьшает и переносит на своё место, так что это один и тот же аватар.
+            let mut head_avatar = Rect::NOTHING;
+            let output = pane_scroll(ui, self.bleed, scroll, |area, ui| {
                 area.show(ui, |ui| {
-                    let header_top = ui.cursor().top();
-                    action = artist_head(ui, theme, page, is_subscribed);
+                    // Под мини-шапкой в начале прокрутки оставляем место, чтобы она не закрывала большую шапку.
+                    ui.add_space(COMPACT_CONTENT_TOP);
+                    action = artist_head(ui, theme, page, is_subscribed, &mut head_avatar);
                     ui.add_space(HEAD_TABS_GAP);
                     action = artist_tabs(ui, theme, self.artist_section).or(action.take());
                     ui.add_space(TABS_CONTENT_GAP);
-                    header_extent = (ui.cursor().top() - header_top).max(0.0);
-                    action = self.artist_sections(ui, theme, page).or(action.take());
+                    action = self.artist_sections_swap(ui, theme, page, frame).or(action.take());
                     scroll_end_padding(ui, self.bottom_inset);
                 })
             });
 
-            let compact_start = (header_extent - COMPACT_HEADER_REVEAL_DISTANCE).max(0.0);
-            let compact_progress = compact_header_progress(output.state.clamped_offset().y, compact_start, theme.settings.reduce_motion);
-            back = ui
-                .scope_builder(UiBuilder::new().max_rect(sticky_rect).layout(Layout::top_down(Align::Min)), |ui| {
-                    artist_sticky_header(ui, theme, &artist.name, page, compact_progress)
-                })
-                .inner;
+            let offset = output.state.clamped_offset().y;
+            let dock = DockInput { head_avatar, offset, bleed: self.bleed };
+            back = artist_sticky_header(ui, theme, (&artist.name, page), dock, sticky_rect);
         });
         (back, action)
     }
@@ -175,10 +182,59 @@ impl McrateApp {
         list.cloned().unwrap_or_default()
     }
 
-    /// Показывает только выбранный раздел; все три набора данных уже подготовлены `ArtistPages`.
-    fn artist_sections(&self, ui: &mut Ui, theme: &Theme, page: &ArtistPage) -> Option<ArtistAction> {
-        let mut action = if self.artist_section == ArtistSection::All { notice(ui, theme, page) } else { None };
-        match self.artist_section {
+    /// Содержимое под вкладками со сменой разделов (`artist_swap.rs`): уходящий и приходящий слои едут по горизонтали
+    /// одновременно. Шапка и вкладки выше стоят на месте.
+    ///
+    /// Прокрутка: одна область на страницу, смещение разделов не запоминается. Смена вкладки считается новым посещением
+    /// (`scroll_visits`), и область сразу встаёт наверх. Уходящий слой рисуется в той же системе координат, то есть тоже
+    /// сверху; он лишь уезжает и исчезает. Высоту отводим по большему из двух слоёв: смещение остаётся допустимым
+    /// и посередине смены прокрутка не дёргается.
+    fn artist_sections_swap(&self, ui: &mut Ui, theme: &Theme, page: &ArtistPage, frame: Frame) -> Option<ArtistAction> {
+        let rect = ui.available_rect_before_wrap();
+        let clip = ui.clip_rect();
+        let reach = Reach::new(rect.left(), rect.width(), clip.left(), clip.right());
+        // Слоёв ВСЕГДА два слота (нижний: уходящий или пустой; верхний: текущий или приходящий): от числа созданных слоёв
+        // зависят автоматические id виджетов, и они не должны прыгать при смене (как в `search_host.rs`).
+        let (action, height) = match frame {
+            Frame::Still(index) => {
+                ui.skip_ahead_auto_ids(1);
+                self.artist_section_layer(ui, theme, page, rect, (Layer { index, pose: Pose::REST }, reach))
+            }
+            Frame::Swapping { out, inc } => {
+                ui.ctx().request_repaint(); // пока идёт смена, перерисовываем каждый кадр
+                // Нажатия по уходящему слою не нужны: его действие отбрасываем, а «щит» не пускает клики к виджетам под ним.
+                let (_, out_height) = self.artist_section_layer(ui, theme, page, rect, (out, reach));
+                let shield = Rect::from_min_size(rect.min + vec2(reach.shift(out.pose.slide), 0.0), vec2(rect.width(), out_height));
+                ui.interact(shield, ui.scope_id().with("artist_swap_shield"), Sense::click_and_drag());
+                let (action, inc_height) = self.artist_section_layer(ui, theme, page, rect, (inc, reach));
+                (action, out_height.max(inc_height))
+            }
+        };
+        ui.advance_cursor_after_rect(Rect::from_min_size(rect.min, vec2(rect.width(), height)));
+        action
+    }
+
+    /// Один слой: раздел `layer.index`, сдвинутый по горизонтали и с прозрачностью позы. Возвращает действие и высоту слоя.
+    /// За пределы панели слой не вылезает: рисование обрезает clip rect области прокрутки.
+    fn artist_section_layer(&self, ui: &mut Ui, theme: &Theme, page: &ArtistPage, rect: Rect, at: (Layer, Reach)) -> (Option<ArtistAction>, f32) {
+        let (layer, reach) = at;
+        let dx = reach.shift(layer.pose.slide);
+        // Ключ слоя зависит от раздела, а не от роли слоя: у раздела состояние виджетов не обнуляется, когда он доезжает до места.
+        let mut child = ui.new_child(
+            UiBuilder::new().id_salt(("artist_section_body", layer.index)).max_rect(rect.translate(vec2(dx, 0.0))).layout(*ui.layout()),
+        );
+        // `multiply_opacity`, не `set_opacity`: второй затирает прозрачность родителя (переход между экранами).
+        child.multiply_opacity(layer.pose.alpha);
+        let section = ArtistSection::ALL[layer.index.min(ArtistSection::ALL.len() - 1)];
+        let action = self.artist_sections(&mut child, theme, page, section);
+        (action, child.min_rect().height())
+    }
+
+    /// Показывает один раздел (явно заданный: уходящий слой смены рисуется со своим разделом, а не с выбранным сейчас);
+    /// все три набора данных уже подготовлены `ArtistPages`.
+    fn artist_sections(&self, ui: &mut Ui, theme: &Theme, page: &ArtistPage, section: ArtistSection) -> Option<ArtistAction> {
+        let mut action = if section == ArtistSection::All { notice(ui, theme, page) } else { None };
+        match section {
             ArtistSection::All => match &page.tracks {
                 Part::Ready(tracks) if !tracks.is_empty() => {
                     section_title(ui, theme, "Все треки", Some(tracks.len()));
@@ -244,176 +300,99 @@ impl McrateApp {
     }
 }
 
-/// Закреплённая строка сохраняет возврат; заголовок плавно сменяется аватаром и именем автора слева.
-fn artist_sticky_header(ui: &mut Ui, theme: &Theme, title: &str, page: &ArtistPage, progress: f32) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_HEADER_HEIGHT), Sense::hover());
+/// Что нужно мини-шапке от страницы: где большой аватар, как далеко прокручено и какой вылет у панели.
+#[derive(Clone, Copy)]
+struct DockInput {
+    head_avatar: Rect,
+    offset: f32,
+    bleed: Bleed,
+}
+
+/// Признак открытого автора для `ArtistSwap`: у другого автора страница открывается сразу на своей вкладке, без смены.
+/// Хэшируется то же, что входит в `id_salt` прокрутки.
+fn artist_scope(artist: &ArtistRef) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (&artist.name, artist.provider, &artist.id).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Мини-шапка: «назад», аватар и ник. Это не полоса на всю ширину, а небольшая панель в левом верхнем углу: сверху и слева
+/// она прилегает к краям области содержимого, скруглён только правый нижний угол. Панель непрозрачная, поэтому всё,
+/// что заезжает под неё при прокрутке (например, сетка альбомов), скрывается, а не просвечивает сквозь ник.
+///
+/// Аватар здесь один: `head_avatar` — место большого аватара в шапке автора в этом кадре. Пока страница наверху, аватар
+/// лежит ровно там; при прокрутке он уменьшается, сдвигается вправо и поднимается на своё место рядом с ником
+/// (прогресс привязан к прокрутке, как пальцем), а ник и ширина панели уступают ему место.
+fn artist_sticky_header(ui: &mut Ui, theme: &Theme, who: (&str, &ArtistPage), dock: DockInput, row: Rect) -> bool {
+    let (title, page) = who;
+    let DockInput { head_avatar, offset, bleed } = dock;
+    let (shrink, rise) = avatar_dock_progress(offset, theme.settings.reduce_motion);
+    let name_size = theme.text_size(TextRole::TitleMedium);
+    let name_width = ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(name_size), theme.palette.on_surface).size().x.ceil();
+    let avatar_slot = (COMPACT_AVATAR_SIZE + COMPACT_AVATAR_GAP) * shrink;
+    let panel_width = (COMPACT_HEADER_BACK_WIDTH + avatar_slot + name_width + COMPACT_PANEL_PADDING_END).min(row.width());
+    let panel = Rect::from_min_size(row.min, vec2(panel_width, row.height()));
+
+    // Фон уходит за внутренний отступ содержимого на весь вылет панели (`Bleed` экрана): прокрутка тоже доходит до края панели,
+    // и без этого строки были бы видны над мини-шапкой и слева от неё.
+    let paint_rect = Rect::from_min_max(panel.min - vec2(bleed.left, bleed.top), panel.max);
+    let radius = egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: COMPACT_PANEL_RADIUS };
+    ui.painter().rect_filled(paint_rect, radius, ui.visuals().panel_fill);
+    // Нажатия по панели не должны доходить до строк, которые лежат под ней.
+    ui.interact(paint_rect, ui.id().with("artist_compact_panel"), Sense::click());
+
+    let details_left = row.left() + COMPACT_HEADER_BACK_WIDTH;
+
+    // Аватар рисуется поверх панели, но под кнопкой «назад» и ником: на подъёме он может ненадолго зайти под них.
+    if head_avatar != Rect::NOTHING {
+        let target = pos2(details_left + COMPACT_AVATAR_SIZE * 0.5, row.center().y);
+        let from = head_avatar.center();
+        // Высоту считаем от места аватара в покое (`+ offset` возвращает его на место до прокрутки), а не от места в этом кадре:
+        // подъём растянут на `COMPACT_AVATAR_RISE_DISTANCE` и не привязан к тому, как далеко уехало содержимое.
+        let rest_y = from.y + offset;
+        let size = head_avatar.width() + (COMPACT_AVATAR_SIZE - head_avatar.width()) * shrink;
+        let center = pos2(from.x + (target.x - from.x) * shrink, rest_y + (target.y - rest_y) * rise);
+        avatar(ui, theme, Rect::from_center_size(center, Vec2::splat(size)), page);
+    }
+
     let back_rect = Rect::from_min_size(row.min, vec2(COMPACT_HEADER_BACK_WIDTH, row.height()));
-    let details_rect = Rect::from_min_max(pos2(back_rect.right(), row.top()), row.max);
     let back = ui
         .scope_builder(UiBuilder::new().max_rect(back_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
             glass_icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад")).clicked()
         })
         .inner;
 
-    if progress < 1.0 {
-        ui.scope_builder(UiBuilder::new().max_rect(details_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.multiply_opacity(1.0 - progress);
-            super::components::screen_title(ui, theme, title);
-        });
-    }
-
-    if progress > 0.0 {
-        ui.scope_builder(UiBuilder::new().max_rect(details_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.multiply_opacity(progress);
-            compact_artist_details(ui, theme, page);
-        });
-    }
+    // Ник: прижат влево и уезжает вправо вместе с аватаром, освобождая ему место.
+    let name_rect = Rect::from_min_max(pos2(details_left + avatar_slot, row.top()), pos2(panel.right() - COMPACT_PANEL_PADDING_END, row.bottom()));
+    ui.scope_builder(UiBuilder::new().max_rect(name_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+        ui.add(egui::Label::new(RichText::new(title).size(name_size).strong()).truncate());
+    });
     back
 }
 
-/// Аватар и имя автора слева внутри закреплённой строки. Кнопок действий здесь нет.
-fn compact_artist_details(ui: &mut Ui, theme: &Theme, page: &ArtistPage) {
-    let (avatar_rect, _) = ui.allocate_exact_size(Vec2::splat(COMPACT_AVATAR_SIZE), Sense::hover());
-    avatar(ui, theme, avatar_rect, page);
-    ui.add_space(8.0);
-
-    let name_width = ui.available_width().max(32.0);
-    ui.add_sized(
-        vec2(name_width, COMPACT_AVATAR_SIZE),
-        egui::Label::new(RichText::new(page.artist.name.clone()).size(theme.text_size(TextRole::TitleMedium)).strong()).truncate(),
-    );
-}
-
-/// Прогресс превращения закреплённого заголовка в компактную шапку привязан к прокрутке.
-fn compact_header_progress(offset: f32, start: f32, reduce_motion: bool) -> f32 {
-    let progress = ((offset - start) / COMPACT_HEADER_REVEAL_DISTANCE).clamp(0.0, 1.0);
-    if reduce_motion { if progress >= 0.5 { 1.0 } else { 0.0 } } else { ease_in_out(progress) }
-}
-
-/// Анимация индикатора: прямоугольники позволяют плавно менять и положение, и ширину линии.
-#[derive(Clone, Copy)]
-struct TabIndicatorAnimation {
-    from: Rect,
-    to: Rect,
-    started_at: f64,
-    target_index: usize,
-}
-
-impl Default for TabIndicatorAnimation {
-    fn default() -> Self {
-        Self { from: Rect::NOTHING, to: Rect::NOTHING, started_at: 0.0, target_index: 0 }
+/// Прогресс «стыковки» аватара с мини-шапкой по прокрутке: `(уменьшение и сдвиг вправо, подъём в строку)`, оба от 0 до 1.
+/// Уменьшение завершается раньше подъёма (`COMPACT_AVATAR_SHRINK_DISTANCE` короче `COMPACT_AVATAR_RISE_DISTANCE`), чтобы
+/// маленький аватар поднимался к строке, а не большой наезжал на «назад». Уменьшение плавное с обоих концов, а подъём
+/// сначала почти равен скорости прокрутки (аватар идёт вместе с содержимым), потом тормозит у места.
+/// При включённом «уменьшении движения» состояния переключаются сразу, без промежуточных кадров.
+fn avatar_dock_progress(offset: f32, reduce_motion: bool) -> (f32, f32) {
+    let shrink = (offset / COMPACT_AVATAR_SHRINK_DISTANCE).clamp(0.0, 1.0);
+    let rise = (offset / COMPACT_AVATAR_RISE_DISTANCE).clamp(0.0, 1.0);
+    if reduce_motion {
+        let docked = if rise >= 0.5 { 1.0 } else { 0.0 };
+        return (docked, docked);
     }
+    (ease_in_out(shrink), 1.0 - (1.0 - rise) * (1.0 - rise))
 }
 
-/// Переключатель разделов: текстовые пункты и единый скользящий индикатор.
+/// Переключатель разделов автора: «Все», «Популярные», «Альбомы» (рисует общая полоса `tab_strip`).
 fn artist_tabs(ui: &mut Ui, theme: &Theme, selected: ArtistSection) -> Option<ArtistAction> {
-    let tabs = [
-        (ArtistSection::All, "Все", TAB_WIDTHS[0]),
-        (ArtistSection::Popular, "Популярные", TAB_WIDTHS[1]),
-        (ArtistSection::Albums, "Альбомы", TAB_WIDTHS[2]),
-    ];
-    let mut rects = [Rect::NOTHING; 3];
-    let mut clicked_index = None;
-    ui.horizontal(|ui| {
-        for (index, (section, label, width)) in tabs.iter().copied().enumerate() {
-            let (rect, response) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::click());
-            rects[index] = rect;
-            let active = section == selected;
-            if theme.glass_active() {
-                paint_artist_tab_glass(ui, theme, &response, rect, label, active);
-            } else {
-                paint_artist_tab_material3(ui, theme, &response, rect, label, active);
-            }
-            let response = response.on_hover_cursor(CursorIcon::PointingHand);
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-            if response.clicked() && !active {
-                clicked_index = Some(index);
-            }
-            if index < 2 {
-                ui.add_space(TAB_GAP);
-            }
-        }
-    });
-
-    let selected_index = section_index(selected);
-    let id: Id = ui.scope_id().with("artist_tab_indicator");
-    let now = ui.input(|input| input.time);
-    let mut animation = ui.ctx().data_mut(|data| data.get_temp::<TabIndicatorAnimation>(id));
-    if animation.is_some_and(|state| state.target_index != selected_index) {
-        animation = None;
-        ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
-    }
-
-    let target = tab_indicator_rect(rects[selected_index]);
-    let mut indicator = target;
-    if let Some(state) = animation {
-        let progress = ((now - state.started_at) / TAB_ANIMATION_SECONDS).clamp(0.0, 1.0) as f32;
-        indicator = interpolate_rect(state.from, state.to, ease_in_out(progress));
-        if progress >= 1.0 {
-            ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
-        } else {
-            ui.ctx().request_repaint();
-        }
-    }
-
-    let mut action = None;
-    if let Some(index) = clicked_index {
-        let section = tabs[index].0;
-        let destination = tab_indicator_rect(rects[index]);
-        if theme.settings.reduce_motion {
-            ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
-        } else {
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(id, TabIndicatorAnimation { from: indicator, to: destination, started_at: now, target_index: index });
-            });
-            ui.ctx().request_repaint();
-        }
-        action = Some(ArtistAction::SelectSection(section));
-    }
-
-    let color = if theme.glass_active() { theme.palette.on_surface } else { theme.palette.primary };
-    let width = if theme.glass_active() { GLASS_TAB_INDICATOR_STROKE } else { TAB_INDICATOR_STROKE };
-    ui.painter().line_segment([indicator.min, indicator.max], Stroke::new(width, color));
-    action
-}
-
-/// Индекс вкладки нужен только для выбора геометрии индикатора.
-fn section_index(section: ArtistSection) -> usize {
-    match section {
-        ArtistSection::All => 0,
-        ArtistSection::Popular => 1,
-        ArtistSection::Albums => 2,
-    }
-}
-
-/// Прямоугольник линии под названием вкладки.
-fn tab_indicator_rect(tab: Rect) -> Rect {
-    let y = tab.bottom() - TAB_INDICATOR_BOTTOM;
-    Rect::from_min_max(pos2(tab.left() + TAB_INDICATOR_INSET, y), pos2(tab.right() - TAB_INDICATOR_INSET, y))
-}
-
-/// Плавное перемещение с медленным стартом и финишем и максимальной скоростью в середине.
-fn ease_in_out(progress: f32) -> f32 {
-    let t = progress.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-/// Линейно смешивает геометрию двух линий; сглаживание уже применено к `progress`.
-fn interpolate_rect(from: Rect, to: Rect, progress: f32) -> Rect {
-    Rect::from_min_max(from.min.lerp(to.min, progress), from.max.lerp(to.max, progress))
-}
-
-/// Отрисовка вкладки Liquid Glass: спокойный текст без M3-заливки.
-fn paint_artist_tab_glass(ui: &Ui, theme: &Theme, response: &egui::Response, rect: Rect, label: &str, active: bool) {
-    let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(theme.text_size(TextRole::TitleMedium)), color);
-}
-
-/// Отрисовка вкладки Material 3: слой нажатия и текст.
-fn paint_artist_tab_material3(ui: &Ui, theme: &Theme, response: &egui::Response, rect: Rect, label: &str, active: bool) {
-    let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
-    crate::ui::ripple::state_layer(ui, theme, ui.painter(), response, rect, TAB_RIPPLE_RADIUS);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(theme.text_size(TextRole::TitleMedium)), color);
+    let sections = ArtistSection::ALL;
+    let labels = ["Все", "Популярные", "Альбомы"];
+    let tabs: Vec<Tab> = labels.iter().zip(TAB_WIDTHS).map(|(label, width)| Tab { label, width }).collect();
+    let selected_index = sections.iter().position(|s| *s == selected).unwrap_or(0);
+    tab_strip(ui, theme, "artist_tab_indicator", &tabs, selected_index).map(|index| ArtistAction::SelectSection(sections[index]))
 }
 
 /// Короткое состояние пустого раздела без отдельной карточки.
@@ -447,14 +426,15 @@ fn section_part_status<T>(ui: &mut Ui, theme: &Theme, part: &Part<T>, unsupporte
     }
 }
 
-/// Шапка: круглый аватар, строка сведений, кнопки воспроизведения и подписки.
+/// Шапка: место под круглый аватар, строка сведений, кнопки воспроизведения и подписки.
 /// `is_subscribed`: локальное состояние подписки (источник — `Controller::is_subscribed`).
-fn artist_head(ui: &mut Ui, theme: &Theme, page: &ArtistPage, is_subscribed: bool) -> Option<ArtistAction> {
+fn artist_head(ui: &mut Ui, theme: &Theme, page: &ArtistPage, is_subscribed: bool, avatar_rect: &mut Rect) -> Option<ArtistAction> {
     let mut action = None;
     let playable = main_list(page);
     ui.horizontal(|ui| {
+        // Аватар только занимает место: рисует его мини-шапка (см. `artist_sticky_header`), чтобы он мог переехать в неё.
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(AVATAR_SIZE), Sense::hover());
-        avatar(ui, theme, rect, page);
+        *avatar_rect = rect;
         ui.add_space(16.0);
         ui.vertical(|ui| {
             ui.label(RichText::new(subtitle(page)).color(theme.palette.on_surface_variant));
@@ -499,11 +479,17 @@ fn main_list(page: &ArtistPage) -> Option<ListKind> {
     }
 }
 
-/// Круглый аватар. Фото авторов в данных нет (у сервиса есть лишь адрес, а загрузчик обложек знает только треки),
-/// поэтому, как у карточек автора на главной, на нём обложка его первого трека; нет треков: цветная заглушка.
+/// Круглый аватар. Сначала фото профиля с сервиса (`ArtistInfo::avatar_url` через `artist_avatar`);
+/// UI сам вызывает загрузку. Без URL — обложка первого известного трека, как запасной превью;
+/// нет треков: цветная заглушка по имени.
 fn avatar(ui: &mut Ui, theme: &Theme, rect: Rect, page: &ArtistPage) {
-    let first = page.top.ready().and_then(|t| t.first()).or_else(|| page.tracks.ready().and_then(|t| t.first()));
     let radius = rect.width().min(rect.height()) * 0.5;
+    let url = page.info.ready().and_then(|info| info.avatar_url.as_deref());
+    if url.is_some() {
+        artist_avatar(ui, theme, rect, url, &page.artist.name, radius);
+        return;
+    }
+    let first = page.top.ready().and_then(|t| t.first()).or_else(|| page.tracks.ready().and_then(|t| t.first()));
     match first {
         Some(track) => track_cover(ui, theme, rect, track, radius),
         None => cover_tile(ui, theme, rect, &page.artist.name, radius),
@@ -645,6 +631,22 @@ mod tests {
     }
 
     #[test]
+    fn section_index_matches_tab_order() {
+        for (i, section) in ArtistSection::ALL.iter().enumerate() {
+            assert_eq!(section.index(), i);
+        }
+        assert_eq!(ArtistSection::default().index(), 0, "по умолчанию открыта первая вкладка «Все»");
+    }
+
+    #[test]
+    fn artist_scope_differs_by_artist() {
+        let a = ArtistRef::new("А", ProviderKind::Local, None);
+        let b = ArtistRef::new("Б", ProviderKind::Local, None);
+        assert_eq!(artist_scope(&a), artist_scope(&a.clone()));
+        assert_ne!(artist_scope(&a), artist_scope(&b));
+    }
+
+    #[test]
     fn tab_indicator_easing_is_slow_at_both_ends() {
         assert_eq!(ease_in_out(0.0), 0.0);
         assert_eq!(ease_in_out(0.5), 0.5);
@@ -654,10 +656,25 @@ mod tests {
     }
 
     #[test]
-    fn compact_header_reveals_as_the_large_header_leaves_the_viewport() {
-        assert_eq!(compact_header_progress(80.0, 100.0, false), 0.0);
-        assert_eq!(compact_header_progress(128.0, 100.0, false), 1.0);
-        assert_eq!(compact_header_progress(108.0, 100.0, true), 0.0);
-        assert_eq!(compact_header_progress(114.0, 100.0, true), 1.0);
+    fn avatar_docks_into_the_header_while_scrolling() {
+        assert_eq!(avatar_dock_progress(0.0, false), (0.0, 0.0));
+        assert_eq!(avatar_dock_progress(500.0, false), (1.0, 1.0));
+        let (shrink, rise) = avatar_dock_progress(COMPACT_AVATAR_SHRINK_DISTANCE, false);
+        assert_eq!(shrink, 1.0, "к концу участка уменьшения аватар уже маленький");
+        assert!(rise < 1.0, "а подъём ещё идёт: он длиннее уменьшения");
+        assert_eq!(avatar_dock_progress(COMPACT_AVATAR_RISE_DISTANCE, false).1, 1.0);
+        // Подъём монотонный: аватар не откатывается назад при прокрутке вниз.
+        let mut prev = 0.0;
+        for y in 0..=(COMPACT_AVATAR_RISE_DISTANCE as i32) {
+            let (_, rise) = avatar_dock_progress(y as f32, false);
+            assert!(rise >= prev);
+            prev = rise;
+        }
+    }
+
+    #[test]
+    fn avatar_docks_at_once_when_motion_is_reduced() {
+        assert_eq!(avatar_dock_progress(10.0, true), (0.0, 0.0));
+        assert_eq!(avatar_dock_progress(COMPACT_AVATAR_RISE_DISTANCE * 0.6, true), (1.0, 1.0));
     }
 }

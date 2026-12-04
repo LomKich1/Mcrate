@@ -6,10 +6,10 @@
 
 mod anim;
 pub(crate) mod artist;
+pub(crate) mod artist_swap;
 pub(crate) mod autoscroll;
 pub(crate) mod collection;
 pub(crate) mod components;
-pub(crate) mod detail_pages;
 pub(crate) mod format;
 pub(crate) mod home;
 pub(crate) mod layout;
@@ -21,6 +21,7 @@ pub(crate) mod now_playing;
 pub(crate) mod player_bar;
 pub(crate) mod playlists;
 pub(crate) mod rail;
+pub(crate) mod scroll_visits;
 pub(crate) mod ripple;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;

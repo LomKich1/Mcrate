@@ -28,12 +28,13 @@ use std::sync::{Arc, Mutex, mpsc}; // mpsc = канал сообщений ме�
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use mcrate_core::{MusicProvider, ProviderKind, StreamSource, Track};
+use mcrate_core::{MusicProvider, ProviderKind, QueueStore, SavedQueue, StreamSource, Track};
 use mcrate_net::{DownloadProgress, StreamDownloader};
 
 use crate::crossfade::fit as fit_crossfade;
 use crate::loudness::{self, Loudness, Measured};
 use crate::normalize::{Normalizer, PlaybackSettings, TrackKey};
+use crate::queue_persist::{from_saved, to_saved};
 use crate::stream_cache::{CacheStats, DownloadStore, StreamCache, part_path};
 use crate::visualizer::{VisualizerFeed, VisualizerFrame};
 use crate::{AudioError, AudioPlayer, PlayQueue, RepeatMode};
@@ -61,6 +62,10 @@ enum Command {
     AddToQueue(Track),
     /// Показать трек как текущий, не включая его.
     Restore(Track),
+    /// Вернуть очередь с прошлого запуска целиком (порядок, позицию, режимы), не включая её.
+    RestoreQueue(SavedQueue),
+    /// Куда сохранять очередь при каждом её изменении.
+    SetQueueStore(QueueStore),
     TogglePause,
     Next,
     Prev,
@@ -343,6 +348,8 @@ impl PlaybackEngine {
                 preload_analysis: None,
                 downloads_in_progress: HashSet::new(),
                 download_tasks: HashMap::new(),
+                queue_store: None,
+                saved_revision: 0,
             }
             .run(cmd_rx);
         });
@@ -369,6 +376,16 @@ impl PlaybackEngine {
     /// нажмут «играть» (`toggle_pause`). Действует, только если очередь пуста.
     pub fn restore_track(&self, track: Track) {
         self.send(Command::Restore(track));
+    }
+    /// Вернуть очередь с прошлого запуска: она встаёт на сохранённый трек и позицию, не играя, и по ней работают
+    /// «вперёд» и «назад». Как и `restore_track`, действует, только если очередь пуста.
+    pub fn restore_queue(&self, saved: SavedQueue) {
+        self.send(Command::RestoreQueue(saved));
+    }
+    /// Включает сохранение очереди: после каждого её изменения (выбор трека, переход, перемешивание, повтор) движок
+    /// сам пишет её в файл. Вызывать до `restore_queue`.
+    pub fn set_queue_store(&self, store: QueueStore) {
+        self.send(Command::SetQueueStore(store));
     }
     pub fn toggle_pause(&self) {
         self.send(Command::TogglePause);
@@ -560,6 +577,8 @@ struct Worker {
     preload_analysis: Option<Arc<AtomicBool>>,         // Some = идёт замер следующего трека; внутри флаг отмены
     downloads_in_progress: HashSet<TrackKey>,          // не запускаем две пользовательские загрузки одного трека
     download_tasks: HashMap<TrackKey, tokio::task::JoinHandle<()>>,
+    queue_store: Option<QueueStore>, // куда сохранять очередь (`None`: не сохраняем)
+    saved_revision: u64,             // `queue.revision()` на момент последней записи: пока не изменилась, файл не трогаем
 }
 
 impl Worker {
@@ -589,7 +608,9 @@ impl Worker {
             self.maybe_start_crossfade();
             self.report_stream_error();
             self.publish_state();
+            self.persist_queue();
         }
+        self.persist_queue();
         self.cancel_loading();
         self.player.stop();
         // Не ждём фоновые задачи (например, зависший DNS-запрос): просто бросаем среду
@@ -620,6 +641,8 @@ impl Worker {
                 }
             }
             Command::Restore(track) => self.restore(track),
+            Command::RestoreQueue(saved) => self.restore_queue(saved),
+            Command::SetQueueStore(store) => self.queue_store = Some(store),
             Command::TogglePause => {
                 if self.cued {
                     self.play_current();
@@ -702,6 +725,35 @@ impl Worker {
         self.queue.set(vec![track], 0);
         self.cued = true;
         self.emit(PlaybackEvent::QueueChanged { len: self.queue.len() });
+    }
+
+    /// Ставит очередь с прошлого запуска без запуска звука (см. `PlaybackEngine::restore_queue`).
+    fn restore_queue(&mut self, saved: SavedQueue) {
+        if !self.queue.is_empty() {
+            return; // пользователь уже что-то включил
+        }
+        if !self.queue.restore(from_saved(saved)) {
+            return;
+        }
+        if let Some(track) = self.queue.current() {
+            self.duration = Some(Duration::from_secs(u64::from(track.duration_secs)));
+        }
+        self.cued = true;
+        self.emit(PlaybackEvent::QueueChanged { len: self.queue.len() });
+        self.emit_modes();
+    }
+
+    /// Пишет очередь в файл, если она изменилась с прошлой записи. Вызывается каждый цикл: сравнение двух чисел
+    /// ничего не стоит, а запись идёт только при выборе трека, переходе или смене режима, и в потоке движка, а не UI.
+    fn persist_queue(&mut self) {
+        let revision = self.queue.revision();
+        if revision == self.saved_revision {
+            return;
+        }
+        self.saved_revision = revision;
+        if let Some(store) = &self.queue_store {
+            store.save(&to_saved(self.queue.snapshot()));
+        }
     }
 
     /// Начать отдельную загрузку трека, не меняя текущую очередь и звук.

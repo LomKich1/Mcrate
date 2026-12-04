@@ -234,6 +234,13 @@ const PILL_ICON_W: f32 = 20.0 + 8.0;
 
 /// Кнопка-«таблетка» с текстом и необязательной иконкой.
 pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<Icon>, kind: ButtonKind) -> Response {
+    pill_button_width(ui, theme, label, icon, (kind, None))
+}
+
+/// Та же «таблетка», но с заданной шириной (`None`: по содержимому). Значок и подпись остаются по центру кнопки:
+/// так две кнопки в ряд можно растянуть ровно на ширину обложки над ними. `style`: вид кнопки и её ширина.
+pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<Icon>, style: (ButtonKind, Option<f32>)) -> Response {
+    let (kind, width) = style;
     let p = &theme.palette;
     let glass = theme.glass_active();
     let fg = match kind {
@@ -245,7 +252,8 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
     };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
     let icon_w = if icon.is_some() { PILL_ICON_W } else { 0.0 };
-    let size = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, 40.0);
+    let natural = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, 40.0);
+    let size = vec2(width.unwrap_or(natural.x), natural.y);
     if glass {
         return glass_pill_button(ui, theme, PillContent { label, icon, kind, galley, size });
     }
@@ -270,7 +278,7 @@ pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<
 
     // Содержимое по центру сжатой кнопки. Раньше оно шло от левого края при масштабе по высоте: у широкой кнопки
     // подпись уменьшалась сильнее подложки и съезжала влево.
-    let content = Rect::from_center_size(visual_rect.center(), size * scale);
+    let content = Rect::from_center_size(visual_rect.center(), natural * scale);
     paint_pill_content(painter, theme, (label, icon, fg), content, scale);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));

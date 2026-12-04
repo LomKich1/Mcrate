@@ -38,6 +38,8 @@ pub enum View {
     /// Раздел «Библиотека»: главный экран и подэкраны.
     Collection,
     CollectionLiked,
+    /// Подписки на авторов (между «Понравившиеся» и «Плейлисты»).
+    CollectionSubscriptions,
     CollectionPlaylists,
     /// Один плейлист (какой именно, хранит `McrateApp::open_playlist`).
     CollectionPlaylist,
@@ -99,6 +101,7 @@ impl View {
             self,
             View::Collection
                 | View::CollectionLiked
+                | View::CollectionSubscriptions
                 | View::CollectionPlaylists
                 | View::CollectionPlaylist
                 | View::CollectionDownloaded
@@ -117,31 +120,32 @@ impl View {
             View::Collection => 1,
             // Подэкраны раздела идут сразу за его главным экраном: «внутрь» = вправо, «назад» = влево.
             View::CollectionLiked => 2,
-            View::CollectionPlaylists => 3,
-            View::CollectionPlaylist => 4,
-            View::CollectionDownloaded => 5,
-            View::Library => 6,
-            View::CollectionHistory => 7,
+            View::CollectionSubscriptions => 3,
+            View::CollectionPlaylists => 4,
+            View::CollectionPlaylist => 5,
+            View::CollectionDownloaded => 6,
+            View::Library => 7,
+            View::CollectionHistory => 8,
             // Альбом и автор открываются из любого места, поэтому стоят после раздела: «вглубь» = вправо.
-            View::TrackCollection => 8,
-            View::Artist => 9,
-            View::NowPlaying => 10,
-            View::Settings => 11,
-            View::SettingsAppearance => 12,
-            View::SettingsWindow => 13,
-            View::SettingsAbout => 14,
-            View::SettingsProfile => 15,
-            View::SettingsLanguage => 16,
-            View::SettingsPlayback => 17,
-            View::SettingsPrivacy => 18,
-            View::SettingsIntegrations => 19,
-            View::SettingsStorage => 20,
-            View::SettingsAiMemory => 21,
-            View::SettingsSessions => 22,
-            View::SettingsSubscription => 23,
-            View::SettingsFamily => 24,
-            View::SettingsSupport => 25,
-            View::SettingsPerformance => 26,
+            View::TrackCollection => 9,
+            View::Artist => 10,
+            View::NowPlaying => 11,
+            View::Settings => 12,
+            View::SettingsAppearance => 13,
+            View::SettingsWindow => 14,
+            View::SettingsAbout => 15,
+            View::SettingsProfile => 16,
+            View::SettingsLanguage => 17,
+            View::SettingsPlayback => 18,
+            View::SettingsPrivacy => 19,
+            View::SettingsIntegrations => 20,
+            View::SettingsStorage => 21,
+            View::SettingsAiMemory => 22,
+            View::SettingsSessions => 23,
+            View::SettingsSubscription => 24,
+            View::SettingsFamily => 25,
+            View::SettingsSupport => 26,
+            View::SettingsPerformance => 27,
         }
     }
 }
@@ -182,6 +186,10 @@ pub struct McrateApp {
     pub frame_time: f64,
     /// Смена главной и результатов поиска (анимация под шапкой, см. `ui/home/search_swap.rs`).
     pub search_swap: crate::ui::home::SearchSwap,
+    /// Смена разделов на экране артиста (слайд под вкладками, см. `ui/artist_swap.rs`).
+    pub(crate) artist_swap: crate::ui::artist_swap::ArtistSwap,
+    /// Номера посещений экранов: по ним прокрутка каждый раз начинается сверху (см. `ui/scroll_visits.rs`).
+    pub(crate) scroll_visits: crate::ui::scroll_visits::ScrollVisits,
     /// Поле фильтра на экранах «Локальная коллекция» и «Скачанные».
     pub search: String,
     /// Поле поиска главной: по своим файлам и сервисам сразу.
@@ -282,6 +290,8 @@ impl McrateApp {
             transition: None,
             frame_time: 0.0,
             search_swap: Default::default(),
+            artist_swap: Default::default(),
+            scroll_visits: Default::default(),
             search: String::new(),
             home_query: String::new(),
             filtered: Vec::new(),
@@ -310,10 +320,13 @@ impl McrateApp {
     /// Рисует один экран. Единственное место, где экраны сопоставлены с `View`:
     /// им пользуется `view_host` (ui/transition.rs), в том числе во время анимации перехода.
     pub fn draw_view(&mut self, ui: &mut egui::Ui, theme: &Theme, view: View) {
+        // Области прокрутки экрана сверяют с этим номером, открыт ли он заново (тогда встают наверх).
+        crate::ui::scroll_visits::set_scope(ui.ctx(), self.scroll_visits.epoch(view));
         match view {
             View::Home => self.home_view(ui, theme),
             View::Collection => self.collection_view(ui, theme),
             View::CollectionLiked => self.collection_liked_view(ui, theme),
+            View::CollectionSubscriptions => self.collection_subscriptions_view(ui, theme),
             View::CollectionPlaylists => self.collection_playlists_view(ui, theme),
             View::CollectionPlaylist => self.collection_playlist_view(ui, theme),
             View::CollectionDownloaded => self.collection_downloaded_view(ui, theme),
@@ -514,6 +527,10 @@ impl McrateApp {
     /// Передаёт движку текст поиска главной. До отрисовки, а не внутри неё: страница Liquid Glass
     /// рисуется дважды за кадр. Тот же текст движок пропускает.
     fn sync_home_search(&mut self) {
+        // Ушли с главной: поиск не должен ждать там открытым (см. `home_search_is_stale`).
+        if self.home_search_is_stale() {
+            self.reset_home_search();
+        }
         self.ctl.find.set_query(&self.home_query, Instant::now());
     }
 
@@ -524,10 +541,19 @@ impl McrateApp {
         {
             self.ctl.refresh_downloads();
         }
+        // Страницу альбома открываем здесь, до подсчёта: иначе в первый кадр показался бы список прошлого экрана.
+        // Другой альбом: ключ ниже мог совпасть по числу треков с прежним, поэтому сбрасываем его.
+        if self.view == View::TrackCollection
+            && let Some(album) = self.open_album.clone()
+            && self.ctl.open_album_page(&album)
+        {
+            self.filter_key = None;
+        }
         let count = match self.view {
             View::Library => self.ctl.library.len(),
             View::CollectionDownloaded => self.ctl.downloaded.len(),
             View::CollectionLiked => self.ctl.likes.items().len(),
+            View::TrackCollection => self.ctl.album_tracks().len(),
             _ => {
                 self.filter_key = None;
                 return;
@@ -541,6 +567,7 @@ impl McrateApp {
             View::Library => self.ctl.search(&self.search),
             View::CollectionDownloaded => filter_tracks(&self.ctl.downloaded, &self.search),
             View::CollectionLiked => filter_tracks(self.ctl.likes.items(), &self.search),
+            View::TrackCollection => filter_tracks(self.ctl.album_tracks(), &self.search),
             _ => Vec::new(),
         };
         self.filter_key = Some(key);

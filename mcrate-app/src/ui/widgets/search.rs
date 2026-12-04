@@ -34,6 +34,34 @@ fn press_focus(ui: &Ui, area: &Response, edit_id: egui::Id) {
     }
 }
 
+/// Высота поля поиска Material 3, px.
+const M3_SEARCH_HEIGHT: f32 = 56.0;
+/// Высота поля поиска Liquid Glass, px.
+const GLASS_SEARCH_HEIGHT: f32 = 52.0;
+/// Размытие тени вокруг поиска, px.
+const SEARCH_SHADOW_BLUR: u8 = 22;
+/// Сдвиг тени вниз, px: свет падает сверху, поэтому снизу тень гуще.
+const SEARCH_SHADOW_DROP: i8 = 4;
+
+/// Мягкая тень вокруг поиска, который лежит поверх прокручиваемого списка: отделяет поле от строк, уходящих под него.
+/// Рисуется ДО поля. `slot`: место поля (левый край и ширина те же, что у `search_bar_fixed`; по вертикали поле стоит по центру).
+pub(crate) fn paint_search_shadow(ui: &Ui, theme: &Theme, slot: Rect) {
+    let p = &theme.palette;
+    let glass = theme.glass_active();
+    let height = if glass { GLASS_SEARCH_HEIGHT } else { M3_SEARCH_HEIGHT };
+    let rect = Rect::from_center_size(slot.center(), vec2(slot.width(), height));
+    // Поле стекла полупрозрачное: тень под ним просвечивала бы, поэтому там она слабее.
+    let alpha = match (p.dark, glass) {
+        (true, false) => 120,
+        (true, true) => 70,
+        (false, false) => 56,
+        (false, true) => 34,
+    };
+    let shadow = egui::Shadow { offset: [0, SEARCH_SHADOW_DROP], blur: SEARCH_SHADOW_BLUR, spread: 0, color: egui::Color32::from_black_alpha(alpha) };
+    let radius = if glass { egui::CornerRadius::from(SEARCH_RADIUS) } else { egui::CornerRadius::from(theme.shape_radius(ShapeRole::Full)) };
+    ui.painter().add(shadow.as_shape(rect, radius));
+}
+
 /// Максимальная ширина поиска Material 3 в зависимости от размера окна.
 const M3_SEARCH_MAX_WIDTH: f32 = 760.0;
 

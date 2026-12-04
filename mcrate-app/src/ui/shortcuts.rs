@@ -175,7 +175,7 @@ impl McrateApp {
     }
 
     /// Где пользователь сейчас: экран и то, что на нём открыто (плейлист, автор, альбом).
-    fn current_place(&self) -> Place {
+    pub(crate) fn current_place(&self) -> Place {
         let detail = match self.view {
             View::CollectionPlaylist => self.open_playlist.map_or(Detail::None, Detail::Playlist),
             View::Artist => self.open_artist.clone().map_or(Detail::None, Detail::Artist),

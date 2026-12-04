@@ -53,6 +53,24 @@ pub(in crate::ui) fn split_is_wide(available_width: f32) -> bool {
     available_width.min(PAGE_MAX_WIDTH) >= SPLIT_MIN_WIDTH
 }
 
+/// x середины боковой колонки в широкой раскладке для области шириной `available` (обложка стоит по её середине).
+/// Нужна шапке, которая рисуется раньше страницы и выравнивает название по обложке.
+pub(in crate::ui) fn side_center_x(available: egui::Rect) -> f32 {
+    let page_left = available.center().x - available.width().min(PAGE_MAX_WIDTH) * 0.5;
+    page_left + SIDE_WIDTH * 0.5
+}
+
+/// x левого края колонки поиска/списка в широкой раскладке: основной блок начинается справа от боковой колонки,
+/// а сама колонка (не шире `column_max`) стоит в нём по центру. Шапка рисуется раньше страницы, и ей нужно знать,
+/// докуда может доходить название, чтобы не уйти под поле поиска.
+pub(in crate::ui) fn main_column_left(available: egui::Rect, column_max: f32) -> f32 {
+    let page_w = available.width().min(PAGE_MAX_WIDTH);
+    let page_left = available.center().x - page_w * 0.5;
+    let main_left = page_left + SIDE_WIDTH + COLUMN_GAP;
+    let main_w = (page_w - SIDE_WIDTH - COLUMN_GAP).max(0.0);
+    main_left + (main_w - main_w.min(column_max)) * 0.5
+}
+
 /// Страница в две колонки. `main_align`: выравнивание основного блока в широкой раскладке,
 /// `narrow_gap`: отступ между блоками в узкой. Внутри вызывают `page.side(..)`, затем `page.main(..)`.
 pub(in crate::ui) fn split_page(ui: &mut Ui, main_align: Align, narrow_gap: f32, body: impl FnOnce(&mut Ui, &SplitPage)) {

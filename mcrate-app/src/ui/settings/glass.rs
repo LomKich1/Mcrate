@@ -24,7 +24,7 @@ impl McrateApp {
             ui.heading("Настройки");
             ui.add_space(8.0);
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_0", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                 crate::ui::autoscroll::apply_to_area(ui);
                 bleed_clip(ui, self.bleed.below_header());
                 let design = match self.settings.design {
@@ -66,7 +66,7 @@ impl McrateApp {
             }
             ui.add_space(4.0);
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_1", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                 crate::ui::autoscroll::apply_to_area(ui);
                 bleed_clip(ui, self.bleed.below_header());
                 group_title(ui, theme, "Дизайн");
@@ -135,7 +135,7 @@ impl McrateApp {
             }
             ui.add_space(4.0);
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_2", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                 crate::ui::autoscroll::apply_to_area(ui);
                 bleed_clip(ui, self.bleed.below_header());
                 group_title(ui, theme, "Материал окна (Windows 11)");
@@ -191,7 +191,7 @@ impl McrateApp {
             }
             ui.add_space(4.0);
 
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_3", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                 crate::ui::autoscroll::apply_to_area(ui);
                 bleed_clip(ui, self.bleed.below_header());
                 group_title(ui, theme, "Mcrate");

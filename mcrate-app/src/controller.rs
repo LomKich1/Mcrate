@@ -25,11 +25,12 @@ use mcrate_core::secrets::TokenStore;
 use mcrate_core::genres::now_secs;
 use mcrate_core::subscriptions::{apply_toggles, push_plan};
 use mcrate_core::{
-    ArtistInfo, ArtistRef, GenreCache, GenreState, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, PushOutcome, Scope,
-    Subscriptions, SyncPlan, Track, known_tracks_by, paths,
+    AlbumRef, ArtistInfo, ArtistRef, GenreCache, GenreState, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, PushOutcome, QueueStore,
+    Scope, Subscriptions, SyncPlan, Track, known_tracks_by, paths,
 };
 use mcrate_providers::{
-    ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch, avatar as avatar_store,
+    AlbumPage, AlbumPages, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch,
+    avatar as avatar_store, known_album_tracks,
 };
 
 use crate::account::{Account, AccountEvent, AccountState};
@@ -43,6 +44,7 @@ pub fn provider_label(kind: ProviderKind) -> &'static str {
         ProviderKind::Yandex => "Яндекс Музыка",
         ProviderKind::Vk => "VK Музыка",
         ProviderKind::Spotify => "Spotify",
+        ProviderKind::YoutubeMusic => "YouTube Music",
     }
 }
 
@@ -166,6 +168,8 @@ pub struct Controller {
     pub find: UnifiedSearch,
     /// Страница открытого автора: сведения, популярное, треки и альбомы (`mcrate_providers::ArtistPages`).
     artists: ArtistPages,
+    /// Страница открытого альбома или плейлиста сервиса: треки (`mcrate_providers::AlbumPages`).
+    albums: AlbumPages,
     /// Кэш жанров треков (на диске, `genres.txt`).
     genres: GenreCache,
     /// Подписки на авторов (на диске, `subscriptions.txt`).
@@ -179,6 +183,9 @@ pub struct Controller {
     subscriptions_toggled: Vec<(ArtistRef, bool)>,
     /// Сверка уже запускалась с момента последнего входа (сбрасывается при выходе).
     subscriptions_synced_since_sign_in: bool,
+    /// Профили авторов из сверки подписок и открытых страниц: аватар и число подписчиков.
+    /// В `subscriptions.txt` хранятся только имя и id, поэтому экран подписок берёт превью отсюда.
+    subscription_profiles: HashMap<(ProviderKind, String), ArtistInfo>,
 
     // --- копия снимка движка (обновляется в `tick`) ---
     playing: bool,
@@ -232,6 +239,11 @@ impl Controller {
             Some(sc) => ArtistPages::new(rt.handle().clone()).with_provider(sc.clone()),
             None => ArtistPages::new(rt.handle().clone()),
         };
+        // Страницы альбомов: те же сервисы (метод `playlist_tracks`). Свои файлы сюда не нужны: их альбом собирается из тегов.
+        let albums = match &soundcloud {
+            Some(sc) => AlbumPages::new(rt.handle().clone()).with_provider(sc.clone()),
+            None => AlbumPages::new(rt.handle().clone()),
+        };
 
         // Обложки: клиент создаём внутри среды tokio, как и SoundCloud. Старые картинки из кэша чистим в фоне.
         let covers = {
@@ -272,7 +284,7 @@ impl Controller {
         let (subscriptions_tx, subscriptions_rx) = std::sync::mpsc::channel();
         let mut downloaded = PlaybackEngine::list_downloaded_tracks();
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
-        let now = restore_last_track(engine.as_ref(), &history);
+        let now = restore_playback(engine.as_ref(), &history, QueueStore::new(paths::queue_file()));
         Self {
             rt: Some(rt),
             local,
@@ -304,6 +316,7 @@ impl Controller {
             avatar_rx,
             find,
             artists,
+            albums,
             genres,
             subscriptions,
             subscriptions_tx,
@@ -311,6 +324,7 @@ impl Controller {
             subscriptions_syncing: false,
             subscriptions_toggled: Vec::new(),
             subscriptions_synced_since_sign_in: false,
+            subscription_profiles: HashMap::new(),
             playing: false,
             loading: false,
             position: Duration::ZERO,
@@ -405,6 +419,7 @@ impl Controller {
         // Здесь, а не в отрисовке: отложенный запрос в сеть и приём ответов не зависят от числа проходов кадра.
         self.find.poll(Instant::now());
         self.artists.poll();
+        self.albums.poll();
         self.poll_account();
         self.poll_avatar();
         self.poll_subscriptions();
@@ -506,6 +521,7 @@ impl Controller {
             || self.loading
             || self.find.is_busy()
             || self.artists.is_busy()
+            || self.albums.is_busy()
             || self.account.is_busy()
             || self.avatar_busy
             || self.subscriptions_syncing
@@ -520,10 +536,7 @@ impl Controller {
         if self.artists.is_open(artist) {
             return;
         }
-        let mut sources: Vec<&[Track]> =
-            vec![self.library.as_slice(), self.downloaded.as_slice(), self.likes.items(), self.history.items()];
-        sources.extend(self.playlists.list().iter().map(|playlist| playlist.tracks.as_slice()));
-        let known = known_tracks_by(artist, &sources);
+        let known = known_tracks_by(artist, &self.known_sources());
         self.artists.open(artist.clone(), known);
     }
 
@@ -535,6 +548,44 @@ impl Controller {
     /// Загрузить страницу открытого автора заново (кнопка «Повторить» после ошибки).
     pub fn reload_artist_page(&mut self) {
         self.artists.reload();
+    }
+
+    /// Все списки треков, которые приложение уже знает: по ним собираются запасные списки автора и альбома.
+    fn known_sources(&self) -> Vec<&[Track]> {
+        let mut sources: Vec<&[Track]> =
+            vec![self.library.as_slice(), self.downloaded.as_slice(), self.likes.items(), self.history.items()];
+        sources.extend(self.playlists.list().iter().map(|playlist| playlist.tracks.as_slice()));
+        sources
+    }
+
+    // ---------- альбом ----------
+
+    /// Открыть страницу альбома или плейлиста (если она уже открыта, ничего не делает; звать можно каждый кадр).
+    /// Как и у автора, заранее собирает треки, которые приложение уже знает: у альбома из тегов и у сингла без id
+    /// страницы на сервисе нет, а у сервиса без ответа это запасной список.
+    /// Возвращает `true`, если открыт другой альбом (список на экране нужно пересчитать).
+    pub fn open_album_page(&mut self, album: &AlbumRef) -> bool {
+        if self.albums.is_open(album) {
+            return false;
+        }
+        let known = known_album_tracks(album, &self.known_sources());
+        self.albums.open(album.clone(), known);
+        true
+    }
+
+    /// Страница открытого альбома (`None`, пока альбом не открыт).
+    pub fn album_page(&self) -> Option<&AlbumPage> {
+        self.albums.page()
+    }
+
+    /// Треки открытого альбома в его порядке. Пусто, пока они грузятся или альбом не открыт.
+    pub fn album_tracks(&self) -> &[Track] {
+        self.albums.page().and_then(|page| page.tracks.ready()).map_or(&[], Vec::as_slice)
+    }
+
+    /// Загрузить открытый альбом заново (кнопка «Повторить» после ошибки).
+    pub fn reload_album_page(&mut self) {
+        self.albums.reload();
     }
 
     // ---------- жанры ----------
@@ -559,6 +610,30 @@ impl Controller {
     /// Идёт ли сверка подписок (нужно для перерисовки).
     pub fn subscriptions_syncing(&self) -> bool {
         self.subscriptions_syncing
+    }
+
+    /// Профиль автора для экрана подписок: аватар и число подписчиков из последней сверки или открытой страницы.
+    pub fn subscription_profile(&self, artist: &ArtistRef) -> Option<&ArtistInfo> {
+        let id = artist.id.as_deref()?;
+        self.subscription_profiles.get(&(artist.provider, id.to_string()))
+    }
+
+    /// Запомнить сведения об авторе (аватар, подписчики), чтобы экран подписок мог их показать.
+    /// UI вызывает, когда страница автора уже загрузила `ArtistInfo`.
+    pub fn remember_artist_profile(&mut self, info: ArtistInfo) {
+        if info.id.is_empty() {
+            return;
+        }
+        self.subscription_profiles.insert((info.provider, info.id.clone()), info);
+    }
+
+    /// Запомнить профили из ответа `followings` / сверки.
+    fn remember_subscription_profiles(&mut self, remote: &[ArtistInfo]) {
+        for info in remote {
+            if !info.id.is_empty() {
+                self.subscription_profiles.insert((info.provider, info.id.clone()), info.clone());
+            }
+        }
     }
 
     /// Переключить подписку на автора. Локально меняем сразу (кнопка не мигает), `set_follow` шлём в фоне.
@@ -613,6 +688,7 @@ impl Controller {
             return;
         };
         apply_toggles(&mut remote, &self.subscriptions_toggled);
+        self.remember_subscription_profiles(&remote);
         let plan: SyncPlan = self.subscriptions.sync_plan(ProviderKind::SoundCloud, &remote);
         self.subscriptions.apply_pulled(ProviderKind::SoundCloud, &plan);
         let tx = self.subscriptions_tx.clone();
@@ -627,6 +703,7 @@ impl Controller {
         self.subscriptions_syncing = false;
         // Клики во время отправки тоже уже ушли в аккаунт.
         apply_toggles(&mut remote, &self.subscriptions_toggled);
+        self.remember_subscription_profiles(&remote);
         self.subscriptions.finish_sync(ProviderKind::SoundCloud, &remote, &outcome);
         if let Some(why) = outcome.stopped_by {
             self.status = Some(format!("Не удалось сверить подписки: {why}"));
@@ -1006,6 +1083,21 @@ fn remember_genres(cache: &mut GenreCache, track: &Track) {
     if !own.is_empty() && cache.genres_of(&bare) != own {
         cache.record(track, &own, now_secs());
     }
+}
+
+/// Возвращает в плеер то, что играло до закрытия, без запуска. Сначала очередь целиком (с порядком, позицией и режимами:
+/// по ней можно листать вперёд и назад), а если её нет или она испорчена, последний трек из истории. Заодно включает
+/// сохранение очереди на время работы. Возвращает текущий трек; `None`: восстанавливать нечего или звука нет.
+fn restore_playback(engine: Option<&PlaybackEngine>, history: &History, store: QueueStore) -> Option<Track> {
+    let engine = engine?;
+    engine.set_queue_store(store.clone());
+    if let Some(saved) = store.load()
+        && let Some(current) = saved.current().cloned()
+    {
+        engine.restore_queue(saved);
+        return Some(current);
+    }
+    restore_last_track(Some(engine), history)
 }
 
 /// Последний игравший трек (первый в истории) возвращается в плеер без запуска. `None`: истории или звука нет.

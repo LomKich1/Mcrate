@@ -36,6 +36,19 @@ pub(crate) fn remote_cover(ui: &mut Ui, theme: &Theme, rect: Rect, url: &str, se
     }
 }
 
+/// Аватар автора по URL профиля (`ArtistInfo::avatar_url`). Загрузку запускает вызов (как `track_cover`):
+/// UI каждый кадр спрашивает картинку, а хаб обложек сам грузит её в фоне. Без URL или пока нет
+/// картинки рисуется цветная заглушка по `seed` (обычно имя автора).
+pub(crate) fn artist_avatar(ui: &mut Ui, theme: &Theme, rect: Rect, avatar_url: Option<&str>, seed: &str, radius: f32) {
+    match avatar_url.filter(|url| !url.is_empty()) {
+        Some(url) => remote_cover(ui, theme, rect, url, seed, radius),
+        None => {
+            let radius = radius.min(rect.width().min(rect.height()) / 2.0 - 1.0).max(0.0);
+            cover_tile(ui, theme, rect, seed, radius);
+        }
+    }
+}
+
 /// То же, но с отдельным радиусом у каждого угла (плитки коллажа).
 fn track_cover_shaped(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, radius: CornerRadius) {
     if !paint_track_image(ui, rect, track, radius) {

@@ -1,27 +1,40 @@
 //! Раздел «Библиотека»: главный экран-список и его подэкраны.
 //!
-//! Главный экран (`View::Collection`): строки-переходы «Понравившиеся», «Плейлисты», «Скачанные»,
+//! Главный экран (`View::Collection`): строки-переходы «Понравившиеся», «Подписки», «Плейлисты», «Скачанные»,
 //! «Локальная коллекция» и внизу блок «Недавно слушали» (последние `RECENT_COUNT` треков + «Смотреть все»).
 //! «Локальная коллекция» и «Скачанные» — два варианта общей страницы коллекции (`ui/library.rs`):
 //! первый показывает локальные файлы, второй — постоянные онлайн-загрузки с меткой сервиса на обложке.
 //! «Понравившиеся», «Плейлисты» и один плейлист (`View::CollectionPlaylist`) лежат здесь;
 //! история хранится на диске (`Controller::history`).
 
-use egui::{RichText, ScrollArea, Sense, Ui, Vec2};
-use mcrate_core::Track;
+use egui::{FontId, RichText, ScrollArea, Sense, Ui, Vec2, pos2, vec2};
+use mcrate_core::{ArtistRef, Track};
 
 use egui_material_icons::icons as mi;
 
-use super::components::{back_header, empty_state, empty_state_top_space, nav_list, same_track_as, track_list};
+use super::components::{
+    FLAT_HEADER_H, back_header, bleed_under_header, draw_header_in, empty_state, empty_state_top_space, flat_back_header, nav_list,
+    reserve_header, same_track_as, track_list,
+};
+use super::format::followers_text;
 use super::layout::{
     SETTINGS_CONTENT_MAX_WIDTH, TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding,
 };
 use super::playlists::{PlaylistDialog, playlist_row, tracks_count_text};
 use super::settings::controls::{Row, Trailing, settings_group};
-use super::widgets::{ButtonKind, SegmentPos, apply_list_gap, collage_sample, pill_button, playlist_cover, segment_gap};
+use super::widgets::{ButtonKind, SegmentPos, apply_list_gap, artist_avatar, collage_sample, elided, pill_button, playlist_cover, segment_gap};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
+
+/// Сторона круга-аватара на экране подписок, px.
+const SUBSCRIPTION_AVATAR: f32 = 112.0;
+/// Ширина одной карточки автора (аватар + подписи), px.
+const SUBSCRIPTION_CARD_W: f32 = 128.0;
+/// Высота карточки автора, px.
+const SUBSCRIPTION_CARD_H: f32 = 168.0;
+/// Зазор между карточками в сетке, px.
+const SUBSCRIPTION_GAP: f32 = 12.0;
 
 /// Сколько последних треков показываем внизу главного экрана раздела.
 const RECENT_COUNT: usize = 10;
@@ -41,10 +54,9 @@ impl McrateApp {
     /// Главный экран раздела «Библиотека».
     pub(crate) fn collection_view(&mut self, ui: &mut Ui, theme: &Theme) {
         centered_column(ui, f32::INFINITY, |ui| {
-            centered_column(ui, SETTINGS_CONTENT_MAX_WIDTH, |ui| {
-                ui.heading("Библиотека");
-                ui.add_space(8.0);
-            });
+            // Заголовок у левого края содержимого (на одной вертикали со стрелкой «назад» подэкранов), а не над меню.
+            ui.heading("Библиотека");
+            ui.add_space(8.0);
             pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
                     self.collection_menu(ui, theme);
@@ -55,21 +67,29 @@ impl McrateApp {
         });
     }
 
-    /// Меню подразделов: «Понравившиеся», «Плейлисты», «Скачанные», «Локальная коллекция».
+    /// Меню подразделов: «Понравившиеся», «Подписки», «Плейлисты», «Скачанные», «Локальная коллекция».
     fn collection_menu(&mut self, ui: &mut Ui, theme: &Theme) {
         let uploads = format!("Своих файлов: {}", self.ctl.library.len());
         let liked = tracks_count_text(self.ctl.likes.items().len());
+        let subscriptions = format!("Авторов: {}", self.ctl.subscriptions.items().len());
         let playlists = format!("Плейлистов: {}", self.ctl.playlists.list().len());
         let downloaded = tracks_count_text(self.ctl.downloaded.len());
-        let views = [View::CollectionLiked, View::CollectionPlaylists, View::CollectionDownloaded, View::Library];
+        let views = [
+            View::CollectionLiked,
+            View::CollectionSubscriptions,
+            View::CollectionPlaylists,
+            View::CollectionDownloaded,
+            View::Library,
+        ];
         // Меню шириной 700 и с тем же видом пунктов, что на экране настроек.
         centered_column(ui, SETTINGS_CONTENT_MAX_WIDTH, |ui| {
             if theme.glass_active() {
                 let rows = [
                     (views[0], "Понравившиеся", liked),
-                    (views[1], "Плейлисты", playlists),
-                    (views[2], "Скачанные", downloaded),
-                    (views[3], "Локальная коллекция", uploads),
+                    (views[1], "Подписки", subscriptions),
+                    (views[2], "Плейлисты", playlists),
+                    (views[3], "Скачанные", downloaded),
+                    (views[4], "Локальная коллекция", uploads),
                 ];
                 if let Some(view) = nav_list(ui, theme, &rows, SETTINGS_CONTENT_MAX_WIDTH, true) {
                     self.view = view;
@@ -77,6 +97,7 @@ impl McrateApp {
             } else {
                 let rows = vec![
                     Row::new(mi::ICON_FAVORITE, "Понравившиеся", Trailing::Value(liked)),
+                    Row::new(mi::ICON_GROUP, "Подписки", Trailing::Value(subscriptions)),
                     Row::new(mi::ICON_QUEUE_MUSIC, "Плейлисты", Trailing::Value(playlists)),
                     Row::new(mi::ICON_DOWNLOAD, "Скачанные", Trailing::Value(downloaded)),
                     Row::new(mi::ICON_FOLDER, "Локальная коллекция", Trailing::Value(uploads)),
@@ -141,19 +162,80 @@ impl McrateApp {
         });
     }
 
-    /// «Плейлисты»: кнопка «Новый плейлист» и список плейлистов; клик открывает плейлист.
-    pub(crate) fn collection_playlists_view(&mut self, ui: &mut Ui, theme: &Theme) {
+    /// Экран подписок: сетка авторов с аватаром, именем и числом подписчиков (как в списке подписок сервиса).
+    pub(crate) fn collection_subscriptions_view(&mut self, ui: &mut Ui, theme: &Theme) {
+        // Если только что смотрели автора — запомним его профиль для сетки (аватар, подписчики).
+        if let Some(info) = self.ctl.artist_page().and_then(|page| page.info.ready().cloned()) {
+            self.ctl.remember_artist_profile(info);
+        }
+        let mut open: Option<ArtistRef> = None;
         let mut back = false;
-        let mut create = false;
-        let mut open = None;
         centered_column(ui, f32::INFINITY, |ui| {
-            back = back_header(ui, theme, "Плейлисты");
-            ui.add_space(4.0);
-            pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+            // Шапка прозрачная: рисуется после сетки, которая уходит под неё до верха панели.
+            let header = reserve_header(ui, FLAT_HEADER_H);
+            ui.add_space(8.0);
+            let items = self.ctl.subscriptions.items();
+            if items.is_empty() {
+                back = draw_header_in(ui, header, |ui| flat_back_header(ui, theme, "Подписки"));
+                let top = empty_state_top_space(ui.available_height(), self.bottom_inset);
+                empty_state(
+                    ui,
+                    theme,
+                    top,
+                    Icon::HeartOutline,
+                    "Подписок пока нет",
+                    "Нажмите «Подписаться» на странице автора — он появится здесь.",
+                );
+                return;
+            }
+            let bleed = bleed_under_header(ui, self.bleed.below_header(), header);
+            pane_scroll(ui, bleed, ScrollArea::vertical().id_salt("subscriptions_grid").auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
                     centered_column(ui, SETTINGS_CONTENT_MAX_WIDTH, |ui| {
-                        create = pill_button(ui, theme, "Новый плейлист", Some(Icon::Plus), ButtonKind::Filled).clicked();
-                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(SUBSCRIPTION_GAP, SUBSCRIPTION_GAP + 4.0);
+                            for sub in items {
+                                // Берём первую страницу с id: по ней открываем автора и ищем профиль.
+                                let artist = sub
+                                    .refs
+                                    .iter()
+                                    .find(|r| r.id.is_some())
+                                    .cloned()
+                                    .unwrap_or_else(|| ArtistRef::new(sub.name.clone(), mcrate_core::ProviderKind::Local, None));
+                                let profile = self.ctl.subscription_profile(&artist);
+                                let avatar_url = profile.and_then(|p| p.avatar_url.as_deref());
+                                let followers = profile.and_then(|p| p.followers);
+                                if subscription_card(ui, theme, &sub.name, avatar_url, followers) {
+                                    open = Some(artist);
+                                }
+                            }
+                        });
+                    });
+                    scroll_end_padding(ui, self.bottom_inset);
+                })
+            });
+            back = draw_header_in(ui, header, |ui| flat_back_header(ui, theme, "Подписки"));
+        });
+        if back {
+            self.view = View::Collection;
+        }
+        if let Some(artist) = open {
+            self.open_artist(artist);
+        }
+    }
+
+    /// «Плейлисты»: список плейлистов; клик открывает плейлист.
+    pub(crate) fn collection_playlists_view(&mut self, ui: &mut Ui, theme: &Theme) {
+        let mut back = false;
+        let mut open = None;
+        centered_column(ui, f32::INFINITY, |ui| {
+            // Шапка прозрачная: рисуется после списка, который уходит под неё до верха панели.
+            let header = reserve_header(ui, FLAT_HEADER_H);
+            ui.add_space(4.0);
+            let bleed = bleed_under_header(ui, self.bleed.below_header(), header);
+            pane_scroll(ui, bleed, ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+                area.show(ui, |ui| {
+                    centered_column(ui, SETTINGS_CONTENT_MAX_WIDTH, |ui| {
                         let playlists = self.ctl.playlists.list();
                         if playlists.is_empty() {
                             let top = empty_state_top_space(ui.available_height(), self.bottom_inset);
@@ -178,12 +260,10 @@ impl McrateApp {
                     scroll_end_padding(ui, self.bottom_inset);
                 })
             });
+            back = draw_header_in(ui, header, |ui| flat_back_header(ui, theme, "Плейлисты"));
         });
         if back {
             self.view = View::Collection;
-        }
-        if create {
-            self.playlist_dialog = Some(PlaylistDialog::Create { text: String::new(), then_add: None });
         }
         if let Some(id) = open {
             self.open_playlist = Some(id);
@@ -296,5 +376,40 @@ impl McrateApp {
             track_list(ui, theme, items.iter().enumerate(), items.len(), is_current, playing)
         })
     }
+}
+
+/// Круглый аватар, имя и число подписчиков. `true`, если нажали карточку.
+fn subscription_card(ui: &mut Ui, theme: &Theme, name: &str, avatar_url: Option<&str>, followers: Option<u64>) -> bool {
+    let p = &theme.palette;
+    let (rect, resp) = ui.allocate_exact_size(vec2(SUBSCRIPTION_CARD_W, SUBSCRIPTION_CARD_H), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let avatar_side = SUBSCRIPTION_AVATAR.min(rect.width());
+    let avatar_rect = egui::Rect::from_center_size(pos2(rect.center().x, rect.top() + avatar_side * 0.5), Vec2::splat(avatar_side));
+    // Именно `new_child`, а не `scope_builder`: scope после выхода сдвигает курсор родителя на свой `min_rect`,
+    // а карточка уже выделена целиком через `allocate_exact_size`. Двойное выделение ломало раскладку
+    // `horizontal_wrapped`, и карточки наезжали друг на друга по диагонали.
+    let mut avatar_ui = ui.new_child(egui::UiBuilder::new().max_rect(avatar_rect));
+    artist_avatar(&mut avatar_ui, theme, avatar_rect, avatar_url, name, avatar_side * 0.5);
+    let painter = ui.painter();
+    let text_w = rect.width() - 4.0;
+    let name_pos = pos2(rect.center().x, avatar_rect.bottom() + 10.0);
+    let name_galley = elided(painter, name, FontId::proportional(13.0), p.on_surface, text_w);
+    painter.galley(
+        pos2(name_pos.x - name_galley.size().x * 0.5, name_pos.y),
+        name_galley,
+        p.on_surface,
+    );
+    if let Some(count) = followers {
+        let caption = followers_text(count);
+        let sub = elided(painter, &caption, FontId::proportional(12.0), p.on_surface_variant, text_w);
+        painter.galley(
+            pos2(rect.center().x - sub.size().x * 0.5, name_pos.y + 18.0),
+            sub,
+            p.on_surface_variant,
+        );
+    }
+    resp.clicked()
 }
 

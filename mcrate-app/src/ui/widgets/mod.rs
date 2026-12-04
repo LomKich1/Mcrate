@@ -21,14 +21,14 @@ mod text;
 mod track_links;
 mod track_row;
 
-pub(crate) use buttons::{ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, place_at};
-pub(crate) use cover::{collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover};
+pub(crate) use buttons::{ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at};
+pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover};
 pub(crate) use cover_images::{install as install_cover_hub, paint_image};
 pub(crate) use feedback::{error_banner, loading_indicator, status_snackbar};
 pub(crate) use glide::{glide_begin, glide_end};
 pub(crate) use nav::{COMPACT_ITEM_DIAMETER, NavItem, nav_item};
 pub(super) use press::{press_button, press_progress, press_rect};
-pub(crate) use search::{search_bar, search_bar_fixed};
+pub(crate) use search::{paint_search_shadow, search_bar, search_bar_fixed};
 pub(crate) use segment::{SegmentPos, apply_list_gap, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use selectable::{SelectableText, selectable_galley};
 pub(crate) use slider::slider_bar;

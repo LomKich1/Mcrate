@@ -45,6 +45,24 @@ impl SourceStatus {
     }
 }
 
+/// Где искать: во всех источниках сразу или только в одном сервисе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchScope {
+    #[default]
+    All,
+    Only(ProviderKind),
+}
+
+impl SearchScope {
+    /// Входит ли источник `kind` в область поиска.
+    pub fn includes(self, kind: ProviderKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(only) => only == kind,
+        }
+    }
+}
+
 /// Как спрашивать источник.
 enum Backend {
     Instant(Arc<dyn MusicProvider>),
@@ -70,6 +88,7 @@ pub struct UnifiedSearch {
     runtime: Handle,
     sources: Vec<Source>,
     query: String,
+    scope: SearchScope,
     results: Vec<Track>, // сначала мгновенные источники, дальше сетевые в порядке ответа
     remote_due: Option<Instant>,
     request: u64, // номер текущего запроса, чтобы узнавать устаревшие ответы
@@ -83,7 +102,17 @@ impl UnifiedSearch {
     /// Методы поиска нельзя вызывать из async-кода: мгновенные источники ждут ответа через `block_on`.
     pub fn new(runtime: Handle) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { runtime, sources: Vec::new(), query: String::new(), results: Vec::new(), remote_due: None, request: 0, tx, rx }
+        Self {
+            runtime,
+            sources: Vec::new(),
+            query: String::new(),
+            scope: SearchScope::All,
+            results: Vec::new(),
+            remote_due: None,
+            request: 0,
+            tx,
+            rx,
+        }
     }
 
     /// Добавить источник, который отвечает сразу и без сети (свои файлы).
@@ -155,6 +184,30 @@ impl UnifiedSearch {
         &self.query
     }
 
+    /// Где сейчас ищем.
+    pub fn scope(&self) -> SearchScope {
+        self.scope
+    }
+
+    /// Есть ли у поиска источник этого сервиса (подключён или хотя бы зарегистрирован как недоступный).
+    /// У сервиса без источника искать нечем: интерфейс говорит «не подключён», а не «ничего не найдено».
+    pub fn has_source(&self, kind: ProviderKind) -> bool {
+        self.sources.iter().any(|s| s.kind == kind)
+    }
+
+    /// Меняет область поиска. Результаты прежней области выбрасываются, а запрос начинается заново сразу,
+    /// без паузы на набор: выбор вкладки это явное действие, а не печать. Та же область ничего не меняет.
+    pub fn set_scope(&mut self, scope: SearchScope) {
+        if scope == self.scope {
+            return;
+        }
+        self.scope = scope;
+        self.restart();
+        if !self.query.is_empty() {
+            self.start_remote();
+        }
+    }
+
     /// Общий список найденного.
     pub fn results(&self) -> &[Track] {
         &self.results
@@ -177,12 +230,21 @@ impl UnifiedSearch {
             return false;
         }
         self.query = text.to_string();
+        self.restart();
+        true
+    }
+
+    /// Начинает поиск с нуля по текущим запросу и области: новый номер запроса (старые ответы станут устаревшими),
+    /// пустой список, статусы по виду источника. Источник вне области остаётся в покое (`Idle`), и о нём ничего не пишем.
+    fn restart(&mut self) {
         self.request += 1;
         self.results.clear();
         self.remote_due = None;
         let empty = self.query.is_empty();
+        let scope = self.scope;
         for source in &mut self.sources {
             source.status = match &source.backend {
+                _ if !scope.includes(source.kind) => SourceStatus::Idle,
                 Backend::Unavailable(reason) => SourceStatus::Unavailable(reason.clone()),
                 Backend::Remote(_) if !empty => SourceStatus::Waiting,
                 _ => SourceStatus::Idle,
@@ -191,17 +253,22 @@ impl UnifiedSearch {
         if !empty {
             self.run_instant();
         }
-        true
     }
 
-    /// Спрашивает мгновенные источники и ставит их треки в начало списка вместо прежних.
     fn run_instant(&mut self) {
-        let instant: HashSet<ProviderKind> =
-            self.sources.iter().filter(|s| matches!(s.backend, Backend::Instant(_))).map(|s| s.kind).collect();
+        let instant: HashSet<ProviderKind> = self
+            .sources
+            .iter()
+            .filter(|s| matches!(s.backend, Backend::Instant(_)) && self.scope.includes(s.kind))
+            .map(|s| s.kind)
+            .collect();
         self.results.retain(|t| !instant.contains(&t.provider));
         let mut front = Vec::new();
         for source in &mut self.sources {
             let Backend::Instant(provider) = &source.backend else { continue };
+            if !self.scope.includes(source.kind) {
+                continue;
+            }
             source.status = match self.runtime.block_on(provider.search(&self.query)) {
                 Ok(tracks) => SourceStatus::Done(append_unique(&mut front, tracks)),
                 Err(e) => SourceStatus::Failed(e.to_string()),
@@ -215,7 +282,7 @@ impl UnifiedSearch {
     fn start_remote(&mut self) {
         for (index, source) in self.sources.iter_mut().enumerate() {
             let Backend::Remote(provider) = &source.backend else { continue };
-            if !matches!(source.status, SourceStatus::Waiting | SourceStatus::Failed(_)) {
+            if !self.scope.includes(source.kind) || !matches!(source.status, SourceStatus::Waiting | SourceStatus::Failed(_)) {
                 continue;
             }
             source.status = SourceStatus::Searching;
@@ -328,6 +395,13 @@ mod tests {
 
     fn status(search: &UnifiedSearch, kind: ProviderKind) -> SourceStatus {
         search.statuses().find(|(k, _)| *k == kind).unwrap().1.clone()
+    }
+
+    /// Те же id, но по алфавиту: для проверок, где порядок ответов параллельных источников не определён.
+    fn sorted_ids(search: &UnifiedSearch) -> Vec<&str> {
+        let mut ids = ids(search);
+        ids.sort_unstable();
+        ids
     }
 
     /// Забирает ответы, пока не выполнится условие; через две секунды тест падает.
@@ -465,5 +539,78 @@ mod tests {
         assert_eq!(status(&search, ProviderKind::SoundCloud), SourceStatus::Done(1), "дубль отброшен");
         search.refresh_instant();
         assert_eq!(ids(&search), ["l1", "l2", "s"]);
+    }
+
+    #[test]
+    fn scope_limits_search_to_one_service() {
+        let rt = runtime();
+        let (own, sc, vk) = (local(), Arc::new(Fake::new(ProviderKind::SoundCloud, &["s"])), Arc::new(Fake::new(ProviderKind::Vk, &["v"])));
+        let mut search = UnifiedSearch::new(rt.handle().clone()).with_instant(own.clone()).with_remote(sc.clone()).with_remote(vk.clone());
+        search.set_scope(SearchScope::Only(ProviderKind::SoundCloud));
+        search.submit("q");
+        wait_until(&mut search, |s| !s.is_busy());
+        assert_eq!(ids(&search), ["s"], "свои файлы и VK в область не входят");
+        assert!(own.calls().is_empty() && vk.calls().is_empty());
+        assert_eq!(status(&search, ProviderKind::Vk), SourceStatus::Idle);
+    }
+
+    #[test]
+    fn changing_scope_restarts_the_open_query_without_pause() {
+        let rt = runtime();
+        let (sc, vk) = (Arc::new(Fake::new(ProviderKind::SoundCloud, &["s"])), Arc::new(Fake::new(ProviderKind::Vk, &["v"])));
+        let mut search = UnifiedSearch::new(rt.handle().clone()).with_instant(local()).with_remote(sc.clone()).with_remote(vk.clone());
+        search.submit("q");
+        wait_until(&mut search, |s| !s.is_busy());
+        assert_eq!(sorted_ids(&search), ["l1", "l2", "s", "v"], "порядок ответов сетевых источников не задан");
+
+        search.set_scope(SearchScope::Only(ProviderKind::Vk));
+        assert!(search.results().is_empty(), "результаты прежней области сброшены");
+        wait_until(&mut search, |s| !s.is_busy());
+        assert_eq!(ids(&search), ["v"]);
+        assert_eq!(vk.calls().len(), 2);
+        assert_eq!(sc.calls().len(), 1, "SoundCloud вне области не спрашивали");
+
+        search.set_scope(SearchScope::All);
+        wait_until(&mut search, |s| !s.is_busy());
+        assert_eq!(sorted_ids(&search), ["l1", "l2", "s", "v"], "порядок ответов сетевых источников не задан");
+    }
+
+    #[test]
+    fn same_scope_does_not_repeat_requests() {
+        let rt = runtime();
+        let sc = Arc::new(Fake::new(ProviderKind::SoundCloud, &["s"]));
+        let mut search = UnifiedSearch::new(rt.handle().clone()).with_remote(sc.clone());
+        search.submit("q");
+        wait_until(&mut search, |s| !s.is_busy());
+        search.set_scope(SearchScope::All);
+        assert_eq!(sc.calls().len(), 1);
+        assert_eq!(ids(&search), ["s"]);
+    }
+
+    #[test]
+    fn scope_without_query_sends_nothing_and_is_remembered() {
+        let rt = runtime();
+        let sc = Arc::new(Fake::new(ProviderKind::SoundCloud, &["s"]));
+        let mut search = UnifiedSearch::new(rt.handle().clone()).with_remote(sc.clone());
+        search.set_scope(SearchScope::Only(ProviderKind::SoundCloud));
+        assert!(sc.calls().is_empty() && !search.is_busy());
+        assert_eq!(search.scope(), SearchScope::Only(ProviderKind::SoundCloud));
+        search.submit("q");
+        wait_until(&mut search, |s| !s.is_busy());
+        assert_eq!(ids(&search), ["s"]);
+    }
+
+    #[test]
+    fn unavailable_source_is_silent_outside_its_scope() {
+        let rt = runtime();
+        let sc = Arc::new(Fake::new(ProviderKind::SoundCloud, &["s"]));
+        let mut search =
+            UnifiedSearch::new(rt.handle().clone()).with_remote(sc).with_unavailable(ProviderKind::Spotify, "нет клиента".into());
+        search.set_scope(SearchScope::Only(ProviderKind::SoundCloud));
+        search.submit("q");
+        assert_eq!(status(&search, ProviderKind::Spotify), SourceStatus::Idle);
+        search.set_scope(SearchScope::Only(ProviderKind::Spotify));
+        assert_eq!(status(&search, ProviderKind::Spotify), SourceStatus::Unavailable("нет клиента".into()));
+        assert!(search.has_source(ProviderKind::Spotify) && !search.has_source(ProviderKind::Vk));
     }
 }

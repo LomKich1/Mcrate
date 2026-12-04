@@ -3,13 +3,13 @@
 
 use egui::{Align, Layout, RichText, Ui};
 use mcrate_core::ProviderKind;
-use mcrate_providers::SourceStatus;
+use mcrate_providers::{SearchScope, SourceStatus};
 
 use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::icons::Icon;
 use crate::theme::Theme;
-use crate::ui::components::{badged_track_list, empty_state, same_track_as};
+use crate::ui::components::{Tab, badged_track_list, empty_state, same_track_as, tab_strip};
 use crate::ui::format::tracks_word;
 use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view};
 use crate::ui::widgets::{apply_list_gap, error_banner, loading_indicator};
@@ -21,6 +21,17 @@ const EMPTY_TOP_SPACE: f32 = 24.0;
 /// Отступ после строки состояния, px.
 const NOTE_GAP: f32 = 8.0;
 
+/// Отступ между вкладками сервисов и строками под ними, px.
+const SCOPE_TABS_GAP: f32 = 6.0;
+/// Вкладки выбора сервиса: подпись и область поиска, в порядке показа.
+const SCOPE_TABS: [(&str, SearchScope); 5] = [
+    ("Все", SearchScope::All),
+    ("SoundCloud", SearchScope::Only(ProviderKind::SoundCloud)),
+    ("Spotify", SearchScope::Only(ProviderKind::Spotify)),
+    ("YouTube Music", SearchScope::Only(ProviderKind::YoutubeMusic)),
+    ("VK", SearchScope::Only(ProviderKind::Vk)),
+];
+
 /// Строка над списком про один источник.
 #[derive(Debug, PartialEq)]
 enum Note {
@@ -30,18 +41,39 @@ enum Note {
 }
 
 impl McrateApp {
-    /// Всё под шапкой главной, пока идёт или показан поиск.
+    /// Всё под шапкой главной, пока идёт или показан поиск: вкладки сервисов, состояние источников и список.
     pub(super) fn home_search_results(&mut self, ui: &mut Ui, theme: &Theme) {
         centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
+            self.search_scope_tabs(ui, theme);
+            // У сервиса без источника искать нечем: говорим об этом прямо, а не «ничего не найдено».
+            if let SearchScope::Only(kind) = self.ctl.find.scope()
+                && !self.ctl.find.has_source(kind)
+            {
+                let text = format!("{} пока нельзя искать: сервис ещё не подключён", provider_label(kind));
+                empty_state(ui, theme, EMPTY_TOP_SPACE, Icon::Search, "Сервис не подключён", &text);
+                return;
+            }
             self.search_notes(ui, theme);
             if !self.ctl.find.results().is_empty() {
                 self.search_list(ui, theme);
             } else if !self.ctl.find.is_busy() {
                 let broken = self.ctl.find.statuses().any(|(_, s)| matches!(s, SourceStatus::Failed(_) | SourceStatus::Unavailable(_)));
-                let text = empty_text(self.ctl.find.query(), broken);
+                let text = empty_text(self.ctl.find.query(), broken, self.ctl.find.scope());
                 empty_state(ui, theme, EMPTY_TOP_SPACE, Icon::Search, "Ничего не найдено", &text);
             }
         });
+    }
+
+    /// Выбор сервиса для поиска: «Все» и по одному сервису, вкладками как на экране автора.
+    /// `set_scope` ничего не делает, если область та же, поэтому повторный вызов во втором проходе Liquid Glass безвреден.
+    fn search_scope_tabs(&mut self, ui: &mut Ui, theme: &Theme) {
+        let current = self.ctl.find.scope();
+        let selected = SCOPE_TABS.iter().position(|(_, scope)| *scope == current).unwrap_or(0);
+        let tabs: Vec<Tab> = SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+        if let Some(index) = tab_strip(ui, theme, "home_scope_indicator", &tabs, selected) {
+            self.ctl.find.set_scope(SCOPE_TABS[index].1);
+        }
+        ui.add_space(SCOPE_TABS_GAP);
     }
 
     /// Строки состояния источников и ошибка воспроизведения.
@@ -115,11 +147,12 @@ fn source_note(kind: ProviderKind, status: &SourceStatus, has_results: bool) -> 
 }
 
 /// Пояснение пустого состояния. `broken`: хотя бы один источник не ответил, поэтому за него не ручаемся.
-fn empty_text(query: &str, broken: bool) -> String {
-    if broken {
-        format!("В ответивших источниках по запросу «{query}» ничего нет")
-    } else {
-        format!("По запросу «{query}» нет своих файлов и полных треков")
+/// В одном сервисе называем его: «свои файлы и полные треки» говорило бы о поиске по всем источникам.
+fn empty_text(query: &str, broken: bool, scope: SearchScope) -> String {
+    match scope {
+        SearchScope::Only(kind) => format!("{}: по запросу «{query}» ничего нет", provider_label(kind)),
+        SearchScope::All if broken => format!("В ответивших источниках по запросу «{query}» ничего нет"),
+        SearchScope::All => format!("По запросу «{query}» нет своих файлов и полных треков"),
     }
 }
 
@@ -149,7 +182,23 @@ mod tests {
 
     #[test]
     fn empty_text_does_not_speak_for_broken_sources() {
-        assert!(empty_text("q", false).contains("полных треков"));
-        assert!(!empty_text("q", true).contains("полных треков"));
+        let all = SearchScope::All;
+        assert!(empty_text("q", false, all).contains("полных треков"));
+        assert!(!empty_text("q", true, all).contains("полных треков"));
+    }
+
+    #[test]
+    fn empty_text_names_the_chosen_service() {
+        let text = empty_text("q", false, SearchScope::Only(ProviderKind::SoundCloud));
+        assert!(text.starts_with("SoundCloud") && !text.contains("своих файлов"));
+    }
+
+    #[test]
+    fn scope_tabs_start_with_all_and_cover_each_service_once() {
+        assert_eq!(SCOPE_TABS[0].1, SearchScope::All);
+        let kinds: Vec<_> = SCOPE_TABS.iter().filter_map(|(_, s)| if let SearchScope::Only(k) = s { Some(*k) } else { None }).collect();
+        let unique: std::collections::HashSet<_> = kinds.iter().collect();
+        assert_eq!(kinds.len(), unique.len());
+        assert!(!kinds.contains(&ProviderKind::Local));
     }
 }

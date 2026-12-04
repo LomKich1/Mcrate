@@ -15,6 +15,7 @@ pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
 pub mod profile; // никнейм и дата создания профиля владельца
+pub mod queue_store; // очередь воспроизведения на диске
 pub mod quick_pick; // подборка «Быстрый выбор» по истории, лайкам и подпискам
 pub mod secrets; // секреты (токены) в хранилище системы
 pub mod subscriptions; // подписки на авторов
@@ -28,6 +29,7 @@ pub use likes::Likes;
 pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
+pub use queue_store::{QueueStore, SavedQueue};
 pub use quick_pick::quick_pick;
 pub use subscriptions::{PushOutcome, Scope, Subscription, Subscriptions, SyncPlan};
 
@@ -41,12 +43,14 @@ pub enum ProviderKind {
     Vk,
     SoundCloud,
     Spotify,
+    YoutubeMusic,
     Local,
 }
 
 impl ProviderKind {
     /// Все сервисы (в том числе свои файлы).
-    pub const ALL: [ProviderKind; 5] = [Self::Yandex, Self::Vk, Self::SoundCloud, Self::Spotify, Self::Local];
+    pub const ALL: [ProviderKind; 6] =
+        [Self::Yandex, Self::Vk, Self::SoundCloud, Self::Spotify, Self::YoutubeMusic, Self::Local];
 
     /// Короткое стабильное имя сервиса для имён файлов и сохранённых данных (не для показа пользователю).
     pub fn key(self) -> &'static str {
@@ -55,6 +59,7 @@ impl ProviderKind {
             Self::Vk => "vk",
             Self::SoundCloud => "soundcloud",
             Self::Spotify => "spotify",
+            Self::YoutubeMusic => "youtube-music",
             Self::Local => "local",
         }
     }

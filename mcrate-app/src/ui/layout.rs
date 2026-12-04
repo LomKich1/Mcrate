@@ -3,6 +3,7 @@
 //! Правила собраны здесь, а не размазаны по экранам: так их проще менять и проверять тестами.
 
 use crate::ui::autoscroll;
+use crate::ui::scroll_visits;
 use crate::ui::wheel_ease::{WheelEase, WheelInput};
 use egui::scroll_area::{ScrollAreaOutput, ScrollSource};
 use egui::{Align, Event, Id, Layout, Margin, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
@@ -288,6 +289,11 @@ pub(crate) fn pane_scroll<T>(
     ui.scope_builder(UiBuilder::new().max_rect(scroll_rect).layout(Layout::top_down(Align::Min)), |ui| {
         let state_id = ui.make_persistent_id("pane_wheel_scroll");
         let mut st: WheelScroll = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+        // Экран открыт заново: стоим наверху, а недоехавшее движение колеса прежнего посещения бросаем.
+        let top = scroll_visits::needs_reset(ui.ctx(), state_id);
+        if top {
+            st = WheelScroll::default();
+        }
         let forced = wheel_step(ui, &mut st, scroll_rect);
 
         let mut area = area
@@ -296,6 +302,9 @@ pub(crate) fn pane_scroll<T>(
             .scroll_bar_rect(scroll_bar_rect(scroll_rect));
         if let Some(offset) = forced {
             area = area.vertical_scroll_offset(offset);
+        }
+        if top {
+            area = area.vertical_scroll_offset(0.0);
         }
         let out = show(area, ui);
         wheel_remember(ui, state_id, st, &out);
@@ -317,15 +326,29 @@ pub(crate) fn wheel_scroll_area<T>(
     let scroll_rect = ui.available_rect_before_wrap();
     let state_id = ui.make_persistent_id(("wheel_scroll_area", salt));
     let mut st: WheelScroll = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    // Экран открыт заново: стоим наверху (см. `pane_scroll`).
+    let top = scroll_visits::needs_reset(ui.ctx(), state_id);
+    if top {
+        st = WheelScroll::default();
+    }
     let forced = wheel_step(ui, &mut st, scroll_rect);
 
     let mut area = area.scroll_source(ScrollSource { mouse_wheel: false, ..ScrollSource::default() });
     if let Some(offset) = forced {
         area = area.vertical_scroll_offset(offset);
     }
+    if top {
+        area = area.vertical_scroll_offset(0.0);
+    }
     let out = show(area, ui);
     wheel_remember(ui, state_id, st, &out);
     out
+}
+
+/// Обычная область прокрутки egui без колеса `wheel_step` (списки разделов настроек Liquid Glass): при новом посещении
+/// экрана встаёт наверх. `key` отличает области одного экрана.
+pub(crate) fn scroll_from_top_on_visit(ui: &Ui, key: &str, area: ScrollArea) -> ScrollArea {
+    if scroll_visits::needs_reset(ui.ctx(), ui.make_persistent_id(("scroll_visit_area", key))) { area.vertical_scroll_offset(0.0) } else { area }
 }
 
 /// Единый запас в конце прокручиваемых страниц. В Material 3 это небольшой край,

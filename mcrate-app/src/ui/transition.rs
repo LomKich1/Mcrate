@@ -186,6 +186,15 @@ fn layer(ui: &mut Ui, view: View, frame: LayerFrame, pose: LayerPose, draw: &mut
 }
 
 impl McrateApp {
+    /// Сообщает счётчику посещений, где пользователь сейчас (экран, что на нём открыто, вкладка автора).
+    /// Вызывать до отрисовки экрана; повторный вызов в том же кадре безопасен.
+    fn note_scroll_visit(&mut self) {
+        // Из панели «Сейчас играет» возвращаются на тот же экран, который лежал под ней: его прокрутку не сбрасываем.
+        let keep = self.scroll_visits.last_view() == Some(View::NowPlaying) && self.view == self.view_before_np;
+        let tab = if self.view == View::Artist { self.artist_section.index() as u8 } else { 0 };
+        self.scroll_visits.note(self.current_place(), tab, keep);
+    }
+
     /// Вызывать раз в кадр до отрисовки: запоминает время кадра основного контекста и двигает
     /// анимацию. Основная работа по замечанию смены экрана всё равно делается в `view_host`
     /// (в раскладке с боковой панелью клик по меню случается уже после этого вызова).
@@ -204,6 +213,7 @@ impl McrateApp {
     pub(crate) fn view_host(&mut self, ui: &mut Ui, theme: &Theme) {
         // Смену экрана замечаем ЗДЕСЬ: клик по меню мог произойти только что, в этом же кадре.
         sync(&mut self.transition, &mut self.shown_view, self.view, self.frame_time);
+        self.note_scroll_visit();
 
         let (transition, view) = (self.transition, self.view);
         let bleed = self.bleed;

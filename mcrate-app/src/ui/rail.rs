@@ -43,7 +43,11 @@ impl McrateApp {
                 selected = Some((idx, resp.clone()));
             }
             if resp.clicked() {
-                self.view = view;
+                // Клик по «Главная» на самой главной закрывает открытый поиск (как Esc в поле); с других экранов просто ведёт на главную.
+                let closed_search = view == View::Home && self.close_home_search();
+                if !closed_search {
+                    self.view = view;
+                }
             }
         }
         selected
