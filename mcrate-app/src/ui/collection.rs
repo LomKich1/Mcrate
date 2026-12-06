@@ -1,7 +1,8 @@
 //! Раздел «Библиотека»: главный экран-список и его подэкраны.
 //!
 //! Главный экран (`View::Collection`): строки-переходы «Понравившиеся», «Подписки», «Плейлисты», «Скачанные»,
-//! «Локальная коллекция» и внизу блок «Недавно слушали» (последние `RECENT_COUNT` треков + «Смотреть все»).
+//! «Локальная коллекция» и внизу блок «Недавно слушали» (последние `RECENT_COUNT` треков + «Смотреть все», которое
+//! открывает полную историю в правой панели: `ui/side_panel.rs`).
 //! «Локальная коллекция» и «Скачанные» — два варианта общей страницы коллекции (`ui/library.rs`):
 //! первый показывает локальные файлы, второй — постоянные онлайн-загрузки с меткой сервиса на обложке.
 //! «Понравившиеся», «Плейлисты» и один плейлист (`View::CollectionPlaylist`) лежат здесь;
@@ -121,9 +122,9 @@ impl McrateApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Недавно слушали").size(18.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if !self.ctl.history.items().is_empty() && pill_button(ui, theme, "Смотреть все", None, ButtonKind::Tonal).clicked()
-                    {
-                        self.view = View::CollectionHistory;
+                    // Полная история живёт в правой панели (она видна на всех экранах, кроме «Сейчас играет»).
+                    if !self.ctl.history.items().is_empty() && pill_button(ui, theme, "Смотреть все", None, ButtonKind::Tonal).clicked() {
+                        self.side_mode = crate::ui::side_panel::SidePanelMode::Recent;
                     }
                 });
             });
@@ -138,31 +139,6 @@ impl McrateApp {
                     self.ctl.play_list(recent.to_vec(), i);
                 }
             }
-        });
-    }
-
-    /// Полная история прослушивания (за сеанс).
-    pub(crate) fn collection_history_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        centered_column(ui, f32::INFINITY, |ui| {
-            let p = &theme.palette;
-            if back_header(ui, theme, "История") {
-                self.view = View::Collection;
-            }
-            ui.add_space(4.0);
-            pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
-                area.show(ui, |ui| {
-                    if self.ctl.history.items().is_empty() {
-                        ui.label(RichText::new("Пока пусто: включите любой трек.").color(p.on_surface_variant));
-                    } else {
-                        if let Some(i) = self.history_rows_in_view(ui, theme) {
-                            // Копия очереди делается только по клику, не каждый кадр.
-                            let items = self.ctl.history.items().to_vec();
-                            self.ctl.play_list(items, i);
-                        }
-                    }
-                    scroll_end_padding(ui, self.bottom_inset);
-                })
-            });
         });
     }
 
@@ -349,12 +325,6 @@ impl McrateApp {
             let tracks = self.ctl.playlists.get(id).map(|p| p.tracks.clone()).unwrap_or_default();
             self.ctl.play_list(tracks, i);
         }
-    }
-
-    /// Вся история в общей прокрутке: рисуются только видимые строки (`layout::rows_in_view`), а не все 700.
-    /// Возвращает номер строки, по которой кликнули.
-    fn history_rows_in_view(&self, ui: &mut Ui, theme: &Theme) -> Option<usize> {
-        self.track_rows_in_view(ui, theme, self.ctl.history.items())
     }
 
     /// Любой список треков в общей прокрутке: рисуются только видимые строки. Возвращает номер строки, по которой кликнули.

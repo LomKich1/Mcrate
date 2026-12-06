@@ -61,6 +61,33 @@ pub struct ArtistInfo {
     pub avatar_url: Option<String>,
     pub followers: Option<u64>,
     pub track_count: Option<u32>,
+    /// Дополнительные сведения: есть не у каждого сервиса и не в каждом ответе (списки авторов их не несут).
+    pub details: ArtistDetails,
+}
+
+/// Подробности об авторе для окна «Об исполнителе» и шапки правой панели. Всё необязательное: чего сервис не отдал,
+/// того в интерфейсе просто нет.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ArtistDetails {
+    /// Сервис подтвердил профиль (галочка у имени).
+    pub verified: bool,
+    /// Описание «о себе», как его написал автор.
+    pub description: Option<String>,
+    /// Откуда автор, одной строкой («Frankfurt, DE»).
+    pub location: Option<String>,
+    /// Адрес широкой картинки профиля (http/https); `None`, если автор её не ставил.
+    pub header_url: Option<String>,
+    /// Ссылки автора на другие сайты (соцсети и т. п.).
+    pub links: Vec<ArtistLink>,
+}
+
+/// Ссылка автора на внешний сайт.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistLink {
+    /// Подпись: название сервиса или то, что указал автор.
+    pub title: String,
+    /// Адрес (всегда http/https).
+    pub url: String,
 }
 
 impl ArtistInfo {

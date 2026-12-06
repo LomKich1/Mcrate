@@ -1,6 +1,7 @@
 //! Главная. Сверху поиск и «Моя волна» с анимированной волной из точек.
 //! Пока в поле поиска есть текст, вместо волны и полок показаны результаты (`search_results.rs`); смену слоёв и сброс поиска
-//! при уходе с главной ведёт `search_host.rs`, закреплённую шапку с поиском рисует `header.rs`.
+//! при уходе с главной ведёт `search_host.rs`, закреплённую шапку с поиском рисует `header.rs`, а закреплённые под ней
+//! вкладки сервисов — `search_results.rs`.
 //! Material 3: сверху горизонтальная полка исполнителей, ниже «Быстрый выбор» слева и «Мои треки» справа.
 //! Liquid Glass сохраняет прежние горизонтальные полки со стрелками и список ниже.
 //!
@@ -33,7 +34,7 @@ use egui::{RichText, ScrollArea, Ui};
 use header::{HEADER_GAP, HOME_HEADER_H};
 
 pub(crate) use media_card::{MediaCard, MediaCardInteraction, media_card, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH};
-pub(crate) use search_results::{LIKED_SCOPE_TABS, scope_tab_strip};
+pub(crate) use search_results::{LIKED_SCOPE_TABS, SCOPE_TABS};
 pub(crate) use search_swap::SearchSwap;
 
 impl McrateApp {
@@ -52,13 +53,17 @@ impl McrateApp {
         // Прокрутка растянута до краёв панели: полоса прокрутки лежит на самом краю, а карточки
         // и заголовки уходят под край, а не режутся в отступе от него (см. `pane_scroll`).
         let scroll_bleed = bleed_under_header(ui, bleed, header);
+        let body_top = ui.available_rect_before_wrap();
+        // Один шаг на кадр до прокрутки: тело и закреплённые вкладки берут одно и то же положение смены.
+        let swap = self.home_swap_step(theme);
         pane_scroll(ui, scroll_bleed, ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
             area.show(ui, |ui| {
-                self.home_body(ui, theme);
+                self.home_body(ui, theme, swap);
                 scroll_end_padding(ui, self.bottom_inset);
             })
         });
         draw_header_in(ui, header, |ui| self.home_header(ui, theme));
+        self.home_scope_pinned(ui, theme, body_top, swap.search_alpha());
     }
 
     /// Обычное содержимое главной: волна и полки.

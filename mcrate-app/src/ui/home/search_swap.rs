@@ -72,6 +72,24 @@ pub(super) enum Frame {
     Swapping { out: (Body, Pose), inc: (Body, Pose) },
 }
 
+impl Frame {
+    /// Прозрачность слоя результатов поиска: с ней проявляются и растворяются закреплённые вкладки сервисов.
+    /// 0, если результатов в кадре нет.
+    pub(super) fn search_alpha(&self) -> f32 {
+        match *self {
+            Self::Still(Body::Search) => 1.0,
+            Self::Still(Body::Home) => 0.0,
+            Self::Swapping { out, inc } => {
+                if inc.0 == Body::Search {
+                    inc.1.alpha
+                } else {
+                    out.1.alpha
+                }
+            }
+        }
+    }
+}
+
 impl SearchSwap {
     /// Двигает анимацию. `want` = какой слой должен быть показан, `now` = время кадра, `animate` = `false` при «Уменьшить анимацию».
     /// Безопасно вызывать несколько раз за кадр.
@@ -170,6 +188,17 @@ mod tests {
         s.step(Body::Search, 0.0, true);
         // Кадр на целую секунду сдвигает анимацию не дальше `MAX_DT`.
         assert!(matches!(s.step(Body::Search, 1.0, true), Frame::Swapping { .. }));
+    }
+
+    #[test]
+    fn search_alpha_follows_the_search_layer() {
+        assert_eq!(Frame::Still(Body::Home).search_alpha(), 0.0);
+        assert_eq!(Frame::Still(Body::Search).search_alpha(), 1.0);
+        let (out, inc) = poses(0.3);
+        let opening = Frame::Swapping { out: (Body::Home, out), inc: (Body::Search, inc) };
+        assert_eq!(opening.search_alpha(), inc.alpha);
+        let closing = Frame::Swapping { out: (Body::Search, out), inc: (Body::Home, inc) };
+        assert_eq!(closing.search_alpha(), out.alpha);
     }
 
     #[test]

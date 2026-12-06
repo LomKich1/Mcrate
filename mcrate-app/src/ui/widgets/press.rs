@@ -13,18 +13,21 @@ use egui::{Id, Rect, Response, Ui, vec2};
 pub(in crate::ui) const PRESS_DEPTH: f32 = 6.4;
 /// Но не больше этой доли своего размера: иначе совсем мелкий элемент почти исчез бы под пальцем.
 const PRESS_MAX_SHARE: f32 = 0.3;
-/// За сколько секунд элемент вдавливается и возвращается (кривая с перелётом, см. `anim::PRESS`).
-const PRESS_SECS: f32 = 0.18;
+/// За сколько секунд элемент вдавливается: быстро, чтобы нажатие отзывалось сразу.
+const PRESS_IN_SECS: f32 = 0.12;
+/// За сколько секунд он возвращается после отпускания: дольше, чтобы возврат не дёргался (кривая `anim::PRESS`).
+const PRESS_OUT_SECS: f32 = 0.22;
 
 /// Сколько пикселей элемент размером `size` теряет по одной оси при полном нажатии.
 fn press_extent(size: f32) -> f32 {
     PRESS_DEPTH.min(size.max(0.0) * PRESS_MAX_SHARE)
 }
 
-/// Плавное «сжатие» прямоугольника вокруг его центра на `sx`/`sy` (доли) с перелётом при нажатии и отпускании.
+/// Плавное «сжатие» прямоугольника вокруг его центра на `sx`/`sy` (доли), мягкое и без перелёта.
 /// Не вызывается снаружи напрямую: размер сжатия задаёт только `press_rect`, чтобы он был везде одинаков.
 fn squish(ui: &Ui, id: Id, resp: &Response, rect: Rect, (sx, sy): (f32, f32)) -> Rect {
-    let t = ui.ctx().animate_bool_with_time(id.with("press"), resp.is_pointer_button_down_on(), PRESS_SECS);
+    let down = resp.is_pointer_button_down_on();
+    let t = ui.ctx().animate_bool_with_time(id.with("press"), down, if down { PRESS_IN_SECS } else { PRESS_OUT_SECS });
     let k = cubic_bezier(PRESS, t);
     Rect::from_center_size(rect.center(), vec2(rect.width() * (1.0 - sx * k), rect.height() * (1.0 - sy * k)))
 }

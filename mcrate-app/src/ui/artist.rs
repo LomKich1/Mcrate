@@ -14,7 +14,7 @@ use mcrate_providers::{ArtistPage, Part, Problem};
 
 use super::artist_swap::{Frame, Layer, Pose, Reach};
 use super::components::{Tab, ease_in_out, same_track_as, tab_strip, track_list};
-use super::format::followers_text;
+use super::format::{clamped_text, followers_text};
 use super::home::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
 use super::playlists::tracks_count_text;
@@ -26,6 +26,8 @@ use crate::theme::{TextRole, Theme};
 
 /// Сторона круглого аватара в шапке, px.
 const AVATAR_SIZE: f32 = 112.0;
+/// Сколько строк описания автора показывает шапка (целиком оно в окне «Об исполнителе» правой панели).
+const BIO_ROWS: usize = 2;
 /// Ширина вкладок «Все», «Популярные», «Альбомы», px.
 const TAB_WIDTHS: [f32; 3] = [62.0, 126.0, 92.0];
 /// Отступ между шапкой автора и вкладками, px.
@@ -438,6 +440,10 @@ fn artist_head(ui: &mut Ui, theme: &Theme, page: &ArtistPage, is_subscribed: boo
         ui.add_space(16.0);
         ui.vertical(|ui| {
             ui.label(RichText::new(subtitle(page)).color(theme.palette.on_surface_variant));
+            if let Some(text) = page.info.ready().and_then(|i| i.details.description.as_deref()) {
+                ui.add_space(4.0);
+                ui.label(clamped_text(text, (13.0, theme.palette.on_surface_variant), ui.available_width(), BIO_ROWS));
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(playable.is_some(), |ui| {
@@ -507,6 +513,9 @@ fn subtitle(page: &ArtistPage) -> String {
     let count = info.and_then(|i| i.track_count).map(|n| n as usize).or_else(|| page.tracks.ready().map(Vec::len));
     if let Some(count) = count {
         parts.push(tracks_count_text(count));
+    }
+    if let Some(place) = info.and_then(|i| i.details.location.as_deref()) {
+        parts.push(place.to_owned());
     }
     parts.join(" · ")
 }
@@ -605,6 +614,21 @@ mod tests {
         let mut p = page(ArtistRef::new("Кино", ProviderKind::Local, None));
         p.tracks = Part::Ready(vec![Track::default(), Track::default()]);
         assert_eq!(subtitle(&p), "Свои файлы · 2 трека");
+    }
+
+    #[test]
+    fn subtitle_ends_with_the_place_when_the_service_knows_it() {
+        let mut p = page(ArtistRef::new("Кино", ProviderKind::SoundCloud, Some("1".into())));
+        p.info = Part::Ready(mcrate_core::ArtistInfo {
+            provider: ProviderKind::SoundCloud,
+            id: "1".into(),
+            name: "Кино".into(),
+            avatar_url: None,
+            followers: Some(5),
+            track_count: Some(3),
+            details: mcrate_core::ArtistDetails { location: Some("Minsk, BY".into()), ..Default::default() },
+        });
+        assert!(subtitle(&p).ends_with(" · Minsk, BY"), "{}", subtitle(&p));
     }
 
     #[test]

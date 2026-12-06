@@ -1,14 +1,15 @@
 //! Дизайн Liquid Glass. Стекло рисует крейт egui_glass (шейдер на wgpu: блюр + преломление
-//! краёв + блик). LiveBackdrop рисует страницу (обои + плотную контентную панель) за кадром.
+//! краёв + блик). LiveBackdrop рисует страницу (обои и содержимое без подложки) за кадром.
 //! Рейка плавает над обоями; плеер — над содержимым страницы. Раскладка собрана в
 //! `app.rs` (glass_layout), здесь только материал и кирпичики фоновых поверхностей.
 
-use egui::{Color32, ColorImage, CornerRadius, Margin, Painter, Rect, TextureId, Ui, layers::ShapeIdx, pos2, vec2};
+use egui::{
+    Color32, ColorImage, Margin, Painter, Rect, Shape, Stroke, StrokeKind, TextureId, Ui, epaint::Shadow, layers::ShapeIdx, pos2, vec2,
+};
 use egui_glass::{Glass, GlassStyle, LiveBackdropQuality};
 
 use super::{Palette, Surface, Theme, material3, with_alpha};
 use crate::settings::GlassQuality;
-use crate::ui::window_layout::GLASS_PAGE_PAD;
 
 /// Боковой внутренний отступ мини-плеера: на нём стоит обложка.
 const PLAYER_PAD_X: i8 = 24;
@@ -20,8 +21,6 @@ const PLAYER_RADIUS: f32 = PLAYER_COVER_RADIUS + PLAYER_PAD_X as f32;
 /// Скругление больших поверхностей: рейки, контентной панели и карточек «Сейчас играет».
 /// Концентрично содержимому рейки: пункт меню (радиус 24) стоит в 12 точках от края.
 pub(crate) const PANE_RADIUS: f32 = 36.0;
-/// Скругление поля поиска: концентрично панели, от края которой его отделяет `GLASS_PAGE_PAD`.
-pub(crate) const SEARCH_RADIUS: f32 = PANE_RADIUS - GLASS_PAGE_PAD;
 /// Скругление меню Liquid Glass.
 pub(crate) const MENU_RADIUS: f32 = 20.0;
 /// Скругление окон Liquid Glass: кнопка-таблетка (радиус 22) стоит в 24 точках от края.
@@ -30,6 +29,11 @@ pub(crate) const DIALOG_RADIUS: f32 = 46.0;
 const SELECTION_LIFT: f32 = 0.25;
 /// Непрозрачность плёнки у меню и окон: под ними чужой текст, он не должен спорить с их текстом.
 const FLOATING_ALPHA: u8 = 224;
+
+/// Толщина тонкого контура: кромка плитки иконки.
+const OUTLINE_WIDTH: f32 = 1.0;
+/// Размытие тени плитки иконки в рейке, точки.
+const TILE_SHADOW_BLUR: u8 = 8;
 
 /// Размытие середины стекла относительно настройки «Радиус блюра».
 const BLUR_SCALE: f32 = 0.8;
@@ -92,6 +96,34 @@ pub(crate) fn paint_floating(ui: &Ui, theme: &Theme, slot: ShapeIdx, rect: Rect,
     ui.painter().set(slot, egui_glass::glass_shape(ui, rect, &style));
 }
 
+/// Настоящее стекло без фона: преломление и блик у края, но ни плёнки, ни тени. Так выглядят поле поиска и вкладки над
+/// колонкой треков: они стоят прямо на странице и не должны выглядеть отдельной карточкой.
+pub(crate) fn clear_glass(ui: &Ui, theme: &Theme, rect: Rect, corner_radius: f32) -> Shape {
+    let style = GlassStyle { tint: Color32::TRANSPARENT, shadow: 0.0, ..material(theme, corner_radius) };
+    egui_glass::glass_shape(ui, rect, &style)
+}
+
+/// Мягкая тень под небольшой плиткой (обложка плейлиста в рейке, плитка иконки). Рисуется до самой плитки. В Material 3
+/// у рейки плоский вид, там тени нет.
+pub(crate) fn paint_tile_shadow(theme: &Theme, painter: &Painter, rect: Rect, corner_radius: f32) {
+    if !theme.glass_active() {
+        return;
+    }
+    let alpha = if theme.palette.dark { 90 } else { 40 };
+    let shadow = Shadow { offset: [0, 2], blur: TILE_SHADOW_BLUR, spread: 0, color: Color32::from_black_alpha(alpha) };
+    painter.add(shadow.as_shape(rect, corner_radius));
+}
+
+/// Плитка под иконкой пункта рейки: тень, плотная скруглённая подложка и тонкая светлая кромка. Пункт стоит на стекле,
+/// поэтому плитка рисуется обычными фигурами, без второго слоя стекла.
+pub(crate) fn paint_icon_tile(theme: &Theme, painter: &Painter, rect: Rect, corner_radius: f32) {
+    let p = &theme.palette;
+    paint_tile_shadow(theme, painter, rect, corner_radius);
+    painter.rect_filled(rect, corner_radius, with_alpha(p.surface_container_highest, 235));
+    let rim = with_alpha(Color32::WHITE, if p.dark { 26 } else { 110 });
+    painter.rect_stroke(rect, corner_radius, Stroke::new(OUTLINE_WIDTH, rim), StrokeKind::Inside);
+}
+
 /// Наши настройки качества -> перечисление библиотеки.
 pub fn lib_quality(q: GlassQuality) -> LiveBackdropQuality {
     match q {
@@ -120,20 +152,6 @@ pub fn paint_wallpaper(painter: &Painter, rect: Rect, tex: Option<TextureId>, ba
         // from_white_alpha = «премультипликативный» белый: так в egui задаётся прозрачность картинки
         painter.with_clip_rect(rect).image(id, img, uv, Color32::from_white_alpha(alpha));
     }
-}
-
-/// Основная контентная панель — мягкая полупрозрачная поверхность.
-/// В отличие от навигации она не использует сильный блюр или преломление:
-/// так обои слегка просвечивают, но длинные списки и текст остаются резкими.
-pub fn paint_pane(theme: &Theme, painter: &Painter, rect: Rect) {
-    let p = &theme.palette;
-    // Панель плавает с отступом от краёв окна (как рейка), поэтому скруглены все четыре угла.
-    let corners = CornerRadius::same(PANE_RADIUS as u8);
-    // Большая рабочая область немного плотнее боковой стеклянной панели.
-    // Это сохраняет визуальную связь с Liquid Glass, не снижая читаемость контента.
-    let fill_alpha = if p.dark { 188 } else { 204 };
-    let solid = with_alpha(p.surface_container_low, fill_alpha);
-    painter.rect_filled(rect, corners, theme.pane_color(solid, p.surface_container_low));
 }
 
 const W: usize = 512;
@@ -207,7 +225,7 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
         .preserve_theme(true)
         .show(ui, |ui| {
             match role {
-                Surface::Rail | Surface::Content => ui.set_min_size(ui.available_size()),
+                Surface::Rail | Surface::SidePanel | Surface::Content => ui.set_min_size(ui.available_size()),
                 Surface::PlayerBar => ui.set_min_width(ui.available_width()),
                 Surface::Dialog => {}
             }
@@ -219,7 +237,7 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
 /// Внутренние отступы стеклянной поверхности `role`.
 fn glass_margin(role: Surface) -> Margin {
     match role {
-        Surface::Rail => Margin::symmetric(12, 14),
+        Surface::Rail | Surface::SidePanel => Margin::symmetric(12, 14),
         Surface::Content => Margin::same(20),
         Surface::PlayerBar => Margin::symmetric(PLAYER_PAD_X, 12),
         Surface::Dialog => Margin::ZERO,

@@ -319,14 +319,16 @@ fn paint_badge(ui: &Ui, theme: &Theme, center: egui::Pos2, error: bool) {
     }
 }
 
-fn close_button(ui: &mut Ui, theme: &Theme, rect: Rect) -> bool {
+/// Круглая кнопка-крестик в `rect`: вдавливается при нажатии, подсвечивается при наведении, значок по центру рисунка.
+/// Тот же крестик ставят окна и панели (`ui/side_panel.rs`), чтобы везде он нажимался одинаково.
+pub(super) fn close_button(ui: &mut Ui, theme: &Theme, rect: Rect) -> bool {
     let response = ui.interact(rect, ui.scope_id().with("toast_close"), Sense::click());
     let (rect, scale) = press_button(ui, response.id, &response, rect);
     let color = theme.palette.on_surface_variant;
     let tint = ripple::StateTint { color, alpha: 150 };
     let area = ripple::LayerArea { rect, corner: CLOSE / 2.0 * scale };
     ripple::state_layer_colored(ui, theme, ui.painter(), &response, area, tint);
-    icons::paint_centered(theme, ui.painter(), Icon::Close, rect.center(), 18.0 * scale, color);
+    icons::paint_scaled_centered(theme, ui.painter(), Icon::Close, rect.center(), (18.0, scale), color);
     response.on_hover_text("Закрыть").on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 

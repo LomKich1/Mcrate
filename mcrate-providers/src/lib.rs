@@ -2,6 +2,7 @@
 
 pub mod album; // страница альбома или плейлиста: треки в фоне
 pub mod artist; // страница автора: сведения, популярное, треки и альбомы в фоне
+pub mod artist_info; // сведения об одном авторе без страницы (правая панель)
 pub mod avatar; // аватарка профиля: выбор файла, обрезка до квадрата, сохранение
 pub mod covers; // картинки обложек: из сети и из файлов
 pub mod local;
@@ -10,6 +11,7 @@ pub mod soundcloud;
 
 pub use album::{AlbumPage, AlbumPages, known_album_tracks};
 pub use artist::{ArtistPage, ArtistPages, Part, Problem};
+pub use artist_info::ArtistInfoLoader;
 pub use covers::{CoverImage, CoverSize, CoverStore, cover_key};
 pub use local::LocalProvider; // чтобы писать mcrate_providers::LocalProvider
 pub use mcrate_net::StreamDownloader;

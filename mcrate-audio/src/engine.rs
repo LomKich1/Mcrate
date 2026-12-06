@@ -165,6 +165,9 @@ pub struct PlaybackState {
     pub repeat: RepeatMode,
     pub queue_index: usize,
     pub queue_len: usize,
+    /// Трек, который сыграет следующим (с учётом перемешивания и повтора); `None`, если очередь кончается. Показывается в
+    /// блоке «Далее в очереди» правой панели. Копия одного трека, поэтому снимок остаётся дешёвым.
+    pub next: Option<Track>,
     /// Доля скачанного 0.0..=1.0, пока трек докачивается во время игры (для полосы «буфер»
     /// на прогресс-баре). None = докачивать нечего (трек скачан целиком, локальный или ничего не играет)
     /// либо долю не удалось посчитать.
@@ -189,6 +192,7 @@ impl PlaybackState {
             repeat: RepeatMode::Off,
             queue_index: 0,
             queue_len: 0,
+            next: None,
             download_progress: None,
             normalization_gain: 1.0,
             crossfading: false,
@@ -1485,6 +1489,7 @@ impl Worker {
             repeat: self.queue.repeat(),
             queue_index: self.queue.index(),
             queue_len: self.queue.len(),
+            next: self.queue.peek_next().cloned(),
             download_progress: self.stream_progress.as_ref().filter(|p| !p.is_finished()).and_then(|p| p.fraction()),
             normalization_gain: self.player.gain(), // то, что реально применено к звуку
             crossfading: self.player.is_crossfading(),
@@ -2266,6 +2271,19 @@ mod tests {
         play_queue_paused(&mut fx, &["a", "b"]);
         fx.idle(800);
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "при отключённых переходах следующий трек не надо загружать заранее");
+    }
+
+    /// Снимок состояния называет следующий трек, а у последнего в очереди его нет (повтор выключен).
+    #[test]
+    fn snapshot_names_the_next_track() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut fx) = Fixture::new("next-snapshot", &[("a", 300), ("b", 300)]) else { return };
+
+        play_queue_paused(&mut fx, &["a", "b"]);
+        assert_eq!(fx.engine.state().next.map(|t| t.id), Some("b".to_string()));
+        fx.engine.next();
+        assert!(fx.wait_for(3000, is_started("b")), "второй трек не стартовал");
+        assert!(fx.engine.state().next.is_none(), "после последнего трека следующего нет");
     }
 
     #[test]

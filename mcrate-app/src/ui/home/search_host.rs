@@ -8,12 +8,16 @@ use crate::app::{McrateApp, View};
 use crate::theme::Theme;
 
 impl McrateApp {
-    /// Всё под шапкой: главная или результаты поиска. Между ними смена с анимацией (`search_swap.rs`):
-    /// уходящий слой растворяется и опускается, приходящий проявляется и поднимается снизу.
-    pub(super) fn home_body(&mut self, ui: &mut Ui, theme: &Theme) {
+    /// Двигает смену главной и результатов поиска и говорит, что рисовать в этом кадре.
+    pub(super) fn home_swap_step(&mut self, theme: &Theme) -> Frame {
         // Решает запрос движка, а не поля: в пределах кадра заголовок и список согласованы.
         let want = if self.ctl.find.query().is_empty() { Body::Home } else { Body::Search };
-        let frame = self.search_swap.step(want, self.frame_time, !theme.settings.reduce_motion);
+        self.search_swap.step(want, self.frame_time, !theme.settings.reduce_motion)
+    }
+
+    /// Всё под шапкой: главная или результаты поиска. Между ними смена с анимацией (`search_swap.rs`):
+    /// уходящий слой растворяется и опускается, приходящий проявляется и поднимается снизу.
+    pub(super) fn home_body(&mut self, ui: &mut Ui, theme: &Theme, frame: Frame) {
         let rect = ui.available_rect_before_wrap();
 
         // Слоёв ВСЕГДА два слота (нижний: уходящий или пустой; верхний: текущий или приходящий), как в `transition::host`:

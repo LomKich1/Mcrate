@@ -248,8 +248,7 @@ impl McrateApp {
             if open {
                 self.view = self.view_before_np;
             } else {
-                self.view_before_np = self.view;
-                self.view = View::NowPlaying;
+                self.open_now_playing();
             }
         }
     }

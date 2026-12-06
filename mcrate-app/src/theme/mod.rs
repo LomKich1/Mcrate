@@ -83,6 +83,8 @@ const TEXT_TOKENS: [(TextRole, f32, f32); 15] = [
 pub enum Surface {
     /// Левая навигация.
     Rail,
+    /// Правая панель «Сейчас играет». Стоит напротив рейки, поэтому материал и отступы у неё те же.
+    SidePanel,
     /// Основная область (список, настройки).
     Content,
     /// Плавающая панель плеера внизу.
@@ -182,6 +184,17 @@ impl Theme {
         match self.settings.design {
             Design::Material3 => p.secondary_container,
             Design::LiquidGlass => with_alpha(p.on_surface, if p.dark { 28 } else { 22 }),
+        }
+    }
+
+    /// Заливка карточек внутри правой панели («Текст трека», «Об исполнителе»). В Material 3 панель прозрачна, как рейка,
+    /// и лежит прямо на фоне окна, поэтому карточка это тональная поверхность. В Liquid Glass панель уже стеклянная:
+    /// карточка остаётся лёгкой светлой плёнкой, а не вторым стеклом поверх первого.
+    pub fn side_card_fill(&self) -> Color32 {
+        let p = &self.palette;
+        match self.settings.design {
+            Design::Material3 => p.surface_container,
+            Design::LiquidGlass => with_alpha(p.on_surface, if p.dark { 22 } else { 16 }),
         }
     }
 

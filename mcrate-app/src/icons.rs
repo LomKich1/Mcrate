@@ -5,7 +5,10 @@
 
 use std::sync::OnceLock;
 
-use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, pos2, vec2};
+use std::sync::Arc;
+
+use egui::epaint::{Mesh, Vertex};
+use egui::{Align2, Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use iconflow::{IconRef, Pack, Size, Style, try_icon};
@@ -244,6 +247,75 @@ pub fn paint_centered(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2
     paint_glyph_centered(painter, glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), center, color);
 }
 
+/// Как `paint`, но для значка под вдавливанием: `size` обычный размер, `scale` во сколько значок сейчас сжат (1.0 в покое).
+/// Размер шрифта на лету менять нельзя: каждый кадр это другая растеризация, а egui ещё и округляет положение текста до
+/// целого пикселя, поэтому края значка при сжатии прыгали в разное время (то сверху, то справа). Здесь символ всегда
+/// рисуется обычного размера, а при `scale < 1` его сетка сжимается вокруг центра как картинка: все края идут плавно.
+pub fn paint_scaled(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, scale): (f32, f32), color: Color32) {
+    paint_scaled_impl(theme, painter, (icon, false), center, (size, scale), color);
+}
+
+/// Как `paint_scaled`, но по `center` встаёт середина самого рисунка в обеих темах (см. `paint_centered`).
+pub fn paint_scaled_centered(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, scale): (f32, f32), color: Color32) {
+    paint_scaled_impl(theme, painter, (icon, true), center, (size, scale), color);
+}
+
+/// Общая часть `paint_scaled` и `paint_scaled_centered`. `centered`: ставить по середине рисунка, а не строки шрифта.
+fn paint_scaled_impl(theme: &Theme, painter: &Painter, (icon, centered): (Icon, bool), center: Pos2, (size, scale): (f32, f32), color: Color32) {
+    let (galley, anchor, shift_up) = icon_layout(theme, painter, (icon, centered), size, color);
+    // Куда в итоге встанет точка `anchor` значка: сдвиг вверх тоже сжимается вместе со значком.
+    let target = center - vec2(0.0, shift_up * scale);
+    let origin = target - anchor;
+    if scale >= 0.999 {
+        painter.galley(origin, galley, color); // в покое обычный чёткий текст
+        return;
+    }
+    let [w, h] = painter.ctx().fonts(|fonts| fonts.font_image_size());
+    let mesh = scaled_mesh(&galley, (origin, target, scale), vec2(1.0 / w as f32, 1.0 / h as f32));
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Раскладка символа значка: сама раскладка, точка внутри неё, которая должна встать в центр, и сдвиг вверх (px) для
+/// шрифтового (не `centered`) Material, у которого глифы стоят чуть ниже середины строки.
+fn icon_layout(theme: &Theme, painter: &Painter, (icon, centered): (Icon, bool), size: f32, color: Color32) -> (Arc<Galley>, Vec2, f32) {
+    if theme.glass_active() {
+        let glyph = icon.fluent_glyph();
+        let character = char::from_u32(glyph.codepoint).unwrap_or('?').to_string();
+        let galley = painter.layout_no_wrap(character, FontId::new(size, FontFamily::Name(glyph.family.into())), color);
+        let anchor = galley.mesh_bounds.center().to_vec2();
+        return (galley, anchor, 0.0);
+    }
+    let glyph = icon.material_glyph();
+    let galley = painter.layout_no_wrap(glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), color);
+    if centered {
+        let anchor = galley.mesh_bounds.center().to_vec2();
+        (galley, anchor, 0.0)
+    } else {
+        let anchor = galley.size() * 0.5;
+        (galley, anchor, (0.05 + icon.material_nudge_up()) * size)
+    }
+}
+
+/// Меш символа, сжатый в `scale` раз вокруг `pivot`. `origin`: куда ставится левый верхний угол раскладки. Повторяет то,
+/// что делает тесселятор egui с текстом (позиции строк, нормализация UV по размеру атласа), но не округляет положение
+/// до пикселя и не меняет размер шрифта, поэтому сжатие идёт плавно.
+fn scaled_mesh(galley: &Galley, (origin, pivot, scale): (Pos2, Pos2, f32), uv_normalizer: Vec2) -> Mesh {
+    let mut mesh = Mesh::with_texture(TextureId::default()); // атлас шрифтов
+    for row in &galley.rows {
+        let source = &row.visuals.mesh;
+        if source.is_empty() {
+            continue;
+        }
+        let first = mesh.vertices.len() as u32;
+        mesh.indices.extend(source.indices.iter().map(|i| i + first));
+        mesh.vertices.extend(source.vertices.iter().map(|v| {
+            let world = origin + row.pos.to_vec2() + v.pos.to_vec2();
+            Vertex { pos: pivot + (world - pivot) * scale, uv: (v.uv.to_vec2() * uv_normalizer).to_pos2(), color: v.color }
+        }));
+    }
+    mesh
+}
+
 /// Рисует символ так, что середина его видимого контура (`mesh_bounds`) совпадает с `center`.
 fn paint_glyph_centered(painter: &Painter, character: String, font: FontId, center: Pos2, color: Color32) {
     let galley = painter.layout_no_wrap(character, font, color);
@@ -276,6 +348,33 @@ mod tests {
         assert_eq!(Icon::Heart.material_glyph().style, IconStyle::Filled);
         assert_eq!(Icon::HeartOutline.material_glyph().style, IconStyle::Outlined);
         assert_eq!(Icon::Heart.material_glyph().codepoint, Icon::HeartOutline.material_glyph().codepoint, "тот же символ, разный стиль");
+    }
+
+    /// Сжатый значок остаётся ровно вокруг своего центра на любом масштабе (иначе края «плавали» бы), а размер падает плавно.
+    #[test]
+    fn scaled_icon_shrinks_around_its_center_without_jumps() {
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        add_to_definitions(&mut defs);
+        ctx.set_fonts(defs);
+        let theme = Theme::new(&GraphicsSettings { design: Design::Material3, ..GraphicsSettings::default() });
+        let center = pos2(100.3, 80.7); // нарочно не на целом пикселе
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (galley, anchor, _) = icon_layout(&theme, ui.painter(), (Icon::Close, true), 24.0, Color32::WHITE);
+            let origin = center - anchor;
+            let mut last_width: Option<f32> = None;
+            for step in 0..=20 {
+                let scale = 1.0 - 0.16 * step as f32 / 20.0;
+                let mesh = scaled_mesh(&galley, (origin, center, scale), vec2(1.0, 1.0));
+                let bounds = mesh.calc_bounds();
+                assert!((bounds.center() - center).length() < 0.05, "масштаб {scale}: центр {:?} уехал от {center:?}", bounds.center());
+                if let Some(last) = last_width {
+                    assert!(bounds.width() <= last + 1e-3 && last - bounds.width() < 0.5, "размер должен убывать плавно");
+                }
+                last_width = Some(bounds.width());
+            }
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

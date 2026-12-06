@@ -11,7 +11,7 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
-use super::track_links::{ArtistLinks, LinkRequest, TitleLink, album_or_single, artist_links, request_link, title_link};
+use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
 use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -297,8 +297,8 @@ fn paint_row_text(
 }
 
 /// Название и исполнитель в области `clip`; левый край текста совпадает с левым краем `clip`.
-/// Название ведёт в альбом (или в сингл, если альбом неизвестен), каждое имя автора на его экран: щелчок по ним только записывает
-/// переход (`request_link`) и не запускает трек, потому что их области лежат выше области строки.
+/// Название не кликабельно, а каждое имя автора ведёт на его экран: щелчок по имени только записывает
+/// переход (`request_link`) и не запускает трек, потому что области имён лежат выше области строки.
 fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &Track, (is_current, row_id): (bool, Id)) {
     let p = &theme.palette;
     let text_left = clip.left();
@@ -310,10 +310,9 @@ fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &T
     let title_font = FontId::proportional(theme.text_size(TextRole::TitleMedium));
     let title = ui.painter().layout_no_wrap(track.title.clone(), title_font, title_color);
     let title_pos = pos2(text_left, rect.center().y - title_offset - title.size().y * 0.5);
+    // Название в строке списка не кликабельно (`linked = false`): нажатие по строке только запускает трек.
     let spec = TitleLink { id: row_id.with("title_link"), pos: title_pos, color: title_color, clip };
-    if title_link(ui, spec, title, true) {
-        request_link(ui.ctx(), LinkRequest::Album(album_or_single(track)));
-    }
+    title_link(ui, spec, title, false);
 
     let font = FontId::proportional(theme.text_size(supporting_role));
     if track.artists.is_empty() {

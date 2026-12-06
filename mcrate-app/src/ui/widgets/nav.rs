@@ -1,9 +1,10 @@
 //! Пункт левой навигации.
 
 use super::press::press_rect;
+use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::settings::Design;
-use crate::theme::{TextRole, Theme, with_alpha};
+use crate::theme::{TextRole, Theme, glass, with_alpha};
 use crate::ui::ripple;
 use egui::{Align2, Color32, CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
@@ -39,6 +40,17 @@ pub(crate) const COMPACT_ITEM_DIAMETER: f32 = 40.0;
 /// Высота пункта навигации, px.
 const ITEM_HEIGHT: f32 = 48.0;
 
+/// Liquid Glass: иконка лежит на квадратной плитке с тенью. Сторона плитки, её скругление, отступ плитки
+/// от края пункта и размер иконки на ней, px.
+const TILE_SIZE: f32 = 36.0;
+const TILE_RADIUS: f32 = 12.0;
+const TILE_INSET: f32 = 6.0;
+const TILE_ICON: f32 = 20.0;
+/// Расстояние от плитки до подписи, px.
+const TILE_LABEL_GAP: f32 = 12.0;
+/// Скругление пункта Liquid Glass. Концентрично плитке: внешний радиус = радиус плитки + отступ до края.
+const GLASS_ITEM_RADIUS: f32 = TILE_RADIUS + TILE_INSET;
+
 /// Пункт навигации (ширина = вся доступная, высота 48, форма «таблетка»).
 /// `compact`: только иконка по центру (узкая панель), подпись показывается во всплывающей подсказке. В этом виде
 /// место в колонке то же (вся ширина, 48 px), но откликается только круг `COMPACT_ITEM_DIAMETER` по центру.
@@ -51,7 +63,13 @@ pub(crate) fn nav_item(ui: &mut Ui, theme: &Theme, item: &NavItem, compact: bool
     // Вдавливание равномерное: те же px по ширине и высоте, что у всех элементов (`widgets/press.rs`).
     let rect = if enabled { press_rect(ui, id, &resp, base) } else { base };
     // Скругление подсветки: у круга половина диаметра, у «таблетки» 24.
-    let corner = if compact { rect.height() * 0.5 } else { 24.0 };
+    let corner = if compact {
+        rect.height() * 0.5
+    } else if theme.glass_active() {
+        GLASS_ITEM_RADIUS
+    } else {
+        24.0
+    };
     paint_nav_highlight(ui, theme, &resp, (rect, corner), (enabled, selected));
     let fg = nav_foreground(ui, theme, &resp, (enabled, selected));
     paint_nav_content(ui, theme, item, (rect, base.width()), fg, compact);
@@ -107,9 +125,10 @@ fn nav_foreground(ui: &Ui, theme: &Theme, resp: &Response, (enabled, selected): 
     } else {
         // Как в CSS-примере: активный и наведённый пункты плавно переходят
         // от приглушённого текста к основному цвету за 0.3 секунды.
+        // Liquid Glass: фона у выбранного пункта нет, его выдают цвет акцента и полужирный шрифт (см. `paint_glass_nav_content`).
         let selected_fg = match theme.design() {
             Design::Material3 => theme.on_tonal(),
-            Design::LiquidGlass => p.on_surface,
+            Design::LiquidGlass => p.primary,
         };
         let emphasized = selected || resp.hovered();
         let emphasized_fg = if selected { selected_fg } else { p.on_surface };
@@ -120,31 +139,54 @@ fn nav_foreground(ui: &Ui, theme: &Theme, resp: &Response, (enabled, selected): 
 
 /// Иконка, подпись и мелкая надпись справа. `size_x`: полная ширина пункта до вдавливания (от неё масштаб глифов).
 fn paint_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, size_x): (Rect, f32), fg: Color32, compact: bool) {
-    let NavItem { icon, label, enabled, trailing, .. } = *item;
-    let painter = ui.painter();
-    // Фон выбранного пункта рисует rail.rs: пилюля, которая плавно скользит между пунктами.
-    let glyph_scale = if enabled { (rect.width() / size_x).clamp(0.8, 1.0) } else { 1.0 };
-    if compact {
-        icons::paint(theme, painter, icon, rect.center(), 24.0 * glyph_scale, fg);
+    // Фон выбранного пункта Material 3 рисует rail.rs (пилюля, которая плавно скользит между пунктами).
+    // У Liquid Glass фона нет вовсе.
+    let glyph_scale = if item.enabled { (rect.width() / size_x).clamp(0.8, 1.0) } else { 1.0 };
+    // Широкий пункт Liquid Glass при нажатии не масштабирует плитку и подпись, а только сдвигает их вместе с краями
+    // (как строка плейлиста): масштаб шрифта на лету давал заметное «плавание» текста.
+    let glyph_scale = if !compact && theme.glass_active() { 1.0 } else { glyph_scale };    if compact {
+        icons::paint_scaled(theme, ui.painter(), item.icon, rect.center(), (24.0, glyph_scale), fg);
+    } else if theme.glass_active() {
+        paint_glass_nav_content(ui, theme, item, (rect, glyph_scale), fg);
     } else {
-        let icon_center = rect.center() + vec2((28.0 - size_x * 0.5) * glyph_scale, 0.0);
-        icons::paint(theme, painter, icon, icon_center, 24.0 * glyph_scale, fg);
-        let label_size = if theme.glass_active() { 15.0 } else { theme.text_size(TextRole::LabelLarge) };
-        painter.text(
-            pos2(rect.left() + 52.0 * glyph_scale, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(label_size * glyph_scale),
-            fg,
-        );
-        if let Some(t) = trailing {
-            painter.text(
-                pos2(rect.right() - 14.0 * glyph_scale, rect.center().y),
-                Align2::RIGHT_CENTER,
-                t,
-                FontId::proportional(11.0 * glyph_scale),
-                fg,
-            );
-        }
+        paint_m3_nav_content(ui, theme, item, (rect, size_x, glyph_scale), fg);
+    }
+}
+
+/// Material 3: иконка слева, подпись правее, надпись справа.
+fn paint_m3_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, size_x, glyph_scale): (Rect, f32, f32), fg: Color32) {
+    let NavItem { icon, label, trailing, .. } = *item;
+    let painter = ui.painter();
+    let icon_center = rect.center() + vec2((28.0 - size_x * 0.5) * glyph_scale, 0.0);
+    icons::paint_scaled(theme, painter, icon, icon_center, (24.0, glyph_scale), fg);
+    painter.text(
+        pos2(rect.left() + 52.0 * glyph_scale, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(theme.text_size(TextRole::LabelLarge) * glyph_scale),
+        fg,
+    );
+    paint_trailing(painter, rect, trailing, fg, glyph_scale);
+}
+
+/// Liquid Glass: иконка на плитке с тенью, подпись правее. Выбранный пункт отличается только цветом и полужирным
+/// шрифтом: ни пилюли, ни подложки у него нет. Плитка и подпись сжимаются вместе с пунктом при нажатии.
+fn paint_glass_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, glyph_scale): (Rect, f32), fg: Color32) {
+    let NavItem { icon, label, selected, trailing, .. } = *item;
+    let painter = ui.painter();
+    let side = TILE_SIZE * glyph_scale;
+    let tile = Rect::from_min_size(pos2(rect.left() + TILE_INSET * glyph_scale, rect.center().y - side * 0.5), Vec2::splat(side));
+    glass::paint_icon_tile(theme, painter, tile, TILE_RADIUS * glyph_scale);
+    icons::paint_scaled(theme, painter, icon, tile.center(), (TILE_ICON, glyph_scale), fg);
+    let size = theme.text_size(TextRole::LabelLarge).max(15.0) * glyph_scale;
+    let font = if selected { FontId::new(size, fonts::semibold()) } else { FontId::proportional(size) };
+    painter.text(pos2(tile.right() + TILE_LABEL_GAP * glyph_scale, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+    paint_trailing(painter, rect, trailing, fg, glyph_scale);
+}
+
+/// Мелкая подпись у правого края пункта («бета», «скоро»).
+fn paint_trailing(painter: &egui::Painter, rect: Rect, trailing: Option<&str>, fg: Color32, glyph_scale: f32) {
+    if let Some(t) = trailing {
+        painter.text(pos2(rect.right() - 14.0 * glyph_scale, rect.center().y), Align2::RIGHT_CENTER, t, FontId::proportional(11.0 * glyph_scale), fg);
     }
 }

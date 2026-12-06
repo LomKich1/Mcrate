@@ -336,6 +336,11 @@ pub struct Preferences {
     pub text_size: TextSize,
     pub cover_morph: bool,
     pub wave_quality: WaveQuality,
+    // ---- раскладка окна ----
+    /// Ширина левой рейки вместе с отступами, выбранная перетаскиванием; `None`: по размеру окна (`window_layout::rail_target`).
+    pub rail_width: Option<f32>,
+    /// Ширина правой панели «Сейчас играет» без отступов, выбранная перетаскиванием; `None`: по размеру окна.
+    pub side_panel_width: Option<f32>,
     // ---- громкость (записывается при сохранении, см. `McrateApp::save`) ----
     pub volume: f32,
     /// Что вернёт кнопка динамика, если приложение закрыли с выключенным звуком.
@@ -362,6 +367,8 @@ impl Default for Preferences {
             text_size: TextSize::Medium,
             cover_morph: true,
             wave_quality: WaveQuality::High,
+            rail_width: None,
+            side_panel_width: None,
             volume: mcrate_audio::DEFAULT_VOLUME,
             volume_before_mute: mcrate_audio::DEFAULT_VOLUME,
         }

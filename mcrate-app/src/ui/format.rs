@@ -49,6 +49,15 @@ pub(crate) fn followers_text(n: u64) -> String {
     format!("{} {}", group_digits(n), plural_ru(n, "подписчик", "подписчика", "подписчиков"))
 }
 
+/// Текст не длиннее `rows` строк при ширине `width`: остальное обрезается многоточием. Нужен для описания автора, которое
+/// в карточке и в шапке показывается коротко (целиком оно только в окне «Об исполнителе»).
+pub(crate) fn clamped_text(text: &str, (size, color): (f32, egui::Color32), width: f32, rows: usize) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(egui::FontId::proportional(size), color));
+    job.wrap.max_width = width;
+    job.wrap.max_rows = rows;
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

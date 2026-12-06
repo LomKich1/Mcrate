@@ -20,8 +20,8 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
     let radius = CornerRadius::same(theme.pane_radius());
 
     let (fill, margin, stroke) = match role {
-        // Навигация сливается с фоном (как в проводнике Windows 11).
-        Surface::Rail => (Color32::TRANSPARENT, Margin::symmetric(12, 14), Stroke::NONE),
+        // Навигация сливается с фоном (как в проводнике Windows 11); правая панель стоит на таком же фоне.
+        Surface::Rail | Surface::SidePanel => (Color32::TRANSPARENT, Margin::symmetric(12, 14), Stroke::NONE),
         Surface::Content => {
             let fill = theme.pane_color(p.surface_container_low, p.surface_container_low);
             (fill, Margin::same(20), Stroke::NONE)
@@ -53,8 +53,8 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
     frame
         .show(ui, |ui| {
             match role {
-                // Рейка и основная область занимают всё выделенное место.
-                Surface::Rail | Surface::Content => ui.set_min_size(ui.available_size()),
+                // Рейка, правая панель и основная область занимают всё выделенное место.
+                Surface::Rail | Surface::SidePanel | Surface::Content => ui.set_min_size(ui.available_size()),
                 Surface::PlayerBar => ui.set_min_width(ui.available_width()),
                 Surface::Dialog => {}
             }

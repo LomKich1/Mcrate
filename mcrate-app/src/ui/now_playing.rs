@@ -11,7 +11,9 @@ use egui::{Align, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, ScrollAr
 
 use super::anim::spring_step;
 use super::format::artists_text;
+use super::column_resize::{handle, paint_grip, pixel_center};
 use super::layout::{cover_side, wheel_scroll_area};
+use super::window_layout::HANDLE_HIT;
 use super::widgets::{ArtistLinks, ButtonKind, IconButton, LinkRequest, album_or_single, artist_links, icon_button, like_button, request_link, track_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
@@ -21,7 +23,7 @@ use crate::theme::{Surface, Theme, with_alpha};
 /// Отступ содержимого областей от краёв карточки.
 const NP_PAD: f32 = 24.0;
 /// Ширина полосы вокруг линии между областями, за которую можно тянуть.
-const DIVIDER_HIT: f32 = 14.0;
+const DIVIDER_HIT: f32 = HANDLE_HIT;
 const LEFT_MIN: f32 = 280.0;
 const RIGHT_MIN: f32 = 250.0;
 /// Доля ширины области, которую занимает карточка текста, пока пользователь не двигал разделитель.
@@ -38,15 +40,6 @@ const TOGGLE_INSET_TOP: f32 = 16.0;
 /// Пружина двигает число от 0 до этого значения (а не до 1): у `spring_step` порог остановки
 /// 0,05 задан для пикселей, и на шкале 0..1 пружина «замирала» бы, не дойдя 5% до цели.
 const SPRING_SCALE: f32 = 100.0;
-
-/// Ширина ручки разделителя в физических пикселях. Нечётная, чтобы у неё была своя средняя линия пикселей:
-/// тогда ручка и тонкая линия-шов встают на одну ось (иначе они расходятся на полпикселя, а на масштабе 125–150 % и больше).
-const GRIP_WIDTH_PX: f32 = 5.0;
-
-/// Середина физического пикселя, в который попадает `x` (в логических единицах egui).
-fn pixel_center(x: f32, pixels_per_point: f32) -> f32 {
-    ((x * pixels_per_point).floor() + 0.5) / pixels_per_point
-}
 
 /// Где лежит карточка экрана и две её области в этом кадре.
 /// Страница считает их один раз, а рисует либо сама (обычные темы), либо стеклянный слой
@@ -206,21 +199,12 @@ impl McrateApp {
     /// от курсора. Смещение точки захвата относительно линии запоминаем, чтобы при нажатии не было скачка.
     /// Возвращает `(доля изменилась, насколько «горячая» ручка 0..1)`; саму ручку рисует `draw_np_cards` уже поверх карточки.
     fn np_divider(&mut self, ui: &mut Ui, theme: &Theme, divider: Rect, body: Rect) -> (bool, f32) {
-        let id = egui::Id::unique(SPLIT_ID);
-        let resp = ui.interact(divider, id, Sense::click_and_drag());
+        let out = handle(ui, theme, egui::Id::unique(SPLIT_ID), divider);
         let mut changed = false;
 
-        if resp.drag_started()
-            && let Some(pos) = resp.interact_pointer_pos()
-        {
-            ui.ctx().data_mut(|d| d.insert_temp(id.with("grab"), pos.x - divider.center().x));
-        }
-        if resp.dragged()
-            && let Some(pos) = resp.interact_pointer_pos()
-        {
-            let grab: f32 = ui.ctx().data_mut(|d| d.get_temp(id.with("grab"))).unwrap_or(0.0);
+        if let Some(line_x) = out.edge_x {
             // Линия стоит под курсором (с поправкой на захват): справа от неё ширина области текста.
-            let right = body.right() - (pos.x - grab);
+            let right = body.right() - line_x;
             let (min_right, max_right) = right_bounds(body.width());
             let split = right.clamp(min_right, max_right) / body.width();
             if (split - self.np.split).abs() > 1e-4 {
@@ -228,20 +212,11 @@ impl McrateApp {
                 changed = true;
             }
         }
-        if resp.double_clicked() && (self.np.split - DEFAULT_SPLIT).abs() > 1e-4 {
+        if out.reset && (self.np.split - DEFAULT_SPLIT).abs() > 1e-4 {
             self.np.split = DEFAULT_SPLIT;
             changed = true;
         }
-
-        // При наведении и перетаскивании ручка вытягивается и цветнеет.
-        let hot = resp.hovered() || resp.dragged();
-        let t = if theme.settings.reduce_motion {
-            if hot { 1.0 } else { 0.0 }
-        } else {
-            ui.ctx().animate_bool_with_time(id.with("hot"), hot, 0.12)
-        };
-        let _ = resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
-        (changed, t)
+        (changed, out.hot)
     }
 
     /// Стеклянная карточка «Сейчас играет» (только Liquid Glass). Вызывается из `glass_layout`
@@ -254,6 +229,15 @@ impl McrateApp {
             && self.draw_np_cards(ui, theme, layout, true)
         {
             self.toggle_lyrics(ui.ctx());
+        }
+    }
+
+    /// Открывает экран «Сейчас играет», запомнив текущий: стрелка в плеере при закрытии вернёт на него.
+    /// Повторный вызов на самом экране ничего не делает, чтобы «вернуться» не вело обратно на «Сейчас играет».
+    pub(crate) fn open_now_playing(&mut self) {
+        if self.view != View::NowPlaying {
+            self.view_before_np = self.view;
+            self.view = View::NowPlaying;
         }
     }
 
@@ -323,12 +307,7 @@ impl McrateApp {
 
         // Ручка разделителя: на карточке, а не под ней (под стеклом её бы размыло).
         if let Some(divider) = layout.divider {
-            let p = &theme.palette;
-            let color = with_alpha(p.on_surface_variant.lerp_to_gamma(p.primary, grip_hot), (110.0 + 110.0 * grip_hot) as u8);
-            let ppp = ui.ctx().pixels_per_point();
-            let axis = pixel_center(divider.center().x, ppp);
-            let grip = Rect::from_center_size(pos2(axis, divider.center().y), vec2(GRIP_WIDTH_PX / ppp, 36.0 + 20.0 * grip_hot));
-            ui.painter().rect_filled(grip, GRIP_WIDTH_PX / ppp / 2.0, color);
+            paint_grip(ui, theme, divider.center(), grip_hot);
         }
 
         let lyrics_open = self.np.lyrics_open;
@@ -490,6 +469,27 @@ impl McrateApp {
 mod tests {
     use super::*;
 
+    /// Перенесённое название подчёркивается по строке на каждую строку раскладки, а не одной чертой снизу.
+    #[test]
+    fn wrapped_title_gets_an_underline_per_row() {
+        let ctx = egui::Context::default();
+        let mut found = (0, 0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout(
+                "Очень длинное название трека которое не помещается".to_owned(),
+                FontId::proportional(22.0),
+                egui::Color32::WHITE,
+                120.0,
+            );
+            let lines = row_underlines(pos2(10.0, 10.0), &galley);
+            found = (galley.rows.len(), lines.len());
+            assert!(lines.iter().all(|[a, b]| a.y == b.y && b.x > a.x), "черта идёт слева направо по одной высоте");
+        });
+        output.textures_delta.clear();
+        assert!(found.0 > 1, "название должно было перенестись, строк: {}", found.0);
+        assert_eq!(found.0, found.1);
+    }
+
     fn body(w: f32, h: f32) -> Rect {
         Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h))
     }
@@ -580,19 +580,6 @@ mod tests {
     }
 
     #[test]
-    fn grip_and_seam_share_one_pixel_axis() {
-        // Ось лежит на середине пикселя, а ручка в нечётное число пикселей шириной: её края ложатся ровно на границы пикселей.
-        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
-            for x in [700.0_f32, 700.3, 700.5, 700.9] {
-                let axis = pixel_center(x, ppp);
-                assert!((axis - x).abs() <= 0.5 / ppp + 1e-4, "ось уехала от разделителя");
-                let left_px = (axis - GRIP_WIDTH_PX / ppp / 2.0) * ppp;
-                assert!((left_px - left_px.round()).abs() < 1e-3, "край ручки не на границе пикселя: ppp {ppp}, x {x}");
-            }
-        }
-    }
-
-    #[test]
     fn spring_opens_with_a_small_overshoot_and_settles_exactly() {
         // Как у пилюли: пружина чуть перелетает цель и останавливается ровно на ней.
         let (mut pos, mut vel) = (0.0_f32, 0.0_f32);
@@ -622,27 +609,64 @@ mod tests {
     }
 }
 
-/// Название трека по центру. Оно ведёт на экран альбома (у трека без альбома: на его сингл), с подчёркиванием и рукой при наведении.
-fn np_title(ui: &mut Ui, track: &mcrate_core::Track, size: f32) {
-    let text = RichText::new(&track.title).size(size).strong();
-    // `Label` с нажатием: переносит длинное название на строки, как обычный.
-    let resp = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand);
-    if resp.hovered() {
-        let y = resp.rect.bottom() - 1.0;
-        let stroke = Stroke::new(1.0, ui.visuals().strong_text_color());
-        ui.painter().line_segment([pos2(resp.rect.left(), y), pos2(resp.rect.right(), y)], stroke);
-    }
-    if resp.clicked() {
+/// Название трека. Оно ведёт на экран альбома (у трека без альбома: на его сингл), с подчёркиванием и рукой при наведении.
+/// Выравнивание задаёт раскладка вызывающего: по центру на экране «Сейчас играет», от левого края в правой панели.
+pub(super) fn np_title(ui: &mut Ui, track: &mcrate_core::Track, size: f32) {
+    let color = ui.visuals().strong_text_color();
+    if hover_link(ui, RichText::new(&track.title).size(size).strong(), color).clicked() {
         request_link(ui.ctx(), LinkRequest::Album(album_or_single(track)));
     }
+}
+
+/// Надпись-ссылка: область нажатия весь блок текста, курсор-«рука», при наведении подчёркиваются все строки (если надпись
+/// перенеслась). Так выделяются название трека и «Об исполнителе» в правой панели; имена авторов рисует `artists_row`.
+/// `layout_in_ui` раскладывает текст и ставит область нажатия, но сам ничего не рисует: строки нужны нам, чтобы
+/// подчеркнуть каждую (обычный `Label` отдаёт только общий прямоугольник, а он подчёркивает одну нижнюю строку).
+pub(super) fn hover_link(ui: &mut Ui, text: RichText, color: egui::Color32) -> egui::Response {
+    let (pos, galley, resp) = egui::Label::new(text).sense(Sense::click()).layout_in_ui(ui);
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if ui.is_rect_visible(resp.rect) {
+        ui.painter().galley(pos, galley.clone(), color);
+        if resp.hovered() {
+            let stroke = Stroke::new(1.0, color);
+            for [from, to] in row_underlines(pos, &galley) {
+                ui.painter().line_segment([from, to], stroke);
+            }
+        }
+    }
+    resp
+}
+
+/// Отрезки подчёркивания по одному на каждую строку раскладки `galley`, поставленной в точку `origin`.
+/// Края берём по первому и последнему видимому символу строки: пробел на конце переноса не должен удлинять черту.
+fn row_underlines(origin: Pos2, galley: &egui::Galley) -> Vec<[Pos2; 2]> {
+    galley
+        .rows
+        .iter()
+        .filter_map(|placed| {
+            let mut visible = placed.glyphs.iter().filter(|g| !g.chr.is_whitespace());
+            let first = visible.next()?;
+            let last = visible.last().unwrap_or(first);
+            let y = origin.y + placed.pos.y + placed.size.y - 1.0;
+            let x = origin.x + placed.pos.x;
+            Some([pos2(x + first.pos.x, y), pos2(x + last.max_x(), y)])
+        })
+        .collect()
 }
 
 /// Размер шрифта строки авторов на экране «Сейчас играет».
 const NP_ARTIST_SIZE: f32 = 15.0;
 
-/// Авторы по центру, у каждого имени свой переход на экран автора (`widgets/track_links.rs`).
-/// Ряд кладётся по центру вручную: ширину считаем по той же строке «А, Б», которую рисует `artist_links`.
+/// Авторы по центру экрана «Сейчас играет» (см. `artists_row`).
 fn np_artists(ui: &mut Ui, theme: &Theme, track: &mcrate_core::Track) {
+    artists_row(ui, theme, track, (Align::Center, Id::unique("np_track_artists")));
+}
+
+/// Ряд авторов: у каждого имени свой переход на экран автора (`widgets/track_links.rs`). `align`: по центру области
+/// (`Align::Center`) или от её левого края (`Align::Min`). `id` у каждого места свой: экран «Сейчас играет» и правая
+/// панель могут стоять в одном кадре, пока панель уезжает, а одинаковые id у разных областей egui считает ошибкой.
+/// Центрируем вручную: ширину считаем по той же строке «А, Б», которую рисует `artist_links`.
+pub(super) fn artists_row(ui: &mut Ui, theme: &Theme, track: &mcrate_core::Track, (align, id): (Align, Id)) {
     let p = &theme.palette;
     let font = FontId::proportional(NP_ARTIST_SIZE);
     if track.artists.is_empty() {
@@ -651,14 +675,14 @@ fn np_artists(ui: &mut Ui, theme: &Theme, track: &mcrate_core::Track) {
     }
     let line = ui.painter().layout_no_wrap(artists_text(track), font.clone(), p.on_surface_variant).size();
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), line.y), Sense::hover());
-    let width = line.x.min(area.width());
-    let spec = ArtistLinks {
-        id: Id::unique("np_track_artists"),
-        pos: pos2(area.center().x - width * 0.5, area.top()),
-        max_w: width,
-        font,
-        color: p.on_surface_variant,
+    // От левого края ряду можно занять всю ширину (длинное имя обрежется многоточием), по центру только свою.
+    let (x, max_w) = if align == Align::Min {
+        (area.left(), area.width())
+    } else {
+        let width = line.x.min(area.width());
+        (area.center().x - width * 0.5, width)
     };
+    let spec = ArtistLinks { id, pos: pos2(x, area.top()), max_w, font, color: p.on_surface_variant };
     if let Some(artist) = artist_links(ui, spec, track) {
         request_link(ui.ctx(), LinkRequest::Artist(artist));
     }

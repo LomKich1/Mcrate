@@ -8,6 +8,14 @@
 
 use std::sync::Arc;
 
+/// Имя семейства для выделенного текста (выбранный пункт панели).
+const SEMIBOLD_FAMILY: &str = "semibold";
+
+/// Семейство полужирного шрифта. Определено всегда (см. `definitions`), поэтому использовать его безопасно и без Segoe UI.
+pub fn semibold() -> egui::FontFamily {
+    egui::FontFamily::Name(SEMIBOLD_FAMILY.into())
+}
+
 pub fn definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     for path in [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\SegoeUI.ttf"] {
@@ -20,5 +28,23 @@ pub fn definitions() -> egui::FontDefinitions {
             break;
         }
     }
+    add_semibold(&mut fonts);
     fonts
+}
+
+/// Полужирное семейство: Segoe UI Semibold (или Bold) из папки Windows, а запасными стоят шрифты обычного текста.
+/// Семейство регистрируется даже без файла: egui падает, если запрошено семейство, которого нет в наборе.
+fn add_semibold(fonts: &mut egui::FontDefinitions) {
+    let mut list = Vec::new();
+    for path in [r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeuib.ttf"] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert("segoe-ui-semibold".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            list.push("segoe-ui-semibold".to_owned());
+            break;
+        }
+    }
+    if let Some(base) = fonts.families.get(&egui::FontFamily::Proportional) {
+        list.extend(base.iter().cloned());
+    }
+    fonts.families.insert(semibold(), list);
 }

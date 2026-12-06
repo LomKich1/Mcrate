@@ -23,6 +23,8 @@ pub(crate) struct IconButton<'a> {
     pub kind: ButtonKind,
     /// Включённое состояние (переключатель): у `Plain` даёт тонированный фон.
     pub active: bool,
+    /// Включённое состояние меняет только цвет значка, без подложки за ним (см. `like_button`).
+    pub tint_only: bool,
     /// Подсказка при наведении.
     pub tip: &'a str,
 }
@@ -30,7 +32,7 @@ pub(crate) struct IconButton<'a> {
 impl<'a> IconButton<'a> {
     /// Простая (`Plain`) неактивная кнопка.
     pub(crate) fn new(icon: Icon, diameter: f32, tip: &'a str) -> Self {
-        Self { icon, diameter, kind: ButtonKind::Plain, active: false, tip }
+        Self { icon, diameter, kind: ButtonKind::Plain, active: false, tint_only: false, tip }
     }
 
     pub(crate) fn kind(mut self, kind: ButtonKind) -> Self {
@@ -42,6 +44,12 @@ impl<'a> IconButton<'a> {
         self.active = active;
         self
     }
+
+    /// Включённое состояние только красит значок: подложку у `Plain` в Liquid Glass не рисуем.
+    pub(crate) fn tint_only(mut self, tint_only: bool) -> Self {
+        self.tint_only = tint_only;
+        self
+    }
 }
 
 /// Отдельная круглая кнопка в контентном слое: в Liquid Glass используется реальный
@@ -51,7 +59,7 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
     if !theme.glass_active() {
         return icon_button(ui, theme, spec);
     }
-    let IconButton { icon, diameter, kind, active, tip } = spec;
+    let IconButton { icon, diameter, kind, active, tip, .. } = spec;
 
     let p = &theme.palette;
     let prominent = kind == ButtonKind::Filled;
@@ -70,7 +78,7 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
         p.on_surface
     };
     let scale = visual_rect.width() / response.rect.width().max(1.0);
-    icons::paint(theme, ui.painter(), icon, visual_rect.center(), diameter * 0.58 * scale, foreground);
+    icons::paint_scaled(theme, ui.painter(), icon, visual_rect.center(), (diameter * 0.58, scale), foreground);
     response.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -103,7 +111,7 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
     let mut x = visual_rect.center().x + (original_left - response.rect.center().x) * scale;
     if let Some(icon) = icon {
         let icon_center = visual_rect.center() + (pos2(original_left + 10.0, response.rect.center().y) - response.rect.center()) * scale;
-        icons::paint(theme, ui.painter(), icon, icon_center, 18.0 * scale, foreground);
+        icons::paint_scaled(theme, ui.painter(), icon, icon_center, (18.0, scale), foreground);
         x += icon_width * scale;
     }
     let text_galley =
@@ -115,13 +123,14 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
 /// Круглая кнопка с иконкой. Внутри уже стеклянного PlayerBar используется плоский контрол,
 /// чтобы не создавать второй оптический слой поверх стекла.
 pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Response {
-    let IconButton { icon, diameter, kind, active, tip } = spec;
+    let IconButton { icon, diameter, kind, active, tint_only, tip } = spec;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     let glass = theme.glass_active();
     let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
     let fg = icon_button_foreground(theme, kind, active, glass);
     if glass {
-        icon_button_glass(ui, theme, &resp, visual_rect, kind, active);
+        // Подложка только у «настоящего» включённого состояния; `tint_only` оставляет лишь цвет значка.
+        icon_button_glass(ui, theme, &resp, visual_rect, kind, active && !tint_only);
     } else {
         icon_button_m3(ui, theme, &resp, visual_rect, kind, active);
     }
@@ -130,7 +139,7 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
     if icon == Icon::Play && theme.glass_active() {
         glyph_center.x += 1.2;
     }
-    icons::paint(theme, ui.painter(), icon, glyph_center, diameter * 0.6 * scale, fg);
+    icons::paint_scaled(theme, ui.painter(), icon, glyph_center, (diameter * 0.6, scale), fg);
     let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
@@ -220,11 +229,12 @@ pub(crate) fn place_at<R>(ui: &mut Ui, center: Pos2, size: f32, add: impl FnOnce
 }
 
 /// Кнопка-сердечко «Нравится»: пустое сердце, если лайка нет, и залитое, если он стоит. Одна и та же в плеере
-/// и в «Сейчас играет». В Liquid Glass сердце у Fluent есть и залитое, и контурное; подсветка кнопки лишь усиливает состояние.
+/// и в «Сейчас играет». В Liquid Glass сердце у Fluent есть и залитое, и контурное: залитое уже само показывает лайк,
+/// поэтому подложки за ним нет, включённое состояние только красит значок.
 pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32) -> Response {
     let tip = if liked { "Убрать из понравившихся" } else { "Нравится" };
     let icon = if liked { Icon::Heart } else { Icon::HeartOutline };
-    icon_button(ui, theme, IconButton::new(icon, diameter, tip).active(liked && theme.glass_active()))
+    icon_button(ui, theme, IconButton::new(icon, diameter, tip).active(liked && theme.glass_active()).tint_only(true))
 }
 
 /// Боковой отступ содержимого плоской «таблетки».
@@ -290,7 +300,7 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
 fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect, scale: f32) {
     let mut x = rect.left() + PILL_PAD_X * scale;
     if let Some(icon) = icon {
-        icons::paint(theme, painter, icon, pos2(x + 10.0 * scale, rect.center().y), 18.0 * scale, fg);
+        icons::paint_scaled(theme, painter, icon, pos2(x + 10.0 * scale, rect.center().y), (18.0, scale), fg);
         x += PILL_ICON_W * scale;
     }
     let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), fg);

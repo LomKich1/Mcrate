@@ -23,21 +23,34 @@ impl McrateApp {
         // неё резервируем сейчас (Noop), чтобы она легла ПОД пункты, а нарисуем после, когда известны их позиции.
         // Подсветки от курсора нет: тёмная заливка появляется только пока кнопка мыши зажата (см. nav_item).
         let pill_slot = ui.painter().add(Shape::Noop);
-        let selected = self.rail_main_items(ui, theme, compact, nav_view);
+        // Плейлисты в панели есть только у Liquid Glass (в узкой раскладке это обложки без подписей). Пока открыт
+        // один из них, выделен он, а не «Библиотека»: две подсветки сразу читались бы как ошибка.
+        let shelf = theme.glass_active();
+        let playlist_owns_selection = shelf && self.rail_selected_playlist().is_some();
+        let selected = self.rail_main_items(ui, theme, compact, (nav_view, playlist_owns_selection));
 
-        paint_selection_pill(ui, theme, compact, pill_slot, selected);
+        // У Liquid Glass пилюли нет: выбранный пункт выдают цвет и шрифт (см. `widgets/nav.rs`).
+        if !theme.glass_active() {
+            paint_selection_pill(ui, theme, compact, pill_slot, selected);
+        }
+        if shelf && compact {
+            self.rail_playlists_compact(ui, theme);
+        } else if shelf {
+            self.rail_playlists(ui, theme);
+        }
     }
 }
 
 impl McrateApp {
     /// Разделы рейки («Главная», «Библиотека»). Возвращает выбранный пункт с его номером
     /// (храним весь ответ, а не только прямоугольник: пилюле нужны id и нажатие для сжатия).
-    fn rail_main_items(&mut self, ui: &mut Ui, theme: &Theme, compact: bool, nav_view: View) -> Option<(usize, Response)> {
+    /// `(nav_view, playlist_owns_selection)`: раздел, с которого открыт экран, и признак того, что подсвечен плейлист в панели.
+    fn rail_main_items(&mut self, ui: &mut Ui, theme: &Theme, compact: bool, (nav_view, playlist_owns_selection): (View, bool)) -> Option<(usize, Response)> {
         let mut selected = None;
         let items = [(View::Home, Icon::Home, "Главная"), (View::Collection, Icon::Library, "Библиотека")];
         for (idx, (view, icon, label)) in items.into_iter().enumerate() {
             // «Библиотека» подсвечена и на её подэкранах (в том числе «Локальная коллекция»).
-            let is_sel = if view == View::Collection { nav_view.is_collection() } else { nav_view == view };
+            let is_sel = if view == View::Collection { nav_view.is_collection() && !playlist_owns_selection } else { nav_view == view };
             let resp = nav_item(ui, theme, &NavItem { icon, label, selected: is_sel, enabled: true, trailing: None }, compact);
             if is_sel {
                 selected = Some((idx, resp.clone()));
@@ -109,20 +122,16 @@ fn paint_selection_pill(ui: &mut Ui, theme: &Theme, compact: bool, pill_slot: Sh
             a.velocity = 0.0;
         }
 
-        let glass = theme.glass_active();
         let (rect, indicator_radius) = indicator_shape(target, a.y, compact);
         // Сжатие: при нажатии на выбранный пункт пилюля уменьшается тем же приёмом, что и кнопки.
-        let shrink = press_rect(ui, sel.id, &sel, target);
+        // Пока пилюля едет к новому пункту, нажатие не применяем: после щелчка затухающее нажатие нового пункта
+        // сжимало бы пилюлю там, где она ещё стоит, то есть на прошлом пункте.
+        let shrink = if moving { target } else { press_rect(ui, sel.id, &sel, target) };
         let kx = shrink.width() / target.width();
         let ky = shrink.height() / target.height();
         let pressed_rect = Rect::from_center_size(rect.center(), vec2(rect.width() * kx, rect.height() * ky));
 
-        if glass {
-            // Liquid Glass: пилюля — настоящее стекло (эффекты мини-плеера, без заливки).
-            // Кладём в слот ПОД пункты, чтобы иконка и текст оставались сверху.
-            let style = crate::theme::glass::selection_style(theme, indicator_radius);
-            ui.painter().set(pill_slot, egui_glass::glass_shape(ui, pressed_rect, &style));
-        } else if compact {
+        if compact {
             // Узкая панель: круг вдавливается вместе со значком, как выбранная кнопка настроек.
             ui.painter().set(pill_slot, Shape::rect_filled(pressed_rect, pressed_rect.height() * 0.5, theme.selected_fill()));
         } else {

@@ -25,6 +25,10 @@ fn app_icon() -> eframe::egui::IconData {
     eframe::egui::IconData { rgba: include_bytes!("../assets/icon_256.rgba").to_vec(), width: 256, height: 256 }
 }
 
+/// Ширина окна при запуске, px. Такой хватает, чтобы рядом с правой панелью осталась рейка с подписями (232 px), а не
+/// только иконки: `window_layout::rail_target`.
+const START_WINDOW_WIDTH: f32 = 1320.0;
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,             // egui_glass работает только на wgpu
@@ -32,8 +36,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Mcrate")
             .with_icon(app_icon())
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([880.0, 560.0])
+            .with_inner_size([START_WINDOW_WIDTH, 760.0])
+            .with_min_inner_size([ui::window_layout::MIN_WINDOW_WIDTH, 560.0])
             .with_transparent(true), // нужно для Mica/Acrylic
         ..Default::default()
     };

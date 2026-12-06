@@ -100,20 +100,20 @@ struct Reply {
 }
 
 /// Почему часть страницы не получилась: от этого зависит, станет она `Unsupported` или `Failed`.
-enum Why {
+pub(crate) enum Why {
     Unsupported,
     Failed(String),
 }
 
 impl Why {
-    fn from_error(error: &ProviderError) -> Self {
+    pub(crate) fn from_error(error: &ProviderError) -> Self {
         match error {
             ProviderError::Unsupported => Self::Unsupported,
             other => Self::Failed(other.to_string()),
         }
     }
 
-    fn part<T>(&self) -> Part<T> {
+    pub(crate) fn part<T>(&self) -> Part<T> {
         match self {
             Self::Unsupported => Part::Unsupported,
             Self::Failed(text) => Part::Failed(text.clone()),
@@ -290,7 +290,7 @@ fn use_known_if_service_failed(page: &mut ArtistPage, known: &[Track]) {
 }
 
 /// Находит id автора по имени: поиск авторов сервиса, точное совпадение имени (без регистра и лишних пробелов).
-async fn find_artist_id(handle: &Handle, provider: &Arc<dyn MusicProvider>, name: &str) -> Result<String, Why> {
+pub(crate) async fn find_artist_id(handle: &Handle, provider: &Arc<dyn MusicProvider>, name: &str) -> Result<String, Why> {
     let (p, query) = (Arc::clone(provider), name.to_owned());
     // Две задачи: паника во внутренней приходит во внешнюю как ошибка, и страница не «грузится вечно».
     let found = match handle.spawn(async move { p.search_artists(&query).await }).await {
@@ -359,6 +359,7 @@ mod tests {
                 avatar_url: None,
                 followers: Some(10),
                 track_count: Some(2),
+                details: Default::default(),
             };
             Self { kind, authors: authors.iter().map(info).collect(), no_tracks: false, calls: Mutex::default() }
         }

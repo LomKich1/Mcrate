@@ -35,7 +35,7 @@ use mcrate_core::{
     Scope, Subscriptions, SyncPlan, Track, known_tracks_by, paths,
 };
 use mcrate_providers::{
-    AlbumPage, AlbumPages, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, SoundCloudProvider, UnifiedSearch,
+    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, Part, SoundCloudProvider, UnifiedSearch,
     avatar as avatar_store, known_album_tracks,
 };
 
@@ -139,6 +139,8 @@ pub struct Controller {
     pub audio_error: Option<String>,
 
     pub queue: QueueView,
+    /// Трек, который сыграет следующим (снимок движка `PlaybackState::next`); `None`, если очередь кончается.
+    pub next_track: Option<Track>,
     pub library: Vec<Track>,
     /// Онлайн-треки, у которых есть постоянный аудиофайл в папке загрузок.
     pub downloaded: Vec<Track>,
@@ -178,6 +180,8 @@ pub struct Controller {
     pub find: UnifiedSearch,
     /// Страница открытого автора: сведения, популярное, треки и альбомы (`mcrate_providers::ArtistPages`).
     artists: ArtistPages,
+    /// Сведения об авторе играющего трека для правой панели; страницу открытого автора не трогает.
+    side_artist: ArtistInfoLoader,
     /// Страница открытого альбома или плейлиста сервиса: треки (`mcrate_providers::AlbumPages`).
     albums: AlbumPages,
     /// Кэш жанров треков (на диске, `genres.txt`).
@@ -258,6 +262,11 @@ impl Controller {
             Some(sc) => ArtistPages::new(rt.handle().clone()).with_provider(sc.clone()),
             None => ArtistPages::new(rt.handle().clone()),
         };
+        // Сведения об авторе для правой панели: те же сервисы, один запрос вместо целой страницы.
+        let side_artist = match &soundcloud {
+            Some(sc) => ArtistInfoLoader::new(rt.handle().clone()).with_provider(sc.clone()),
+            None => ArtistInfoLoader::new(rt.handle().clone()),
+        };
         // Страницы альбомов: те же сервисы (метод `playlist_tracks`). Свои файлы сюда не нужны: их альбом собирается из тегов.
         let albums = match &soundcloud {
             Some(sc) => AlbumPages::new(rt.handle().clone()).with_provider(sc.clone()),
@@ -318,6 +327,7 @@ impl Controller {
             engine,
             audio_error,
             queue: QueueView { shuffle: false, repeat: RepeatMode::Off, len: 0, index: 0 },
+            next_track: None,
             library,
             downloaded,
             now,
@@ -338,6 +348,7 @@ impl Controller {
             avatar_rx,
             find,
             artists,
+            side_artist,
             albums,
             genres,
             subscriptions,
@@ -446,6 +457,7 @@ impl Controller {
         // Здесь, а не в отрисовке: отложенный запрос в сеть и приём ответов не зависят от числа проходов кадра.
         self.find.poll(Instant::now());
         self.artists.poll();
+        self.poll_side_artist();
         self.albums.poll();
         self.poll_account();
         self.poll_avatar();
@@ -519,6 +531,7 @@ impl Controller {
             restore_download_metadata(&mut self.downloaded, &self.history, &self.likes, &self.playlists);
         }
         self.now = state.current;
+        self.next_track = state.next;
         self.playing = state.is_playing;
         self.loading = state.is_loading;
         self.position = state.position;
@@ -554,6 +567,7 @@ impl Controller {
             || self.loading
             || self.find.is_busy()
             || self.artists.is_busy()
+            || self.side_artist.is_busy()
             || self.albums.is_busy()
             || self.account.is_busy()
             || self.avatar_busy
@@ -650,6 +664,21 @@ impl Controller {
     pub fn subscription_profile(&self, artist: &ArtistRef) -> Option<&ArtistInfo> {
         let id = artist.id.as_deref()?;
         self.subscription_profiles.get(&(artist.provider, id.to_string()))
+    }
+
+    /// Сведения об авторе для правой панели. Первый вызов для автора запускает загрузку, дальше ничего не стоит:
+    /// можно звать каждый кадр.
+    pub fn side_artist(&mut self, artist: &ArtistRef) -> Option<&Part<ArtistInfo>> {
+        self.side_artist.load(artist);
+        self.side_artist.get(artist)
+    }
+
+    /// Забирает ответ загрузчика панели и запоминает профиль (его же увидит экран подписок).
+    fn poll_side_artist(&mut self) {
+        self.side_artist.poll();
+        if let Some(info) = self.side_artist.take_fresh() {
+            self.remember_artist_profile(info);
+        }
     }
 
     /// Запомнить сведения об авторе (аватар, подписчики), чтобы экран подписок мог их показать.

@@ -3,7 +3,7 @@
 use crate::icons::Icon;
 use crate::theme::{TextRole, Theme};
 use crate::ui::layout::Bleed;
-use crate::ui::widgets::{IconButton, elided, glass_icon_button, icon_button, paint_search_shadow, search_bar, search_bar_fixed};
+use crate::ui::widgets::{IconButton, elided, glass_icon_button, icon_button, SearchSpec, paint_search_shadow, search_bar, search_bar_fixed};
 use egui::{Align, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
 /// Шапка подэкрана: круглая кнопка «назад» и заголовок. Возвращает `true`, если нажали «назад».
@@ -51,8 +51,8 @@ pub(in crate::ui) struct TitleRow<'a> {
     pub title: &'a str,
     /// Рисовать перед заголовком кнопку «назад».
     pub back: bool,
-    /// Подсказка в пустом поле поиска.
-    pub hint: &'a str,
+    /// Подсказка в пустом поле поиска и то, чей текст оно редактирует.
+    pub search: SearchSpec<'a>,
     /// Ширина блока кнопок справа; 0 = кнопок нет.
     pub trailing_w: f32,
     /// Насколько показан заголовок: 1 = как обычно, 0 = его нет (поиск встаёт сразу за «назад»),
@@ -67,11 +67,11 @@ pub(in crate::ui) struct TitleRow<'a> {
 pub(in crate::ui) fn title_search_row(
     ui: &mut Ui,
     theme: &Theme,
-    spec: &TitleRow,
+    row_spec: &TitleRow,
     value: &mut String,
     trailing: &mut dyn FnMut(&mut Ui),
 ) -> (Response, bool) {
-    let TitleRow { title, back, hint, trailing_w, title_shown } = *spec;
+    let TitleRow { title, back, search: search_spec, trailing_w, title_shown } = *row_spec;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let right_edge = if trailing_w > 0.0 { row.right() - trailing_w - 12.0 } else { row.right() };
     let centered = Layout::left_to_right(Align::Center);
@@ -91,7 +91,7 @@ pub(in crate::ui) fn title_search_row(
     x += (title_w + GAP) * shown;
 
     let search_rect = Rect::from_min_max(pos2(x.min(right_edge), row.top()), pos2(right_edge, row.bottom()));
-    let search = ui.scope_builder(UiBuilder::new().max_rect(search_rect).layout(centered), |ui| search_bar(ui, theme, value, hint)).inner;
+    let search = ui.scope_builder(UiBuilder::new().max_rect(search_rect).layout(centered), |ui| search_bar(ui, theme, value, search_spec)).inner;
 
     if trailing_w > 0.0 {
         let r = Rect::from_min_max(pos2(row.right() - trailing_w, row.top()), row.max);
@@ -152,7 +152,7 @@ pub(in crate::ui) fn corner_title(ui: &mut Ui, theme: &Theme, row: Rect, title: 
 pub(in crate::ui) fn column_search_row(
     ui: &mut Ui,
     theme: &Theme,
-    hint: &str,
+    spec: SearchSpec,
     value: &mut String,
     trailing_w: f32,
     trailing: &mut dyn FnMut(&mut Ui),
@@ -164,7 +164,7 @@ pub(in crate::ui) fn column_search_row(
     // Поиск лежит поверх уходящего под него списка: тень отделяет поле от строк.
     paint_search_shadow(ui, theme, search_rect);
     let search = ui.scope_builder(UiBuilder::new().max_rect(search_rect).layout(layout), |ui| {
-        search_bar_fixed(ui, theme, value, hint, search_rect.width())
+        search_bar_fixed(ui, theme, value, spec, search_rect.width())
     });
     if trailing_w > 0.0 {
         let r = Rect::from_min_max(pos2(row.right() - trailing_w, row.top()), row.max);

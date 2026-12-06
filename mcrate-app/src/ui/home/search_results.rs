@@ -1,7 +1,7 @@
 //! Результаты поиска главной: что происходит с источниками и общий список треков.
 //! Сам поиск, порядок результатов и состояния источников ведёт `mcrate_providers::UnifiedSearch`.
 
-use egui::{Align, Layout, RichText, Ui};
+use egui::{Align, Context, Layout, Rect, RichText, Ui, vec2};
 use mcrate_core::ProviderKind;
 use mcrate_providers::{SearchScope, SourceStatus};
 
@@ -9,7 +9,9 @@ use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::icons::Icon;
 use crate::theme::Theme;
-use crate::ui::components::{Tab, badged_track_list, empty_state, same_track_as, tab_strip};
+use crate::ui::components::{
+    TAB_HEIGHT, Tab, TabsField, badged_track_list, draw_header_in, empty_state, floating_tab_strip, pinned_tab_strip, same_track_as,
+};
 use crate::ui::format::tracks_word;
 use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view};
 use crate::ui::widgets::{apply_list_gap, error_banner, loading_indicator};
@@ -24,7 +26,7 @@ const NOTE_GAP: f32 = 8.0;
 /// Отступ между вкладками сервисов и строками под ними, px.
 const SCOPE_TABS_GAP: f32 = 6.0;
 /// Вкладки выбора сервиса: подпись и область поиска, в порядке показа.
-const SCOPE_TABS: [(&str, SearchScope); 5] = [
+pub(crate) const SCOPE_TABS: [(&str, SearchScope); 5] = [
     ("Все", SearchScope::All),
     ("SoundCloud", SearchScope::Only(ProviderKind::SoundCloud)),
     ("Spotify", SearchScope::Only(ProviderKind::Spotify)),
@@ -43,12 +45,20 @@ pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 6] = [
     ("Локальные", SearchScope::Only(ProviderKind::Local)),
 ];
 
-/// Полоса вкладок с выбранной `current` из набора `scopes`. Возвращает область, по вкладке которой щёлкнули. Одна на поиск главной
-/// и на «Понравившиеся»: выбор сервиса там и там выглядит и устроен одинаково. `salt` различает индикаторы разных экранов.
-pub(crate) fn scope_tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, scopes: &[(&str, SearchScope)], current: SearchScope) -> Option<SearchScope> {
+/// Вкладки набора `scopes` и номер выбранной (`current`).
+fn scope_tabs<'a>(ui: &Ui, theme: &Theme, scopes: &[(&'a str, SearchScope)], current: SearchScope) -> (Vec<Tab<'a>>, usize) {
     let selected = scopes.iter().position(|(_, scope)| *scope == current).unwrap_or(0);
-    let tabs: Vec<Tab> = scopes.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
-    tab_strip(ui, theme, salt, &tabs, selected).map(|index| scopes[index].1)
+    let tabs = scopes.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+    (tabs, selected)
+}
+
+/// Оставляет в прокрутке пустое место под закреплёнными вкладками, чтобы первая строка результатов лежала под ними.
+/// Высота повторяет ту, что занимала бы строка вкладок (`ui.horizontal`): она не ниже `interact_size.y` (минимальная
+/// высота строки egui), а после неё идёт обычный промежуток `item_spacing.y`. `add_space` сам его не добавляет.
+fn reserve_scope_tabs(ui: &mut Ui) {
+    let row = TAB_HEIGHT.max(ui.spacing().interact_size.y);
+    ui.add_space(row + ui.spacing().item_spacing.y);
+    ui.add_space(SCOPE_TABS_GAP);
 }
 
 /// Строка над списком про один источник.
@@ -60,10 +70,10 @@ enum Note {
 }
 
 impl McrateApp {
-    /// Всё под шапкой главной, пока идёт или показан поиск: вкладки сервисов, состояние источников и список.
+    /// Всё под шапкой главной, пока идёт или показан поиск: место под вкладки сервисов, состояние источников и список.
     pub(super) fn home_search_results(&mut self, ui: &mut Ui, theme: &Theme) {
         centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
-            self.search_scope_tabs(ui, theme);
+            reserve_scope_tabs(ui);
             // У сервиса без источника искать нечем: говорим об этом прямо, а не «ничего не найдено».
             if let SearchScope::Only(kind) = self.ctl.find.scope()
                 && !self.ctl.find.has_source(kind)
@@ -83,13 +93,46 @@ impl McrateApp {
         });
     }
 
-    /// Выбор сервиса для поиска: «Все» и по одному сервису, вкладками как на экране автора.
-    /// `set_scope` ничего не делает, если область та же, поэтому повторный вызов во втором проходе Liquid Glass безвреден.
-    fn search_scope_tabs(&mut self, ui: &mut Ui, theme: &Theme) {
-        if let Some(scope) = scope_tab_strip(ui, theme, "home_scope_indicator", &SCOPE_TABS, self.ctl.find.scope()) {
-            self.ctl.find.set_scope(scope);
+    /// Закреплённые вкладки сервисов: «Все» и по одному сервису. `top` = верх тела главной под шапкой, `alpha` = прозрачность
+    /// слоя результатов при смене с главной. Рисуются ПОСЛЕ прокрутки и вне слоёв `home_body`: полоса не едет вместе с телом,
+    /// а только проявляется и растворяется.
+    pub(super) fn home_scope_pinned(&mut self, ui: &mut Ui, theme: &Theme, top: Rect, alpha: f32) {
+        // Прозрачнее одного шага 8-битного канала не видно: не рисуем и не перехватываем клики.
+        if alpha < 1.0 / 255.0 {
+            return;
         }
-        ui.add_space(SCOPE_TABS_GAP);
+        let strip = Rect::from_min_size(top.min, vec2(top.width(), TAB_HEIGHT));
+        draw_header_in(ui, strip, |ui| {
+            ui.multiply_opacity(alpha);
+            if theme.glass_active() {
+                self.home_scope_glass(ui, theme);
+            } else {
+                self.home_scope_material3(ui, theme);
+            }
+        });
+    }
+
+    /// Liquid Glass: страница только заказывает место, стеклянную полосу рисует `tab_glass_overlays`.
+    fn home_scope_glass(&self, ui: &mut Ui, theme: &Theme) {
+        let (tabs, selected) = scope_tabs(ui, theme, &SCOPE_TABS, self.ctl.find.scope());
+        pinned_tab_strip(ui, TabsField::HomeScope, &tabs, selected);
+    }
+
+    /// Material 3: подчёркнутые вкладки без подложки прямо поверх списка.
+    fn home_scope_material3(&mut self, ui: &mut Ui, theme: &Theme) {
+        let (tabs, selected) = scope_tabs(ui, theme, &SCOPE_TABS, self.ctl.find.scope());
+        if let Some(index) = floating_tab_strip(ui, theme, "home_scope_indicator", &tabs, selected) {
+            self.pick_home_scope(ui.ctx(), SCOPE_TABS[index].1);
+        }
+    }
+
+    /// Щелчок по вкладке сервиса. Пока полоса растворяется после закрытия поиска, щелчки не в счёт.
+    pub(crate) fn pick_home_scope(&mut self, ctx: &Context, scope: SearchScope) {
+        if self.ctl.find.query().is_empty() {
+            return;
+        }
+        self.ctl.find.set_scope(scope);
+        ctx.request_repaint(); // список уже нарисован: без запроса новый кадр мог бы не прийти, пока мышь не двинется
     }
 
     /// Строки состояния источников и ошибка воспроизведения.

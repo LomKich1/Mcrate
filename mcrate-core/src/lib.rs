@@ -29,7 +29,7 @@ pub use genres::{GenreCache, GenreState};
 pub use history::{HISTORY_MAX, History, PlayStats};
 pub use likes::Likes;
 pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};
-pub use meta::{AlbumKind, AlbumRef, ArtistInfo, ArtistRef, PlaylistInfo};
+pub use meta::{AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
 pub use queue_store::{QueueStore, SavedQueue};
@@ -91,6 +91,24 @@ pub struct Track {
     pub album: Option<AlbumRef>,
     /// Жанры (теги файла или поле сервиса). Пусто, если неизвестны.
     pub genres: Vec<String>,
+    /// Кто сделал трек (композитор, издатель): для блока «Сведения». Пусто, если сервис ничего не дал.
+    pub credits: TrackCredits,
+}
+
+/// Участники и права на трек, как их указал сервис. Всё необязательное: у большинства загрузок этого нет.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrackCredits {
+    /// Композитор и автор текста одной строкой (сервис не делит их по ролям).
+    pub writers: Option<String>,
+    /// Издатель или лейбл.
+    pub publisher: Option<String>,
+}
+
+impl TrackCredits {
+    /// Нет ни одной записи: блоку «Сведения» нечего добавить к исполнителю.
+    pub fn is_empty(&self) -> bool {
+        self.writers.is_none() && self.publisher.is_none()
+    }
 }
 
 impl Default for Track {
@@ -106,6 +124,7 @@ impl Default for Track {
             artist_refs: Vec::new(),
             album: None,
             genres: Vec::new(),
+            credits: TrackCredits::default(),
         }
     }
 }

@@ -354,6 +354,7 @@ pub fn apply_toggles(remote: &mut Vec<ArtistInfo>, toggles: &[(ArtistRef, bool)]
                 avatar_url: None,
                 followers: None,
                 track_count: None,
+                details: Default::default(),
             });
         }
     }
@@ -500,7 +501,7 @@ mod tests {
     }
 
     fn info(id: &str, name: &str) -> ArtistInfo {
-        ArtistInfo { provider: SC, id: id.into(), name: name.into(), avatar_url: None, followers: None, track_count: None }
+        ArtistInfo { provider: SC, id: id.into(), name: name.into(), avatar_url: None, followers: None, track_count: None, details: Default::default() }
     }
 
     fn names(s: &Subscriptions) -> Vec<&str> {

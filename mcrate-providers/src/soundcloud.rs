@@ -17,7 +17,7 @@ use std::sync::Mutex; // Mutex = «замок»: данные одновреме
 
 use async_trait::async_trait;
 use mcrate_core::{
-    AlbumKind, AlbumRef, ArtistInfo, ArtistRef, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track,
+    AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track, TrackCredits,
 };
 use reqwest::Url;
 use serde_json::Value; // Value = «любой JSON»
@@ -478,7 +478,12 @@ impl MusicProvider for SoundCloudProvider {
     async fn artist(&self, artist_id: &str) -> ProviderResult<ArtistInfo> {
         let id = numeric_id(artist_id)?;
         let json = self.get_json(&self.api(&format!("/users/{id}")), &[]).await?;
-        parse_user(&json).ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет автора".to_string()))
+        let mut info = parse_user(&json).ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет автора".to_string()))?;
+        // Ссылки лежат отдельным запросом. Они не главное: не ответил сервис, так окно просто без ссылок.
+        if let Ok(profiles) = self.get_json(&self.api(&format!("/users/{id}/web-profiles")), &[]).await {
+            info.details.links = parse_web_profiles(&profiles);
+        }
+        Ok(info)
     }
 
     async fn artist_playlists(&self, artist_id: &str) -> ProviderResult<Vec<PlaylistInfo>> {
@@ -671,7 +676,39 @@ fn parse_user(item: &Value) -> Option<ArtistInfo> {
         avatar_url,
         followers: item["followers_count"].as_u64(),
         track_count: item["track_count"].as_u64().map(|n| n as u32),
+        details: parse_user_details(item),
     })
+}
+
+/// Подробности автора из JSON пользователя. Чего в ответе нет, то остаётся пустым.
+fn parse_user_details(item: &Value) -> ArtistDetails {
+    let text = |key: &str| item[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    let location = [text("city"), text("country_code")].into_iter().flatten().collect::<Vec<_>>().join(", ");
+    let header_url = item["visuals"]["visuals"][0]["visual_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .map(str::to_owned);
+    ArtistDetails {
+        verified: item["verified"].as_bool().unwrap_or(false),
+        description: text("description"),
+        location: (!location.is_empty()).then_some(location),
+        header_url,
+        links: Vec::new(),
+    }
+}
+
+/// Ссылки автора из ответа `/users/{id}/web-profiles`. Берутся только http/https: другое в окне открывать нечем.
+fn parse_web_profiles(json: &Value) -> Vec<ArtistLink> {
+    let Some(items) = json.as_array() else { return Vec::new() };
+    items
+        .iter()
+        .filter_map(|item| {
+            let url = item["url"].as_str().map(str::trim).filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+            let title = ["title", "network", "username"].iter().filter_map(|k| item[k].as_str()).map(str::trim).find(|t| !t.is_empty())?;
+            Some(ArtistLink { title: title.to_string(), url: url.to_string() })
+        })
+        .collect()
 }
 
 /// Плейлист или альбом из JSON. `kind` задаёт список, из которого он пришёл; `is_album` в самом ответе его уточняет.
@@ -722,6 +759,7 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
         artist_refs: parse_artist_refs(item, artist),
         album: parse_album(item),
         genres: parse_genres(item),
+        credits: parse_credits(item),
     };
     let cached = CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string() };
     Some((track, cached))
@@ -742,6 +780,14 @@ fn parse_album(item: &Value) -> Option<AlbumRef> {
     let meta = &item["publisher_metadata"];
     let title = ["album_title", "release_title"].iter().filter_map(|k| meta[k].as_str()).map(str::trim).find(|t| !t.is_empty())?;
     Some(AlbumRef { provider: ProviderKind::SoundCloud, id: String::new(), title: title.to_string(), kind: AlbumKind::Album })
+}
+
+/// Композитор с автором текста и издатель из метаданных издателя. Названия полей (`writer_composer`, `publisher`) взяты из
+/// неофициального API: если сервис их не отдаёт, блок «Сведения» просто остаётся без этих строк.
+fn parse_credits(item: &Value) -> TrackCredits {
+    let meta = &item["publisher_metadata"];
+    let text = |key: &str| meta[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    TrackCredits { writers: text("writer_composer"), publisher: text("publisher") }
 }
 
 /// Жанр: одно поле `genre` (пустое и пробельное считаются отсутствием).
@@ -1172,6 +1218,38 @@ mod tests {
         assert_eq!(header(&own, "authorization"), Some("OAuth 2-12345-678-abcDEF"), "{own}");
         let foreign = seen_other.lock().unwrap()[0].clone();
         assert!(header(&foreign, "authorization").is_none(), "токен ушёл на чужой адрес: {foreign}");
+    }
+
+    /// Композитор и издатель берутся из метаданных издателя; пустые и пробельные строки отбрасываются.
+    #[test]
+    fn track_credits_come_from_publisher_metadata() {
+        let credits = parse_credits(&json!({ "publisher_metadata": { "writer_composer": "  Иванов И. ", "publisher": " " } }));
+        assert_eq!(credits, TrackCredits { writers: Some("Иванов И.".into()), publisher: None });
+        assert!(parse_credits(&json!({ "title": "т" })).is_empty());
+    }
+
+    /// Подробности автора берутся из ответа; пустые строки и чужие схемы ссылок отбрасываются.
+    #[test]
+    fn user_details_and_links_are_parsed() {
+        let item = json!({
+            "id": 5, "username": "Кино", "verified": true, "description": "  о себе  ", "city": "Frankfurt", "country_code": "DE",
+            "visuals": { "visuals": [{ "visual_url": "https://i1.sndcdn.com/visuals-1.jpg" }] }
+        });
+        let info = parse_user(&item).unwrap();
+        assert!(info.details.verified);
+        assert_eq!(info.details.description.as_deref(), Some("о себе"));
+        assert_eq!(info.details.location.as_deref(), Some("Frankfurt, DE"));
+        assert_eq!(info.details.header_url.as_deref(), Some("https://i1.sndcdn.com/visuals-1.jpg"));
+
+        let bare = parse_user(&json!({ "id": 6, "username": "Б", "description": " ", "city": null })).unwrap();
+        assert_eq!(bare.details, ArtistDetails::default());
+
+        let links = parse_web_profiles(&json!([
+            { "url": "https://instagram.com/x", "title": "Instagram" },
+            { "url": "javascript:alert(1)", "title": "плохая" },
+            { "url": "https://example.com", "network": "personal" }
+        ]));
+        assert_eq!(links.iter().map(|l| l.title.as_str()).collect::<Vec<_>>(), ["Instagram", "personal"]);
     }
 
     #[tokio::test]

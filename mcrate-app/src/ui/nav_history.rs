@@ -76,7 +76,7 @@ impl Place {
             View::NowPlaying | View::Artist => return Up::CameFrom(Place::at(View::Home)),
             View::TrackCollection => return Up::CameFrom(Place::at(View::Collection)),
             View::Collection | View::Settings => View::Home,
-            View::CollectionLiked | View::CollectionSubscriptions | View::CollectionPlaylists | View::CollectionDownloaded | View::CollectionHistory | View::Library => View::Collection,
+            View::CollectionLiked | View::CollectionSubscriptions | View::CollectionPlaylists | View::CollectionDownloaded | View::Library => View::Collection,
             View::CollectionPlaylist => View::CollectionPlaylists,
             View::SettingsAppearance
             | View::SettingsWindow
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn library_subscreens_go_up_to_collection() {
-        for view in [View::CollectionLiked, View::CollectionSubscriptions, View::CollectionPlaylists, View::CollectionDownloaded, View::CollectionHistory, View::Library] {
+        for view in [View::CollectionLiked, View::CollectionSubscriptions, View::CollectionPlaylists, View::CollectionDownloaded, View::Library] {
             assert!(at(view).parent() == Some(at(View::Collection)));
         }
         assert!(at(View::Collection).parent() == Some(at(View::Home)));

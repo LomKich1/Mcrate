@@ -9,14 +9,14 @@ use egui::{Align, Layout, Rect, RichText, Sense, Ui, UiBuilder, Vec2, pos2, vec2
 use super::components::{
     EmptyText, HEADER_ROW_H, SIDE_COVER_SIZE, SplitPage, TitleRow, badged_track_list, bleed_under_header, column_search_row, corner_title,
     draw_header_in, empty_state, empty_state_top_space, empty_state_with, narrow_title_shown, reserve_header, side_center_x, main_column_left, split_is_wide, split_page,
-    title_scroll_page, title_search_row, track_list,
+    title_scroll_page, title_search_row, track_list, TAB_HEIGHT, Tab, TabsField, floating_tab_strip, pinned_tab_strip,
 };
-use super::home::{LIKED_SCOPE_TABS, scope_tab_strip};
+use super::home::LIKED_SCOPE_TABS;
 use super::like_reveal;
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, scroll_end_padding, wheel_scroll_area};
 use super::window_layout::EDGE;
 use super::widgets::{
-    BUTTON_PRESS_SECS, ButtonKind, LikedButtonState, apply_list_gap, collage_sample, error_banner, loading_indicator,
+    BUTTON_PRESS_SECS, ButtonKind, LikedButtonState, SearchField, SearchSpec, apply_list_gap, collage_sample, error_banner, loading_indicator,
     paint_liked_download_button, pill_button, pill_button_width, playlist_cover,
 };
 use crate::app::{McrateApp, View};
@@ -49,6 +49,8 @@ const SEARCH_HINT: &str = "Поиск по названию и исполнит�
 const LOCAL_BUTTONS_W: f32 = 250.0;
 /// Отступ между вкладками сервисов «Понравившихся» и списком, px.
 const LIKED_TABS_GAP: f32 = 6.0;
+/// Зазор между строкой «назад + поиск» и закреплёнными вкладками сервисов в узкой раскладке, px.
+const NARROW_TABS_GAP: f32 = 6.0;
 /// Сторона индикатора «идёт синхронизация» под вкладками, px.
 const SYNC_INDICATOR_SIZE: f32 = 20.0;
 /// Отступ после строки «идёт синхронизация», px.
@@ -65,6 +67,9 @@ const PLAYBACK_BUTTON_H: f32 = 44.0;
 const PLAYBACK_BUTTON_GAP: f32 = 8.0;
 /// Зазор между строкой «назад + название» и карточкой коллекции в широкой раскладке, px.
 const SIDE_TOP_GAP: f32 = 10.0;
+/// Добавка к верхнему отступу обложки «Понравившихся» в широкой раскладке:
+/// вкладки сервисов и заголовок списка стоят над первым треком, обложка опускается до его верхней грани.
+const LIKED_COVER_DROP: f32 = 61.0;
 /// Сторона интерактивной области кнопки массовой загрузки, px.
 const LIKED_DOWNLOAD_BUTTON_SIDE: f32 = 44.0;
 
@@ -198,7 +203,9 @@ impl McrateApp {
                 return self.track_collection_wide_page(ui, theme, kind);
             }
             // Шапка прозрачная: место под неё занято, а рисуется она после списка, который уходит под неё до верха панели.
-            let header = reserve_header(ui, HEADER_ROW_H);
+            // У «Понравившихся» под строкой поиска закреплены вкладки сервисов: шапка выше на их высоту.
+            let pinned_tabs = self.liked_tabs_pinned(kind);
+            let header = reserve_header(ui, HEADER_ROW_H + if pinned_tabs { NARROW_TABS_GAP + TAB_HEIGHT } else { 0.0 });
             ui.add_space(10.0);
 
             let retry = self.collection_notices(ui, theme, kind);
@@ -215,6 +222,11 @@ impl McrateApp {
                 });
             }
             draw_header_in(ui, header, |ui| self.track_collection_header(ui, theme, kind));
+            if pinned_tabs {
+                let top = header.top() + HEADER_ROW_H + NARROW_TABS_GAP;
+                let tabs = Rect::from_min_size(pos2(header.left(), top), vec2(header.width(), TAB_HEIGHT));
+                draw_header_in(ui, tabs, |ui| self.liked_scope_pinned(ui, theme));
+            }
             if let Some(index) = clicked {
                 self.ctl.play_list(self.filtered.clone(), index);
             }
@@ -246,7 +258,7 @@ impl McrateApp {
         let (mut clicked, mut retry) = (None, false);
         split_page(ui, Align::Min, 18.0, |ui, page| {
             page.side(ui, |ui| {
-                ui.add_space(HEADER_ROW_H + SIDE_TOP_GAP);
+                ui.add_space(HEADER_ROW_H + SIDE_TOP_GAP + cover_drop(kind));
                 let info = PanelInfo { filtered: count, cover_size: SIDE_COVER_SIZE, vertical: true, kind };
                 self.track_collection_panel(ui, theme, info)
             });
@@ -255,9 +267,16 @@ impl McrateApp {
                 let search = centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| reserve_header(ui, HEADER_ROW_H));
                 ui.add_space(SIDE_TOP_GAP);
                 retry = self.collection_notices(ui, theme, kind);
+                // Закреплённые вкладки стоят там, где список начинается без прокрутки: первая строка лежит сразу под ними.
+                let tabs = self
+                    .liked_tabs_pinned(kind)
+                    .then(|| Rect::from_min_size(pos2(search.left(), ui.cursor().top()), vec2(search.width(), TAB_HEIGHT)));
                 let reach_top = search.top() - self.bleed.top;
                 clicked = self.track_collection_list(ui, theme, (count, current.as_ref(), playing), reach_top, kind);
                 draw_header_in(ui, search, |ui| self.collection_search_row(ui, theme, kind));
+                if let Some(tabs) = tabs {
+                    draw_header_in(ui, tabs, |ui| self.liked_scope_pinned(ui, theme));
+                }
             });
         });
         if let Some(index) = clicked {
@@ -286,7 +305,7 @@ impl McrateApp {
     fn collection_search_row(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
         let ctl = &mut self.ctl;
         let trailing_w = if kind == TrackCollectionKind::Local { LOCAL_BUTTONS_W } else { 0.0 };
-        column_search_row(ui, theme, SEARCH_HINT, &mut self.search, trailing_w, &mut |ui| local_file_buttons(ui, theme, ctl, kind));
+        column_search_row(ui, theme, SearchSpec::new(SEARCH_HINT, SearchField::Collection), &mut self.search, trailing_w, &mut |ui| local_file_buttons(ui, theme, ctl, kind));
     }
 
     /// Шапка поиска для узкого окна и пустой коллекции: название слева, поиск правее. У локальной коллекции справа
@@ -299,7 +318,7 @@ impl McrateApp {
         let header = TitleRow {
             title: &title,
             back: true,
-            hint: SEARCH_HINT,
+            search: SearchSpec::new(SEARCH_HINT, SearchField::Collection),
             trailing_w: if kind == TrackCollectionKind::Local { LOCAL_BUTTONS_W } else { 0.0 },
             title_shown,
         };
@@ -320,7 +339,8 @@ impl McrateApp {
         let sample = collage_sample(self.collection_items(kind));
         let mut cover_rect = None;
         if vertical {
-            ui.add_space(12.0);
+            // Без верхнего отступа: обложка встаёт на ту же линию, что и первый элемент правой колонки
+            // (вкладки сервисов у «Понравившихся», первая плашка у остальных коллекций).
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_size), Sense::hover());
             playlist_cover(ui, theme, rect, (&cover_key, &sample), theme.shape_radius(crate::theme::ShapeRole::Large) as f32);
             ui.add_space(18.0);
@@ -378,7 +398,7 @@ impl McrateApp {
         let (count, current, playing) = view;
         if count == 0 {
             // Вкладки нужны и здесь: пустой сервис не должен запирать пользователя на пустой вкладке.
-            self.liked_scope_header(ui, theme, kind);
+            self.liked_scope_header(ui, theme, (kind, true));
             ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
             return None;
         }
@@ -401,7 +421,7 @@ impl McrateApp {
                 area.show(ui, |ui| {
                     // Первая строка стоит там же, где стояла бы под поиском; над ней область пустая и уходит под поиск.
                     ui.add_space(free.top() - top);
-                    self.liked_scope_header(ui, theme, kind);
+                    self.liked_scope_header(ui, theme, (kind, true));
                     clicked = self.track_collection_rows(ui, theme, &self.filtered, current, playing, kind);
                     if !theme.glass_active() {
                         ui.add_space(10.0);
@@ -430,7 +450,7 @@ impl McrateApp {
                 self.track_collection_panel(ui, theme, PanelInfo { filtered: count, cover_size: 96.0, vertical: false, kind })
             });
             page.main(ui, |ui| {
-                self.liked_scope_header(ui, theme, kind);
+                self.liked_scope_header(ui, theme, (kind, false));
                 collection_list_header(ui, theme, count);
                 if count == 0 {
                     ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
@@ -442,18 +462,44 @@ impl McrateApp {
         clicked
     }
 
-    /// Над списком «Понравившихся»: вкладки «Все / сервисы» (как в поиске главной) и строка, пока идёт сверка с аккаунтом.
-    /// У остальных коллекций ничего не рисует. Клик не меняет состояние сразу: его применяет `refresh_filter` в следующем кадре.
-    fn liked_scope_header(&self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
+    /// Есть ли у экрана закреплённые под поиском вкладки сервисов: только у непустых «Понравившихся».
+    fn liked_tabs_pinned(&self, kind: TrackCollectionKind) -> bool {
+        kind == TrackCollectionKind::Liked && self.collection_total(kind) > 0
+    }
+
+    /// Закреплённая полоса вкладок. `ui` стоит на её месте поверх прокрутки (`draw_header_in`).
+    fn liked_scope_pinned(&self, ui: &mut Ui, theme: &Theme) {
+        let tabs: Vec<Tab> = LIKED_SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+        let selected = LIKED_SCOPE_TABS.iter().position(|(_, scope)| *scope == self.liked_scope).unwrap_or(0);
+        if theme.glass_active() {
+            // Страница резервирует место и запоминает полосу, стекло рисует `tab_glass_overlays` поверх страницы.
+            pinned_tab_strip(ui, TabsField::LikedScope, &tabs, selected);
+        } else {
+            self.liked_scope_material3(ui, theme, &tabs, selected);
+        }
+    }
+
+    /// Material 3: подчёркнутые вкладки без подложки прямо поверх списка. Клик не меняет состояние сразу: его применяет
+    /// `refresh_filter` в следующем кадре.
+    fn liked_scope_material3(&self, ui: &mut Ui, theme: &Theme, tabs: &[Tab], selected: usize) {
+        if let Some(index) = floating_tab_strip(ui, theme, "liked_scope_indicator", tabs, selected) {
+            self.liked_scope_pick.set(Some(LIKED_SCOPE_TABS[index].1));
+            ui.ctx().request_repaint(); // без запроса следующий кадр мог бы не прийти, пока мышь не двинется
+        }
+    }
+
+    /// Над списком «Понравившихся»: место под закреплённые вкладки и строка, пока идёт сверка с аккаунтом.
+    /// У остальных коллекций ничего не рисует.
+    /// `(kind, reserve)`: `reserve` = оставить в списке пустое место под вкладки (широкая раскладка: они стоят в колонке
+    /// списка, и первая строка должна лежать под ними). В узкой раскладке вкладки закреплены в шапке, места под них в списке нет.
+    fn liked_scope_header(&self, ui: &mut Ui, theme: &Theme, (kind, reserve): (TrackCollectionKind, bool)) {
         if kind != TrackCollectionKind::Liked {
             return;
         }
         centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
-            if let Some(scope) = scope_tab_strip(ui, theme, "liked_scope_indicator", &LIKED_SCOPE_TABS, self.liked_scope) {
-                self.liked_scope_pick.set(Some(scope));
-                ui.ctx().request_repaint(); // без запроса следующий кадр мог бы не прийти, пока мышь не двинется
+            if reserve && self.liked_tabs_pinned(kind) {
+                reserve_liked_tabs(ui, theme);
             }
-            ui.add_space(LIKED_TABS_GAP);
             if self.ctl.likes_syncing() {
                 ui.horizontal(|ui| {
                     loading_indicator(ui, theme, SYNC_INDICATOR_SIZE);
@@ -585,6 +631,11 @@ impl McrateApp {
     }
 }
 
+/// Смещение обложки в широкой раскладке: только у «Понравившихся» над треками есть вкладки сервисов.
+fn cover_drop(kind: TrackCollectionKind) -> f32 {
+    if kind == TrackCollectionKind::Liked { LIKED_COVER_DROP } else { 0.0 }
+}
+
 /// Подпись под обложкой в широкой раскладке: «Треки» и число найденных одной строкой, по середине ширины обложки `cover`.
 /// Место берётся ровно по ширине обложки, а не по колонке: середина подписи совпадает с серединой обложки при любой раскладке.
 fn tracks_caption(ui: &mut Ui, theme: &Theme, cover: Rect, count: usize) {
@@ -601,6 +652,14 @@ fn tracks_caption(ui: &mut Ui, theme: &Theme, cover: Rect, count: usize) {
     let count_pos = pos2(left + big.size().x + COUNT_GAP, small_y);
     ui.painter().galley(pos2(left, slot.top()), big, p.on_surface);
     ui.painter().galley(count_pos, small, p.on_surface_variant);
+}
+
+/// Пустое место в списке под закреплёнными вкладками. В Material 3 к высоте вкладок добавляется промежуток
+/// `item_spacing.y`, который оставляла бы строка вкладок в прокрутке: первая строка списка лежит там же, где раньше.
+fn reserve_liked_tabs(ui: &mut Ui, theme: &Theme) {
+    let spacing = if theme.glass_active() { 0.0 } else { ui.spacing().item_spacing.y };
+    ui.add_space(TAB_HEIGHT + spacing);
+    ui.add_space(LIKED_TABS_GAP);
 }
 
 /// Плоская кнопка массовой загрузки без подложки. Вся область 44×44 остаётся нажимаемой.

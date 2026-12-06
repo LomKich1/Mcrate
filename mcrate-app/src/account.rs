@@ -146,7 +146,7 @@ mod tests {
     use mcrate_core::ProviderKind;
 
     fn me(name: &str) -> ArtistInfo {
-        ArtistInfo { provider: ProviderKind::SoundCloud, id: "1".into(), name: name.into(), avatar_url: None, followers: None, track_count: None }
+        ArtistInfo { provider: ProviderKind::SoundCloud, id: "1".into(), name: name.into(), avatar_url: None, followers: None, track_count: None, details: Default::default() }
     }
 
     fn signed_in(name: &str) -> Account {

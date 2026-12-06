@@ -4,7 +4,7 @@
 use crate::theme::glass;
 use crate::theme::{ShapeRole, TextRole, Theme};
 use crate::ui::widgets::{ButtonKind, dialog_button};
-use egui::{Align, Color32, Context, Frame, Layout, Margin, Modal, RichText, Shape, Ui};
+use egui::{Align, Color32, Context, Frame, Layout, Margin, Modal, Popup, RichText, Sense, Shape, Ui, UiBuilder};
 
 /// Ширина карточки диалога. Material 3 допускает 280-560 px; 340 хватает для двух строк пояснения.
 const DIALOG_WIDTH: f32 = 340.0;
@@ -61,6 +61,58 @@ pub(crate) fn modal_card<R>(
     });
     let dismissed = modal.should_close();
     ModalOutcome { inner: modal.inner, dismissed }
+}
+
+/// Как `modal_card`, но прозрачностью окна (затемнение, карточка и содержимое сразу) управляет вызывающий: `fade` от 0 до 1.
+/// У `egui::Modal` есть только быстрое проявление при показе, а погасить окно при закрытии он не умеет: оно пропадает
+/// разом. Здесь окно не проявляется само (`fade_in(false)`), так что вызывающий ведёт `fade` в обе стороны и звать
+/// функцию нужно, пока `fade` больше нуля. Остальное повторяет `Modal::show`: окно блокирует всё под собой, а закрыть
+/// его просят щелчком по затемнению или Esc (`ModalOutcome::dismissed`).
+pub(crate) fn fading_modal_card<R>(
+    ctx: &Context,
+    theme: &Theme,
+    (key, width): (&str, f32),
+    fade: f32,
+    add: impl FnOnce(&mut Ui) -> Option<R>,
+) -> ModalOutcome<R> {
+    let frame = if theme.glass_active() { glass_frame() } else { m3_frame(theme) };
+    let area = Modal::default_area(egui::Id::unique(("fading_modal_card", key))).fade_in(false);
+    let layer = area.layer();
+    let is_top = ctx.memory_mut(|mem| {
+        mem.set_modal_layer(layer);
+        mem.top_modal_layer() == Some(layer)
+    });
+    let any_popup = Popup::is_any_open(ctx);
+    let shown = area.show(ctx, |ui| {
+        ui.multiply_opacity(fade);
+        let bg_rect = ui.ctx().content_rect();
+        let mut backdrop = ui.new_child(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG).max_rect(bg_rect));
+        backdrop.set_min_size(bg_rect.size());
+        ui.painter().rect_filled(bg_rect, 0.0, Color32::from_black_alpha(SCRIM_ALPHA));
+        let backdrop_response = backdrop.response();
+        // Рамка сама нажатия не ловит: без этой области щелчок по карточке уходил бы в затемнение и закрывал окно.
+        let chosen = ui
+            .scope_builder(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG), |ui| {
+                frame
+                    .show(ui, |ui| {
+                        let slot = ui.painter().add(Shape::Noop);
+                        ui.set_width(width);
+                        let chosen = add(ui);
+                        if theme.glass_active() {
+                            let rect = ui.min_rect().expand(f32::from(DIALOG_PADDING));
+                            glass::paint_floating(ui, theme, slot, rect, glass::DIALOG_RADIUS);
+                        }
+                        chosen
+                    })
+                    .inner
+            })
+            .inner;
+        (chosen, backdrop_response)
+    });
+    let (inner, backdrop) = shown.inner;
+    let escape = || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let dismissed = backdrop.clicked() || shown.response.should_close() || (is_top && !any_popup && escape());
+    ModalOutcome { inner, dismissed }
 }
 
 /// Показывает окно поверх всего приложения. `None`, пока пользователь ничего не выбрал;

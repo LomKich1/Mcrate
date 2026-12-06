@@ -21,7 +21,8 @@ use crate::single_instance::SingleInstance;
 use crate::theme::{Surface, Theme, glass, with_alpha};
 use crate::tray::Tray;
 use crate::ui::autoscroll::AutoScroll;
-use crate::ui::layout::{Bleed, Breakpoint};
+use crate::ui::column_resize;
+use crate::ui::layout::Bleed;
 use crate::ui::nav_history::{NavHistory, Place};
 use crate::ui::now_playing::NowPlayingState;
 use crate::ui::settings::SoonKind;
@@ -29,7 +30,7 @@ use crate::ui::transition::ViewTransition;
 use crate::ui::tray_menu::OpenTrayMenu;
 use crate::ui::window_layout::{
     EDGE, GLASS_PAGE_PAD, M3_CONTENT_INSET, PANE_HALF_GAP, RAIL_COMPACT_BELOW, bottom_inset, content_pane_rect, glass_page_rect,
-    glass_rail_rect, mini_bar_rect,
+    glass_rail_rect, mini_bar_rect, rail_target, side_panel_rect, side_panel_target,
 };
 use crate::{fonts, platform};
 
@@ -46,7 +47,6 @@ pub enum View {
     /// Один плейлист (какой именно, хранит `McrateApp::open_playlist`).
     CollectionPlaylist,
     CollectionDownloaded,
-    CollectionHistory,
     /// Экран автора (какой именно, хранит `McrateApp::open_artist`).
     Artist,
     /// Альбом или плейлист сервиса, из которого трек (какой именно, хранит `McrateApp::open_album`).
@@ -107,7 +107,6 @@ impl View {
                 | View::CollectionPlaylists
                 | View::CollectionPlaylist
                 | View::CollectionDownloaded
-                | View::CollectionHistory
                 | View::TrackCollection
                 | View::Library
         )
@@ -127,7 +126,6 @@ impl View {
             View::CollectionPlaylist => 5,
             View::CollectionDownloaded => 6,
             View::Library => 7,
-            View::CollectionHistory => 8,
             // Альбом и автор открываются из любого места, поэтому стоят после раздела: «вглубь» = вправо.
             View::TrackCollection => 9,
             View::Artist => 10,
@@ -152,6 +150,17 @@ impl View {
     }
 }
 
+/// Ширины боковых колонок окна в этом кадре: рейка слева и правая панель справа (обе анимируются).
+#[derive(Clone, Copy)]
+struct ShellWidths {
+    /// Ширина левой рейки (вместе с отступами).
+    rail: f32,
+    /// Рейка узкая: пункты только с иконками.
+    compact: bool,
+    /// Ширина правой колонки (вместе с отступами); 0, когда панели нет.
+    side: f32,
+}
+
 pub struct McrateApp {
     pub settings: GraphicsSettings,
     /// Общие настройки (язык, уведомления, качество звука...). Не влияют на тему.
@@ -166,6 +175,14 @@ pub struct McrateApp {
     /// Сколько пикселей снизу закрыто плавающей панелью плеера (0 вне Liquid Glass).
     /// Экраны добавляют столько пустого места в конец прокручиваемого содержимого.
     pub bottom_inset: f32,
+    /// Развёрнута ли карточка текста в правой панели («Предпросмотр трека» или «Текст»). Живёт только в интерфейсе.
+    pub(crate) side_lyrics_open: bool,
+    /// Что показывает правая панель: играющий трек или список (очередь, недавно прослушанное).
+    pub(crate) side_mode: crate::ui::side_panel::SidePanelMode,
+    /// Открыто ли окно «Об исполнителе» из правой панели.
+    pub(crate) side_artist_dialog: bool,
+    /// Открыто ли окно «Сведения» из правой панели.
+    pub(crate) side_credits_dialog: bool,
     /// Сколько отступа лежит между страницей и краями панели с каждой стороны (см. `Bleed`).
     /// Экраны растягивают прокрутку на это значение (`pane_scroll`), чтобы содержимое и полоса
     /// прокрутки доходили до краёв панели.
@@ -295,6 +312,10 @@ impl McrateApp {
             wallpaper_tex: None,
             test_backdrop: false,
             bottom_inset: 0.0,
+            side_lyrics_open: false,
+            side_mode: Default::default(),
+            side_artist_dialog: false,
+            side_credits_dialog: false,
             bleed: Bleed::default(),
             backdrop_error: None,
             gpu_backend,
@@ -351,7 +372,6 @@ impl McrateApp {
             View::CollectionPlaylists => self.collection_playlists_view(ui, theme),
             View::CollectionPlaylist => self.collection_playlist_view(ui, theme),
             View::CollectionDownloaded => self.collection_downloaded_view(ui, theme),
-            View::CollectionHistory => self.collection_history_view(ui, theme),
             View::Library => self.library_view(ui, theme),
             View::Artist => self.artist_view(ui, theme),
             View::TrackCollection => self.album_view(ui, theme),
@@ -421,12 +441,13 @@ impl McrateApp {
     /// Плотная раскладка Material 3 (и Liquid Glass с выключенным стеклом). Контентная
     /// поверхность занимает центральную область, а мини-плеер рисуется поверх неё отдельной
     /// плавающей карточкой — с той же геометрией, что и в Liquid Glass.
-    fn panel_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, full: Rect, rail_width: f32, compact: bool) {
+    fn panel_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, full: Rect, shell: ShellWidths) {
         theme.paint_background(ui, full);
+        let ShellWidths { rail: rail_width, compact, side } = shell;
 
         // Центральная поверхность заканчивается на том же нижнем inset, что и в Liquid Glass;
         // плеер лежит поверх неё отдельной карточкой.
-        let content_pane = content_pane_rect(full, rail_width);
+        let content_pane = content_pane_rect(full, rail_width, side);
         let bar = mini_bar_rect(content_pane, full.bottom());
         // Мини-плеер лежит поверх контентной поверхности, а не обрезает её.
         // Поэтому viewport продолжается до нижнего края Surface::Content (где меняется фон),
@@ -444,12 +465,20 @@ impl McrateApp {
                 theme.surface(ui, Surface::Rail, |ui| self.rail_view(ui, theme, compact));
             });
 
+        // Правая колонка: пустая панель-распорка отодвигает центральную поверхность на ширину `side`. Отступ `Margin`
+        // здесь не годится (он i8, до 127 px), а сама правая панель рисуется ниже в своём прямоугольнике, как стеклянная.
+        if side > 0.0 {
+            egui::Panel::right("side_spacer").frame(Frame::NONE).resizable(false).show_separator_line(false).exact_size(side).show(ui, |_| {});
+        }
+
         egui::CentralPanel::default()
             .frame(Frame::NONE.inner_margin(Margin { left: PANE_HALF_GAP as i8, right: EDGE as i8, top: EDGE as i8, bottom: EDGE as i8 }))
             .show(ui, |ui| {
                 theme.surface(ui, Surface::Content, |ui| self.screen(ui, theme));
             });
 
+        self.side_panel(ui, theme, side_panel_rect(full, side));
+        self.column_handles(ui, theme, full, (rail_width, side));
         self.floating_player_bar(ui, theme, bar, "bar_shield_m3");
     }
 
@@ -463,17 +492,18 @@ impl McrateApp {
         });
     }
 
-    /// Раскладка Liquid Glass. Слева рейка плавает над обоями; справа лежит плотная
-    /// контентная панель, а нижняя панель плеера преломляет содержимое под собой.
+    /// Раскладка Liquid Glass. Слева рейка и справа панель «Сейчас играет» плавают над обоями, между ними содержимое
+    /// без подложки, а нижняя панель плеера преломляет содержимое под собой.
     ///
     /// LiveBackdrop рисует страницу (обои + контент) за кадром. Поверх неё отдельно
     /// размещаются стеклянные контролы. Между рейкой и контентом оставлен просвет,
     /// чтобы поверхности не сливались в одну большую плиту.
-    fn glass_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, full: Rect, rail_width: f32, compact: bool) {
-        // Рейка плавает слева, плотная контентная панель справа, а плеер плавает только внутри
-        // центральной области: не заходит под рейку и по центру совпадает с центром контента.
+    fn glass_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, full: Rect, shell: ShellWidths) {
+        // Стеклянные только рейка слева и правая панель; содержимое между ними лежит прямо на обоях, без подложки.
+        // Плеер плавает только внутри центральной области: не заходит под рейку и по центру совпадает с центром контента.
+        let ShellWidths { rail: rail_width, compact, side } = shell;
         let rail = glass_rail_rect(full, rail_width);
-        let content_pane = content_pane_rect(full, rail_width);
+        let content_pane = content_pane_rect(full, rail_width, side);
         let bar = mini_bar_rect(content_pane, full.bottom());
         let inner = glass_page_rect(content_pane);
         // Снизу отступа нет: страница доходит до низа панели, а над ней лежит плеер.
@@ -483,6 +513,8 @@ impl McrateApp {
 
         // Раскладку карточек «Сейчас играет» заново пишет страница ниже (в обоих её проходах).
         self.np.layout = None;
+        // Поля поиска страница заказывает заново (в обоих проходах), поля прошлого кадра не нужны.
+        self.clear_search_glass_slots(ui);
 
         let live = self.glass.live_backdrop().clone(); // дёшево: клоны делят один закадровый контекст
         let style = ui.style().clone(); // закадровый контекст не знает нашу тему: стиль передаём сами
@@ -503,7 +535,6 @@ impl McrateApp {
             if theme.pane_fill() == PaneFill::Solid {
                 glass::paint_wallpaper(page.painter(), full, tex, theme.palette.surface, translucent);
             }
-            glass::paint_pane(theme, page.painter(), content_pane);
             page.scope_builder(UiBuilder::new().max_rect(inner), |ui| self.screen(ui, theme));
         });
 
@@ -511,13 +542,30 @@ impl McrateApp {
         // Рисуются до рейки и плеера, чтобы те оставались поверх.
         self.now_playing_glass_cards(ui, theme);
 
+        // Поля поиска тоже стеклянные и лежат над страницей: стекло преломляет уходящие под него треки. Страница сама
+        // стекло не получает (она не может преломлять себя), поэтому поля рисуются здесь, до рейки и плеера.
+        self.search_glass_overlays(ui, theme);
+        self.tab_glass_overlays(ui, theme);
+
         // Стекло. Прозрачный «щит» (Sense::click_and_drag) идёт до содержимого и не даёт кликам
         // и прокрутке проваливаться в список, который лежит под панелью.
         ui.scope_builder(UiBuilder::new().max_rect(rail), |ui| {
             ui.interact(rail, egui::Id::unique("rail_shield"), Sense::click_and_drag());
             theme.surface(ui, Surface::Rail, |ui| self.rail_view(ui, theme, compact));
         });
+        self.side_panel(ui, theme, side_panel_rect(full, side));
+        self.column_handles(ui, theme, full, (rail_width, side));
         self.floating_player_bar(ui, theme, bar, "bar_shield");
+    }
+
+    /// Ширина правой колонки в этом кадре. Цель даёт `side_panel_target` (панель есть в окне любой ширины), а на экране «Сейчас
+    /// играет» она всегда 0: там то же самое уже занимает всю страницу. К цели колонка едет так же, как рейка
+    /// (`column_resize::follow`); при «уменьшить анимацию» и пока колонку тянут мышью встаёт на место сразу.
+    /// `rail_target`: целевая ширина рейки, от неё зависит, сколько места остаётся панели.
+    fn side_panel_width(&self, ctx: &egui::Context, window_width: f32, rail_target: f32) -> f32 {
+        let target =
+            if self.view == View::NowPlaying { 0.0 } else { side_panel_target(window_width, rail_target, self.prefs.side_panel_width) };
+        column_resize::follow(ctx, "side_panel_width", target, self.theme.settings.reduce_motion)
     }
 
     /// Текущий экран (или два экрана во время анимации перехода, см. ui/transition.rs).
@@ -678,23 +726,29 @@ impl eframe::App for McrateApp {
         let full = ui.max_rect();
         // Размерный класс окна определяет целевую ширину. Сам переход между ширинами
         // анимируется, чтобы навигация не сдвигала весь контент скачком при resize.
-        let bp = Breakpoint::from_width(full.width());
-        let rail_width = ctx.animate_value_with_time(egui::Id::unique("navigation_width"), bp.rail_width(), 0.18);
+        // Без выбора пользователя ширину рейки задаёт размерный класс окна; иначе её тянут ручкой (`column_resize`).
+        let rail_goal = rail_target(full.width(), self.prefs.rail_width);
+        let rail_width = column_resize::follow(&ctx, "navigation_width", rail_goal, false);
         // Подписи проявляются ближе к окончанию раскрытия панели, когда для них уже есть место.
         let compact = rail_width < RAIL_COMPACT_BELOW;
 
+        let side = self.side_panel_width(&ctx, full.width(), rail_goal);
+        let shell = ShellWidths { rail: rail_width, compact, side };
+
         if theme.glass_active() {
-            self.glass_layout(ui, &theme, full, rail_width, compact);
+            self.glass_layout(ui, &theme, full, shell);
         } else {
             // Рамка Surface::Content (material3.rs) даёт 20 px со всех сторон.
             self.bleed = Bleed::same(M3_CONTENT_INSET);
-            self.panel_layout(ui, &theme, full, rail_width, compact);
+            self.panel_layout(ui, &theme, full, shell);
         }
 
         self.show_track_menu(&ctx, &theme);
+        self.show_side_artist_dialog(&ctx, &theme);
+        self.show_side_credits_dialog(&ctx, &theme);
         crate::ui::thanos::paint(&ctx, self.frame_time);
         self.finish_thanos_removals(&ctx, self.frame_time);
-        let bar = mini_bar_rect(content_pane_rect(full, rail_width), full.bottom());
+        let bar = mini_bar_rect(content_pane_rect(full, rail_width, side), full.bottom());
         self.show_toast(&ctx, &theme, bar);
         self.show_robot_token_dialog(&ctx, &theme);
         self.show_playlist_dialog(&ctx, &theme);

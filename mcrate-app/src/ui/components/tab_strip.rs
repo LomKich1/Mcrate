@@ -1,12 +1,14 @@
 //! Полоса вкладок с одним скользящим индикатором: «Все / Популярные / Альбомы» на экране автора
 //! и «Все / SoundCloud / Spotify / …» в выборе сервиса для поиска. Один блок на оба места, чтобы вкладки выглядели одинаково.
 
-use egui::{Align2, CursorIcon, FontId, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Align2, Context, CursorIcon, FontId, Id, Layout, Rect, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 
-use crate::theme::{TextRole, Theme};
+use crate::theme::{TextRole, Theme, glass};
 
 /// Высота полосы вкладок, px.
-const TAB_HEIGHT: f32 = 42.0;
+pub(in crate::ui) const TAB_HEIGHT: f32 = 42.0;
+/// Отступ выбранной «таблетки» от краёв стеклянной капсулы, px.
+const CAPSULE_PILL_INSET: f32 = 4.0;
 /// Расстояние между вкладками, px.
 const TAB_GAP: f32 = 4.0;
 /// Скругление области ripple вкладки, px.
@@ -23,6 +25,14 @@ const TAB_INDICATOR_BOTTOM: f32 = 1.0;
 const TAB_ANIMATION_SECONDS: f64 = 0.17;
 /// Боковой запас текста вкладки, px: по нему считаем ширину вкладки из длины подписи.
 const TAB_TEXT_PADDING: f32 = 18.0;
+
+/// Вид полосы вкладок: обычное подчёркивание или стеклянная капсула для поиска.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabLook {
+    Underline,
+    /// Капсула из настоящего стекла без фона (вкладки над колонкой треков).
+    ClearCapsule,
+}
 
 /// Анимация индикатора: прямоугольники позволяют плавно менять и положение, и ширину линии.
 #[derive(Clone, Copy)]
@@ -59,13 +69,51 @@ impl<'a> Tab<'a> {
 /// Рисует полосу вкладок и возвращает номер вкладки, по которой щёлкнули (не выбранной).
 /// `salt` различает индикаторы разных полос на одном экране.
 pub(in crate::ui) fn tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
+    tab_strip_with_look(ui, theme, (salt, TabLook::Underline, false), tabs, selected)
+}
+
+/// Полоса вкладок выбора сервиса по центру доступной ширины (над колонкой треков). В Liquid Glass — общая прозрачная
+/// капсула с подсвеченной выбранной вкладкой.
+fn search_tab_strip_centered(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
+    tab_strip_with_look(ui, theme, (salt, TabLook::ClearCapsule, true), tabs, selected)
+}
+
+/// Material 3: полоса по центру, закреплённая поверх прокрутки. «Щит» под вкладками не даёт щелчкам в промежутках
+/// между ними достаться строкам списка, лежащим ниже. Фона у полосы нет.
+pub(in crate::ui) fn floating_tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
+    let shield = centered_strip_rect(ui, ui.available_rect_before_wrap(), tabs);
+    ui.interact(shield, ui.id().with((salt, "shield")), Sense::click_and_drag());
+    search_tab_strip_centered(ui, theme, salt, tabs, selected)
+}
+
+/// Где стоит полоса по центру `area`: от левого края первой вкладки до правого края последней.
+fn centered_strip_rect(ui: &Ui, area: Rect, tabs: &[Tab]) -> Rect {
+    let total = tabs_total_width(ui, tabs);
+    let left = area.left() + ((area.width() - total) * 0.5).max(0.0);
+    Rect::from_min_size(pos2(left, area.top()), vec2(total, TAB_HEIGHT))
+}
+
+/// Полная ширина полосы с учётом промежутков между вкладками.
+fn tabs_total_width(ui: &Ui, tabs: &[Tab]) -> f32 {
+    let widths: f32 = tabs.iter().map(|tab| tab.width).sum();
+    widths + tabs.len().saturating_sub(1) as f32 * (TAB_GAP + ui.spacing().item_spacing.x)
+}
+
+/// Общая отрисовка полос. В Material 3 оба варианта остаются обычными подчёркнутыми вкладками.
+fn tab_strip_with_look(ui: &mut Ui, theme: &Theme, (salt, look, centered): (&str, TabLook, bool), tabs: &[Tab], selected: usize) -> Option<usize> {
     if tabs.is_empty() {
         return None;
     }
+    let look = if theme.glass_active() { look } else { TabLook::Underline };
     let selected = selected.min(tabs.len() - 1);
     let mut rects = vec![Rect::NOTHING; tabs.len()];
     let mut clicked_index = None;
+    // Резервируем слой до текста вкладок, чтобы контур капсулы оказался под ними.
+    let glass_slot = (look == TabLook::ClearCapsule).then(|| ui.painter().add(Shape::Noop));
     ui.horizontal(|ui| {
+        if centered {
+            ui.add_space(((ui.available_width() - tabs_total_width(ui, tabs)) * 0.5).max(0.0));
+        }
         for (index, tab) in tabs.iter().enumerate() {
             let (rect, response) = ui.allocate_exact_size(vec2(tab.width, TAB_HEIGHT), Sense::click());
             rects[index] = rect;
@@ -85,12 +133,18 @@ pub(in crate::ui) fn tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[T
             }
         }
     });
-    paint_indicator(ui, theme, salt, &rects, selected, clicked_index);
+    if let Some(slot) = glass_slot {
+        let strip = Rect::from_min_max(rects[0].min, rects[rects.len() - 1].max);
+        let radius = strip.height() * 0.5;
+        let backing = glass::clear_glass(ui, theme, strip, radius);
+        ui.painter().set(slot, backing);
+    }
+    paint_indicator(ui, theme, (salt, look), &rects, (selected, clicked_index));
     clicked_index
 }
 
-/// Индикатор под выбранной вкладкой: скользит к новой вкладке после щелчка (без анимации при «уменьшении движения»).
-fn paint_indicator(ui: &mut Ui, theme: &Theme, salt: &str, rects: &[Rect], selected: usize, clicked: Option<usize>) {
+/// Индикатор выбранной вкладки: скользит к новой вкладке после щелчка (без анимации при «уменьшении движения»).
+fn paint_indicator(ui: &mut Ui, theme: &Theme, (salt, look): (&str, TabLook), rects: &[Rect], (selected, clicked): (usize, Option<usize>)) {
     let id: Id = ui.scope_id().with(salt);
     let now = ui.input(|input| input.time);
     let mut animation = ui.ctx().data_mut(|data| data.get_temp::<TabIndicatorAnimation>(id));
@@ -99,7 +153,7 @@ fn paint_indicator(ui: &mut Ui, theme: &Theme, salt: &str, rects: &[Rect], selec
         ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
     }
 
-    let mut indicator = tab_indicator_rect(rects[selected]);
+    let mut indicator = tab_indicator_rect(rects[selected], look);
     if let Some(state) = animation {
         let progress = ((now - state.started_at) / TAB_ANIMATION_SECONDS).clamp(0.0, 1.0) as f32;
         indicator = interpolate_rect(state.from, state.to, ease_in_out(progress));
@@ -111,7 +165,7 @@ fn paint_indicator(ui: &mut Ui, theme: &Theme, salt: &str, rects: &[Rect], selec
     }
 
     if let Some(index) = clicked {
-        let destination = tab_indicator_rect(rects[index]);
+        let destination = tab_indicator_rect(rects[index], look);
         if theme.settings.reduce_motion {
             ui.ctx().data_mut(|data| data.remove_temp::<TabIndicatorAnimation>(id));
         } else {
@@ -122,13 +176,20 @@ fn paint_indicator(ui: &mut Ui, theme: &Theme, salt: &str, rects: &[Rect], selec
         }
     }
 
+    if look == TabLook::ClearCapsule {
+        ui.painter().rect_filled(indicator, indicator.height() * 0.5, theme.hover_lift(1.0));
+        return;
+    }
     let color = if theme.glass_active() { theme.palette.on_surface } else { theme.palette.primary };
     let width = if theme.glass_active() { GLASS_TAB_INDICATOR_STROKE } else { TAB_INDICATOR_STROKE };
     ui.painter().line_segment([indicator.min, indicator.max], Stroke::new(width, color));
 }
 
-/// Прямоугольник линии под названием вкладки.
-fn tab_indicator_rect(tab: Rect) -> Rect {
+/// Прямоугольник индикатора: линия под вкладкой или подсветка-«таблетка» внутри капсулы.
+fn tab_indicator_rect(tab: Rect, look: TabLook) -> Rect {
+    if look == TabLook::ClearCapsule {
+        return tab.shrink(CAPSULE_PILL_INSET);
+    }
     let y = tab.bottom() - TAB_INDICATOR_BOTTOM;
     Rect::from_min_max(pos2(tab.left() + TAB_INDICATOR_INSET, y), pos2(tab.right() - TAB_INDICATOR_INSET, y))
 }
@@ -155,4 +216,104 @@ fn paint_tab_material3(ui: &Ui, theme: &Theme, response: &egui::Response, rect: 
     let color = if active || response.hovered() { theme.palette.on_surface } else { theme.palette.on_surface_variant };
     crate::ui::ripple::state_layer(ui, theme, ui.painter(), response, rect, TAB_RIPPLE_RADIUS);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(theme.text_size(TextRole::TitleMedium)), color);
+}
+
+/// Какую полосу вкладок нарисовал оверлей: по ней он знает, кому передать щелчок.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::ui) enum TabsField {
+    /// Сервисы на экране «Понравившиеся» (`McrateApp::liked_scope_pick`).
+    LikedScope,
+    /// Сервисы в поиске главной (`McrateApp::pick_home_scope`).
+    HomeScope,
+}
+
+impl TabsField {
+    /// Ключ индикатора: у разных полос на одном экране он разный.
+    fn salt(self) -> &'static str {
+        match self {
+            Self::LikedScope => "liked_scope_indicator",
+            Self::HomeScope => "home_scope_indicator",
+        }
+    }
+}
+
+/// Закреплённая полоса вкладок, которую страница заказала в этом кадре (см. `search_glass`: страница не может
+/// преломлять саму себя, поэтому стеклянную полосу рисует оверлей поверх неё).
+#[derive(Clone)]
+pub(in crate::ui) struct GlassTabsSlot {
+    /// Сама капсула: от левого края первой вкладки до правого края последней.
+    pub rect: Rect,
+    pub field: TabsField,
+    /// Подпись и ширина каждой вкладки.
+    pub tabs: Vec<(String, f32)>,
+    pub selected: usize,
+    /// Расстояние между соседними вкладками, px (с учётом промежутка `Ui`): считает страница, чтобы оверлей не гадал.
+    pub gap: f32,
+    /// Прозрачность слоя страницы при смене экрана.
+    pub opacity: f32,
+}
+
+/// Страница: резервирует место под закреплённую стеклянную полосу и запоминает её. Полоса стоит по центру доступной ширины.
+pub(in crate::ui) fn pinned_tab_strip(ui: &mut Ui, field: TabsField, tabs: &[Tab], selected: usize) {
+    if tabs.is_empty() {
+        return;
+    }
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), TAB_HEIGHT), Sense::hover());
+    let slot = GlassTabsSlot {
+        rect: centered_strip_rect(ui, area, tabs),
+        field,
+        tabs: tabs.iter().map(|tab| (tab.label.to_owned(), tab.width)).collect(),
+        selected: selected.min(tabs.len() - 1),
+        gap: TAB_GAP + ui.spacing().item_spacing.x,
+        opacity: ui.opacity(),
+    };
+    ui.ctx().data_mut(|d| {
+        let slots = d.get_temp_mut_or_default::<Vec<GlassTabsSlot>>(Id::NULL);
+        // Два слоя перехода с одной полосой: побеждает заказавший позже (приходящий экран).
+        slots.retain(|s| s.field != slot.field);
+        slots.push(slot);
+    });
+}
+
+/// Забывает полосы прошлого кадра. Вызывать до страницы.
+pub(in crate::ui) fn clear_tab_slots(ctx: &Context) {
+    ctx.data_mut(|d| d.remove_temp::<Vec<GlassTabsSlot>>(Id::NULL));
+}
+
+/// Забирает полосы, которые страница заказала в этом кадре.
+pub(in crate::ui) fn take_tab_slots(ctx: &Context) -> Vec<GlassTabsSlot> {
+    ctx.data_mut(|d| d.remove_temp::<Vec<GlassTabsSlot>>(Id::NULL)).unwrap_or_default()
+}
+
+/// Оверлей: стеклянная капсула без фона, вкладки и скользящая «таблетка» выбранной. «Щит» стоит до содержимого, чтобы клики
+/// и прокрутка не проваливались в список под полосой. Возвращает номер вкладки, по которой щёлкнули (не выбранной).
+pub(in crate::ui) fn paint_glass_tab_strip(ui: &mut Ui, theme: &Theme, slot: &GlassTabsSlot) -> Option<usize> {
+    let rect = slot.rect;
+    let salt = slot.field.salt();
+    // `new_child`: полоса лежит над страницей и в раскладку не входит.
+    let mut host = ui.new_child(UiBuilder::new().id_salt(("glass_tabs", salt)).max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+    host.set_opacity(slot.opacity);
+    let ui = &mut host;
+
+    ui.interact(rect, ui.id().with("shield"), Sense::click_and_drag());
+    ui.painter().add(glass::clear_glass(ui, theme, rect, rect.height() * 0.5));
+
+    let mut rects = Vec::with_capacity(slot.tabs.len());
+    let mut x = rect.left();
+    for (_, width) in &slot.tabs {
+        rects.push(Rect::from_min_size(pos2(x, rect.top()), vec2(*width, TAB_HEIGHT)));
+        x += width + slot.gap;
+    }
+    let mut clicked = None;
+    for (index, ((label, _), tab_rect)) in slot.tabs.iter().zip(&rects).enumerate() {
+        let response = ui.interact(*tab_rect, ui.id().with(("tab", index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let active = index == slot.selected;
+        paint_tab_glass(ui, theme, &response, *tab_rect, label, active);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
+        if response.clicked() && !active {
+            clicked = Some(index);
+        }
+    }
+    paint_indicator(ui, theme, (salt, TabLook::ClearCapsule), &rects, (slot.selected, clicked));
+    clicked
 }
