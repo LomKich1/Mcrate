@@ -125,6 +125,12 @@ impl Theme {
         self.settings.window_backdrop != WindowBackdrop::Off
     }
 
+    /// Сплошной цвет фона окна, если за панелями нет ни стекла, ни Mica/Acrylic. Только тогда углы скруглённого среза
+    /// (`ui::rounded_clip`) можно закрыть заглушками этого цвета: сквозь прозрачный фон они были бы видны тёмными квадратами.
+    pub fn flat_backdrop(&self) -> Option<Color32> {
+        (!self.glass_active() && !self.window_backdrop_active()).then_some(self.palette.surface)
+    }
+
     /// Какой фон у центральной панели на самом деле. Без Mica/Acrylic всегда обычный: иначе сквозь окно был бы
     /// виден рабочий стол без размытия, и текст не читался бы.
     pub fn pane_fill(&self) -> PaneFill {

@@ -20,6 +20,7 @@
 //! композиция загружается обычным путём только после конца текущей. Онлайн-предзагрузка идёт в
 //! отдельном слоте (`preload_request`) и не мешает загрузке текущего трека.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,8 @@ use crate::{AudioError, AudioPlayer, PlayQueue, RepeatMode};
 
 /// Сколько последних скачанных онлайн-треков хранить в кэше (остальные удаляются).
 const MAX_CACHED_TRACKS: usize = 200;
+/// Сколько ближайших треков очереди попадает в снимок состояния (для списка «Очередь» в правой панели).
+const UPCOMING_LIMIT: usize = 100;
 
 /// Сколько байт должно быть скачано, чтобы начать играть, не дожидаясь конца: 128 КБ это
 /// около 6 с звука AAC 160 кбит/с (на интернете от ~25 КБ/с докачка успевает за воспроизведением).
@@ -68,6 +71,8 @@ enum Command {
     SetQueueStore(QueueStore),
     TogglePause,
     Next,
+    /// Перейти к `n`-му из ближайших треков очереди (0 = следующий) и сыграть его.
+    PlayUpcoming(usize),
     Prev,
     Seek(Duration),
     SetVolume(f32),
@@ -168,6 +173,9 @@ pub struct PlaybackState {
     /// Трек, который сыграет следующим (с учётом перемешивания и повтора); `None`, если очередь кончается. Показывается в
     /// блоке «Далее в очереди» правой панели. Копия одного трека, поэтому снимок остаётся дешёвым.
     pub next: Option<Track>,
+    /// Ближайшие треки после текущего в порядке проигрывания (не больше `UPCOMING_LIMIT`) для списка «Очередь». `Arc`, чтобы
+    /// снимок оставался дешёвым: список пересобирается, только когда очередь изменилась, а не при каждом обновлении.
+    pub upcoming: Arc<Vec<Track>>,
     /// Доля скачанного 0.0..=1.0, пока трек докачивается во время игры (для полосы «буфер»
     /// на прогресс-баре). None = докачивать нечего (трек скачан целиком, локальный или ничего не играет)
     /// либо долю не удалось посчитать.
@@ -193,6 +201,7 @@ impl PlaybackState {
             queue_index: 0,
             queue_len: 0,
             next: None,
+            upcoming: Arc::default(),
             download_progress: None,
             normalization_gain: 1.0,
             crossfading: false,
@@ -351,6 +360,7 @@ impl PlaybackEngine {
                 downloads: worker_downloads,
                 commands_tx: worker_tx,
                 queue: PlayQueue::new(),
+                upcoming_cache: RefCell::new((u64::MAX, Arc::default())),
                 state: thread_state,
                 events: evt_tx,
                 volume: 1.0,
@@ -418,6 +428,10 @@ impl PlaybackEngine {
     }
     pub fn toggle_pause(&self) {
         self.send(Command::TogglePause);
+    }
+    /// Перейти к `offset`-му из ближайших треков (`PlaybackState::upcoming`, 0 = следующий) и сыграть его.
+    pub fn play_upcoming(&self, offset: usize) {
+        self.send(Command::PlayUpcoming(offset));
     }
     pub fn next(&self) {
         self.send(Command::Next);
@@ -582,6 +596,8 @@ struct Worker {
     downloads: DownloadStore,
     commands_tx: mpsc::Sender<Command>, // для ответов фоновых задач самому себе
     queue: PlayQueue<Track>,
+    /// Список `PlaybackState::upcoming` с номером изменения очереди, для которого он собран (пересобираем только при смене).
+    upcoming_cache: RefCell<(u64, Arc<Vec<Track>>)>,
     state: Arc<Mutex<PlaybackState>>,
     events: mpsc::Sender<PlaybackEvent>,
     volume: f32,
@@ -692,6 +708,11 @@ impl Worker {
             }
             Command::Next => {
                 if self.queue.next().is_some() {
+                    self.play_current();
+                }
+            }
+            Command::PlayUpcoming(offset) => {
+                if self.queue.jump_to_upcoming(offset).is_some() {
                     self.play_current();
                 }
             }
@@ -1470,6 +1491,17 @@ impl Worker {
         self.emit(PlaybackEvent::TrackChanged(None));
     }
 
+    /// Ближайшие треки для снимка состояния. Собирается заново, только когда изменилась очередь (`revision`), иначе отдаётся
+    /// прежний общий список: снимок публикуется примерно раз в 100 мс, а копировать до сотни треков так часто незачем.
+    fn upcoming_list(&self) -> Arc<Vec<Track>> {
+        let revision = self.queue.revision();
+        let mut cache = self.upcoming_cache.borrow_mut();
+        if cache.0 != revision {
+            *cache = (revision, Arc::new(self.queue.upcoming(UPCOMING_LIMIT).into_iter().cloned().collect()));
+        }
+        Arc::clone(&cache.1)
+    }
+
     fn publish_state(&self) {
         let snapshot = PlaybackState {
             // Пока грузится, показываем грузящийся трек, чтобы UI мог нарисовать его название
@@ -1490,6 +1522,7 @@ impl Worker {
             queue_index: self.queue.index(),
             queue_len: self.queue.len(),
             next: self.queue.peek_next().cloned(),
+            upcoming: self.upcoming_list(),
             download_progress: self.stream_progress.as_ref().filter(|p| !p.is_finished()).and_then(|p| p.fraction()),
             normalization_gain: self.player.gain(), // то, что реально применено к звуку
             crossfading: self.player.is_crossfading(),
@@ -2281,9 +2314,11 @@ mod tests {
 
         play_queue_paused(&mut fx, &["a", "b"]);
         assert_eq!(fx.engine.state().next.map(|t| t.id), Some("b".to_string()));
+        assert_eq!(fx.engine.state().upcoming.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
         fx.engine.next();
         assert!(fx.wait_for(3000, is_started("b")), "второй трек не стартовал");
         assert!(fx.engine.state().next.is_none(), "после последнего трека следующего нет");
+        assert!(fx.engine.state().upcoming.is_empty());
     }
 
     #[test]

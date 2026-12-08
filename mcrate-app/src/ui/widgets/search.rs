@@ -196,7 +196,7 @@ fn m3_clear_button(ui: &mut Ui, theme: &Theme, rect: Rect, hint: &str, value: &m
         value.clear();
     }
     clear_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Очистить поиск"));
-    clear_resp.on_hover_text("Очистить поиск");
+    crate::ui::tooltip::tip(clear_resp, theme, "Очистить поиск");
 }
 
 /// Обводка поля поиска Material 3: толще и ярче при фокусе, тонкая при наведении, без обводки в покое.

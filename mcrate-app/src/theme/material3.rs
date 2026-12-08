@@ -21,7 +21,9 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
 
     let (fill, margin, stroke) = match role {
         // Навигация сливается с фоном (как в проводнике Windows 11); правая панель стоит на таком же фоне.
-        Surface::Rail | Surface::SidePanel => (Color32::TRANSPARENT, Margin::symmetric(12, 14), Stroke::NONE),
+        Surface::Rail => (Color32::TRANSPARENT, Margin::symmetric(12, 14), Stroke::NONE),
+        // Без нижнего поля: у панели нет своей подложки, и поле выглядело бы так, будто она кончается выше контентной.
+        Surface::SidePanel => (Color32::TRANSPARENT, Margin { left: 12, right: 12, top: 14, bottom: 0 }, Stroke::NONE),
         Surface::Content => {
             let fill = theme.pane_color(p.surface_container_low, p.surface_container_low);
             (fill, Margin::same(20), Stroke::NONE)

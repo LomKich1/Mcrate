@@ -55,6 +55,7 @@ impl Controller {
         self.now = None;
         self.queue = QueueView { shuffle: false, repeat: RepeatMode::Off, len: 0, index: 0 };
         self.next_track = None;
+        self.upcoming = Default::default();
         self.status = None;
         self.download_status = None;
         self.play_error = None;

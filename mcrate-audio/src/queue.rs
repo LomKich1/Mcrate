@@ -206,6 +206,24 @@ impl<T> PlayQueue<T> {
         if self.repeat == RepeatMode::One { self.current() } else { self.next() }
     }
 
+    /// Ближайшие `limit` элементов после текущего в порядке проигрывания (с учётом перемешивания), не двигая очередь.
+    /// Без перехода по кругу: при повторе All список кончается на последнем элементе. Нужен интерфейсу для списка «Очередь».
+    pub fn upcoming(&self, limit: usize) -> Vec<&T> {
+        self.order.iter().skip(self.pos + 1).take(limit).filter_map(|&i| self.items.get(i)).collect()
+    }
+
+    /// Перейти к `offset`-му элементу из `upcoming` (0 = следующий) и сделать его текущим. `None`, если такого нет:
+    /// очередь остаётся как была.
+    pub fn jump_to_upcoming(&mut self, offset: usize) -> Option<&T> {
+        let target = self.pos.checked_add(1)?.checked_add(offset)?;
+        if target >= self.order.len() {
+            return None;
+        }
+        self.pos = target;
+        self.revision += 1;
+        self.current()
+    }
+
     /// Что сыграет ПОСЛЕ естественного конца текущего трека, не двигая очередь.
     /// Это ровно то, что вернул бы `track_finished()`: при повторе One тот же трек,
     /// иначе следующий; в конце очереди при повторе Off `None`.
@@ -396,6 +414,37 @@ mod tests {
         q.set_shuffle(false);
         assert_eq!(q.current(), Some(&cur));
         assert_eq!(q.next(), (cur < 5).then_some(&(cur + 1))); // следом идёт соседний по номеру
+    }
+
+    #[test]
+    fn upcoming_lists_what_next_would_play_without_moving() {
+        for shuffle in [false, true] {
+            let mut queue = PlayQueue::with_seed(7);
+            queue.set((0..6).collect(), 2);
+            queue.set_shuffle(shuffle);
+            let (index, revision) = (queue.index(), queue.revision());
+            let listed: Vec<i32> = queue.upcoming(10).into_iter().copied().collect();
+            assert_eq!((queue.index(), queue.revision()), (index, revision), "список очередь не двигает");
+            assert_eq!(listed.len(), 5 - index);
+            let walked: Vec<i32> = std::iter::from_fn(|| queue.next().copied()).collect();
+            assert_eq!(listed, walked, "shuffle {shuffle}: список совпадает с тем, что сыграет «следующий»");
+        }
+        let mut queue = queue_of(5);
+        assert_eq!(queue.upcoming(2).len(), 2, "список обрезается по `limit`");
+        queue.set(Vec::new(), 0);
+        assert!(queue.upcoming(5).is_empty());
+    }
+
+    #[test]
+    fn jump_to_upcoming_makes_that_item_current() {
+        let mut queue = queue_of(5); // 1 2 3 4 5, играет 1
+        assert_eq!(queue.jump_to_upcoming(2).copied(), Some(4));
+        assert_eq!(queue.current().copied(), Some(4));
+        assert_eq!(queue.upcoming(5).into_iter().copied().collect::<Vec<_>>(), [5]);
+        let revision = queue.revision();
+        assert!(queue.jump_to_upcoming(1).is_none(), "за концом очереди перехода нет");
+        assert_eq!((queue.current().copied(), queue.revision()), (Some(4), revision), "неудачный переход ничего не меняет");
+        assert!(PlayQueue::<i32>::new().jump_to_upcoming(0).is_none());
     }
 
     #[test]

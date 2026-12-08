@@ -1,9 +1,9 @@
 //! Левая навигация.
 
-use egui::{Align, Layout, Rect, Response, RichText, Sense, Shape, Ui, Vec2, layers::ShapeIdx, pos2, vec2};
+use egui::{Align, Layout, Rect, Response, Shape, Ui, Vec2, layers::ShapeIdx, pos2, vec2};
 
 use super::anim::spring_step;
-use super::widgets::{COMPACT_ITEM_DIAMETER, IconButton, NavItem, cover_tile, icon_button, nav_item, press_rect};
+use super::widgets::{COMPACT_ITEM_DIAMETER, IconButton, NavItem, icon_button, nav_item, press_rect};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
@@ -67,29 +67,20 @@ impl McrateApp {
     }
 }
 
-/// Верх рейки: кнопка настроек (шестерёнка) стоит рядом со значком приложения. Возвращает true, если её нажали.
+/// Верх рейки: только кнопка настроек (шестерёнка). Возвращает true, если её нажали.
 fn rail_header(ui: &mut Ui, theme: &Theme, compact: bool, settings_active: bool) -> bool {
-    let mut open_settings = false;
+    let button = IconButton::new(Icon::Settings, 40.0, "Настройки").active(settings_active);
     if compact {
-        // Узкая панель: шестерёнка, под ней значок приложения по центру.
-        ui.vertical_centered(|ui| {
-            open_settings = icon_button(ui, theme, IconButton::new(Icon::Settings, 40.0, "Настройки").active(settings_active)).clicked();
-            ui.add_space(4.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-            cover_tile(ui, theme, rect, "mcrate", 13.0);
-        });
+        // Узкая панель: шестерёнка по центру.
+        ui.vertical_centered(|ui| icon_button(ui, theme, button).clicked()).inner
     } else {
         let row_w = ui.available_width();
         ui.allocate_ui_with_layout(vec2(row_w, 44.0), Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(2.0);
-            open_settings = icon_button(ui, theme, IconButton::new(Icon::Settings, 40.0, "Настройки").active(settings_active)).clicked();
-            ui.add_space(2.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-            cover_tile(ui, theme, rect, "mcrate", 12.0);
-            ui.label(RichText::new("Mcrate").size(22.0).strong());
-        });
+            icon_button(ui, theme, button).clicked()
+        })
+        .inner
     }
-    open_settings
 }
 
 /// Рисует пилюлю выбранного пункта в слоте `pill_slot` (он зарезервирован под пунктами) и двигает её пружиной.

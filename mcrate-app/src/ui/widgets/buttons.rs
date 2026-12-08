@@ -79,7 +79,7 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
     };
     let scale = visual_rect.width() / response.rect.width().max(1.0);
     icons::paint_scaled(theme, ui.painter(), icon, visual_rect.center(), (diameter * 0.58, scale), foreground);
-    response.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand)
+    crate::ui::tooltip::tip(response, theme, tip).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Содержимое и размер pill-кнопки, уже посчитанные `pill_button`.
@@ -140,7 +140,7 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
         glyph_center.x += 1.2;
     }
     icons::paint_scaled(theme, ui.painter(), icon, glyph_center, (diameter * 0.6, scale), fg);
-    let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = crate::ui::tooltip::tip(resp, theme, tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
 }

@@ -217,7 +217,7 @@ impl McrateApp {
                 let current = self.ctl.now.as_ref().map(|track| (track.id.clone(), track.provider));
                 let playing = self.ctl.is_playing();
                 split_page(ui, Align::Min, 18.0, |ui, page| {
-                    let bleed = bleed_under_header(ui, self.bleed.below_header(), header);
+                    let bleed = bleed_under_header(ui, self.bleed, header);
                     clicked = self.track_collection_narrow_page(ui, theme, page, bleed, (count, current.as_ref(), playing), kind);
                 });
             }
@@ -683,7 +683,7 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
     if !active && pressed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs_f32(BUTTON_PRESS_SECS)) {
         ui.ctx().data_mut(|data| data.insert_temp(animation_id, Option::<Instant>::None));
     }
-    response.on_hover_text(if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
+    crate::ui::tooltip::tip(response, theme, if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
 }
 
 /// Кнопки «Перемешать» и «Слушать». Под обложкой (`cover`) делят её ширину пополам: левая граница первой совпадает

@@ -57,10 +57,9 @@ fn cache_of(ctx: &Context) -> TextureCache {
     caches.entry(key).or_default().clone()
 }
 
-/// Рисует картинку обложки трека в `rect` с заданными радиусами углов.
-/// `false`, если картинки (пока) нет: вызывающий рисует заглушку.
-pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: CornerRadius) -> bool {
-    let Some(hub) = HUB.get() else { return false };
+/// Текстура обложки трека для `rect`. `None`, если картинки (пока) нет: вызывающий рисует заглушку.
+fn track_texture(ui: &Ui, rect: Rect, track: &Track) -> Option<TextureId> {
+    let hub = HUB.get()?;
     let ctx = ui.ctx();
     let size = CoverSize::for_pixels(rect.width().max(rect.height()) * ctx.pixels_per_point());
     let image = match hub.get(track, size) {
@@ -69,9 +68,25 @@ pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: Corn
         _ if size == CoverSize::Large => hub.peek(track, CoverSize::Small),
         _ => None,
     };
-    let Some(image) = image else { return false };
-    let texture = texture_id(ctx, &image);
+    Some(texture_id(ctx, &image?))
+}
+
+/// Рисует картинку обложки трека в `rect` с заданными радиусами углов.
+/// `false`, если картинки (пока) нет: вызывающий рисует заглушку.
+pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: CornerRadius) -> bool {
+    let Some(texture) = track_texture(ui, rect, track) else { return false };
     ui.painter().add(RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, cover_uv(rect)));
+    true
+}
+
+/// То же, но если часть `rect` ушла за край области прокрутки, рисуется только видимая часть вместе с куском картинки,
+/// и `radius` скругляет углы на самом срезе. Нужна обложке, которая одна лежит в прокрутке (большая обложка правой
+/// панели); у строк списков срез остаётся ровным, их форма на ходу не меняется.
+pub(crate) fn paint_track_image_cut(ui: &Ui, rect: Rect, track: &Track, radius: CornerRadius) -> bool {
+    let Some(texture) = track_texture(ui, rect, track) else { return false };
+    if let Some((visible, uv)) = visible_part(rect, ui.painter().clip_rect()) {
+        ui.painter().add(RectShape::filled(visible, radius, Color32::WHITE).with_texture(texture, uv));
+    }
     true
 }
 
@@ -96,6 +111,26 @@ pub(crate) fn paint_remote_image(ui: &Ui, rect: Rect, url: &str, radius: CornerR
 pub(crate) fn paint_image(ui: &Ui, rect: Rect, image: &Arc<CoverImage>, radius: CornerRadius) {
     let texture = texture_id(ui.ctx(), image);
     ui.painter().add(RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, cover_uv(rect)));
+}
+
+/// Видимая часть `rect` внутри `clip` и тот кусок картинки (`cover_uv`), что лежит под ней. `None`, если ничего не видно.
+fn visible_part(rect: Rect, clip: Rect) -> Option<(Rect, Rect)> {
+    let visible = rect.intersect(clip);
+    if !visible.is_positive() {
+        return None;
+    }
+    let uv = cover_uv(rect);
+    if visible == rect {
+        return Some((rect, uv)); // ничего не обрезано: ровно прежний рисунок
+    }
+    // Доли `rect`, с которых начинается и которыми кончается видимая часть (делить на ноль не придётся: видимая часть
+    // не пуста, значит и `rect` не пуст).
+    let lerp = |t: f32, (a, b): (f32, f32)| a + (b - a) * t;
+    let (x0, x1) = ((visible.left() - rect.left()) / rect.width(), (visible.right() - rect.left()) / rect.width());
+    let (y0, y1) = ((visible.top() - rect.top()) / rect.height(), (visible.bottom() - rect.top()) / rect.height());
+    let (ux, uy) = ((uv.left(), uv.right()), (uv.top(), uv.bottom()));
+    let cut = Rect::from_min_max(pos2(lerp(x0, ux), lerp(y0, uy)), pos2(lerp(x1, ux), lerp(y1, uy)));
+    Some((visible, cut))
 }
 
 /// Текстура для картинки в этом контексте: из кэша, а если нет, загружаем.
@@ -160,6 +195,25 @@ mod tests {
     fn wide_tile_shows_the_middle_rows() {
         let uv = cover_uv(Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 25.0)));
         assert_eq!((uv.min, uv.max), (pos2(0.0, 0.25), pos2(1.0, 0.75)));
+    }
+
+    #[test]
+    fn cut_picture_keeps_its_scale() {
+        // Квадрат 100×100, верхние 25 px за краем: видна нижняя часть, а в картинке показываются её нижние 75%.
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        let clip = Rect::from_min_max(pos2(0.0, 25.0), pos2(100.0, 200.0));
+        let (visible, uv) = visible_part(rect, clip).unwrap();
+        assert_eq!((visible.min, visible.max), (pos2(0.0, 25.0), pos2(100.0, 100.0)));
+        assert_eq!((uv.min, uv.max), (pos2(0.0, 0.25), pos2(1.0, 1.0)));
+    }
+
+    #[test]
+    fn whole_or_hidden_picture() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 40.0));
+        let whole = Rect::from_min_size(pos2(-10.0, -10.0), vec2(100.0, 100.0));
+        assert_eq!(visible_part(rect, whole), Some((rect, cover_uv(rect))));
+        let away = Rect::from_min_size(pos2(0.0, 100.0), vec2(40.0, 40.0));
+        assert_eq!(visible_part(rect, away), None);
     }
 
     #[test]

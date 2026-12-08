@@ -146,6 +146,12 @@ fn pane_scroll_geometry(page: Rect, bleed: Bleed) -> (Rect, Margin) {
     (scroll_rect, margin)
 }
 
+/// Часть верхнего вылета, не поместившаяся в поле содержимого: `Margin` хранит `i8`, то есть не больше 127 px.
+/// Высокую шапку (поиск и вкладки) вызывающий добирает пустым местом в начале прокрутки, иначе первая строка уехала бы под неё.
+pub(crate) fn top_margin_overflow(bleed: Bleed) -> f32 {
+    (bleed.top - f32::from(i8::MAX)).max(0.0)
+}
+
 /// На сколько полоса прокрутки отступает от верхнего и нижнего края поверхности. Скругление
 /// поверхностей 28 px: с отступом ползунок лежит внутри скруглённой рамки, а не торчит из углов.
 const SCROLLBAR_END_INSET: f32 = 24.0;
@@ -400,6 +406,16 @@ pub(crate) fn rows_in_view<R>(ui: &mut Ui, count: usize, row_h: f32, draw: impl 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tall_header_keeps_its_full_height_above_the_content() {
+        let page = Rect::from_min_size(pos2(0.0, 200.0), vec2(800.0, 600.0));
+        for top in [0.0, 72.0, 127.0, 146.0] {
+            let bleed = Bleed { top, ..Bleed::same(20.0) };
+            let (_, margin) = pane_scroll_geometry(page, bleed);
+            assert_eq!(f32::from(margin.top) + top_margin_overflow(bleed), top);
+        }
+    }
 
     #[test]
     fn visible_rows_cover_the_clip_and_never_go_empty() {

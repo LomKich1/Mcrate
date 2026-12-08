@@ -3,19 +3,19 @@
 //! Вынесены из `side_panel.rs`, чтобы тот не рос: здесь только то, что есть у трека и очереди (авторы, композитор и
 //! издатель из `Track::credits`, следующий трек из `Controller::next_track`). Окна, как и «Об исполнителе», гаснут плавно.
 
-use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, Vec2, vec2};
+use egui::{Align, Layout, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, scroll_area::ScrollBarVisibility, vec2};
 use mcrate_core::{ArtistRef, ProviderKind, Track, TrackCredits};
 
-use super::components::fading_modal_card;
+use super::components::{fading_modal_card, track_list};
+use super::layout::{rows_in_view, wheel_scroll_area};
 use super::now_playing::hover_link;
+use super::pager::{Pager, Slide};
 use super::side_panel::{CARD_PAD, CARD_TITLE_SIZE, DialogAction, SidePanelMode, card_frame, close_button, dialog_fade};
-use super::widgets::{ButtonKind, artist_ref_for_name, pill_button_width, track_cover};
+use super::widgets::{ButtonKind, apply_list_gap, pill_button_width, track_cover};
 use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::theme::{ShapeRole, TextRole, Theme};
 
-/// Ширина кнопки подписки в строке исполнителя, px.
-const FOLLOW_W: f32 = 116.0;
 /// Высота строки с кнопкой (кнопка «таблетка» 40 px).
 const ROW_H: f32 = 40.0;
 /// Сторона обложки следующего трека, px.
@@ -62,44 +62,32 @@ fn card_header(ui: &mut Ui, theme: &Theme, (title, link): (&str, &str)) -> bool 
     clicked
 }
 
-/// Строка «имя и роль под ним»; справа, если нужно, кнопка подписки. Возвращает `true` по щелчку на кнопке.
-fn person_row(ui: &mut Ui, theme: &Theme, (name, role): (&str, &str), follow: Option<bool>) -> bool {
+/// Строка «имя и роль под ним».
+fn person_row(ui: &mut Ui, theme: &Theme, (name, role): (&str, &str)) {
     let muted = theme.palette.on_surface_variant;
-    let mut clicked = false;
     ui.horizontal(|ui| {
-        let button_w = if follow.is_some() { FOLLOW_W + ui.spacing().item_spacing.x } else { 0.0 };
-        let text_w = (ui.available_width() - button_w).max(0.0);
-        ui.allocate_ui_with_layout(vec2(text_w, ROW_H), Layout::top_down(Align::Min), |ui| {
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW_H), Layout::top_down(Align::Min), |ui| {
             ui.add(egui::Label::new(RichText::new(name).size(14.5).strong()).truncate());
             ui.add(egui::Label::new(RichText::new(role).size(12.5).color(muted)).truncate());
         });
-        if let Some(subscribed) = follow {
-            clicked = follow_button(ui, theme, subscribed, Some(FOLLOW_W));
-        }
     });
-    clicked
 }
 
 impl McrateApp {
-    /// Блок «Сведения»: исполнитель с кнопкой подписки, композитор и издатель, если сервис их назвал.
+    /// Блок «Сведения»: исполнитель, композитор и издатель, если сервис их назвал.
     /// «Показать все» открывает окно с полным списком.
     pub(super) fn side_credits_card(&mut self, ui: &mut Ui, theme: &Theme, track: &Track) {
         let Some(name) = track.artists.first() else { return };
-        let artist = artist_ref_for_name(track, name);
-        let follow = artist.as_ref().filter(|a| can_follow_artist(a)).map(|a| self.ctl.is_subscribed(a));
-        let (mut show_all, mut toggle) = (false, false);
+        let mut show_all = false;
         card_frame(ui, theme, |ui| {
             show_all = card_header(ui, theme, ("Сведения", "Показать все"));
             ui.add_space(10.0);
-            toggle = person_row(ui, theme, (name, MAIN_ARTIST_ROLE), follow);
+            person_row(ui, theme, (name, MAIN_ARTIST_ROLE));
             for line in credit_lines(&track.credits) {
                 ui.add_space(8.0);
-                person_row(ui, theme, line, None);
+                person_row(ui, theme, line);
             }
         });
-        if toggle && let Some(artist) = &artist {
-            self.ctl.toggle_subscription(artist);
-        }
         if show_all {
             self.side_credits_dialog = true;
         }
@@ -123,6 +111,51 @@ impl McrateApp {
         }
     }
 
+    /// Вкладка «Очередь»: что играет сейчас и ближайшие треки в порядке проигрывания (с учётом перемешивания), сколько их
+    /// отдаёт движок (`PlaybackState::upcoming`). Клик по ближайшему треку сразу его включает, очередь остаётся той же.
+    /// Клик по играющему ставит на паузу и обратно. Строки те же, что в остальных списках (`components::track_list`).
+    pub(super) fn side_queue_list(&mut self, ui: &mut Ui, theme: &Theme) {
+        let muted = theme.palette.on_surface_variant;
+        let Some(now) = self.ctl.now.clone() else {
+            ui.label(RichText::new("Очередь пуста: включите любой трек.").size(13.0).color(muted));
+            return;
+        };
+        let upcoming = self.ctl.upcoming.clone(); // общий список: копируется только счётчик ссылок
+        let playing = self.ctl.is_playing();
+        // Смена играющего трека листается: прежний уезжает вверх и гаснет, новый приезжает снизу.
+        let (time, animate) = (ui.input(|i| i.time), !theme.settings.reduce_motion);
+        let key = NowKey(now);
+        let pager = self.side_now.get_or_insert_with(|| Pager::new(key.clone()));
+        pager.go(key, Slide::Up, time, animate);
+        let (mut toggle, mut picked) = (false, None);
+        wheel_scroll_area(ui, "side_queue", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
+            area.show(ui, |ui| {
+                apply_list_gap(ui, theme);
+                queue_heading(ui, theme, "Сейчас играет");
+                let row = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), theme.list_item_height(2)));
+                pager.show(ui, row, |ui, key| {
+                    toggle |= track_list(ui, theme, std::iter::once((0, &key.0)), 1, |_| true, playing).is_some();
+                });
+                ui.add_space(12.0);
+                queue_heading(ui, theme, "Далее");
+                if upcoming.is_empty() {
+                    ui.label(RichText::new("Дальше ничего нет.").size(13.0).color(muted));
+                    return;
+                }
+                picked = rows_in_view(ui, upcoming.len(), theme.list_item_height(2), |ui, range| {
+                    track_list(ui, theme, range.map(|i| (i, &upcoming[i])), upcoming.len(), |_| false, playing)
+                });
+                ui.add_space(12.0);
+            })
+        });
+        if toggle {
+            self.ctl.toggle_pause();
+        }
+        if let Some(offset) = picked {
+            self.ctl.play_upcoming(offset);
+        }
+    }
+
     /// Окно «Сведения»: все исполнители трека, композитор и издатель, источник. Звать каждый кадр из `app.rs`.
     pub(crate) fn show_side_credits_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         let fade = dialog_fade(ctx, theme, "side_credits", self.side_credits_dialog);
@@ -141,6 +174,29 @@ impl McrateApp {
             self.side_credits_dialog = false;
         }
     }
+}
+
+/// Играющий трек как страница листания в очереди: страницы различаются треком (id и сервис), а не всеми полями.
+#[derive(Clone, Debug)]
+pub(crate) struct NowKey(pub(super) Track);
+
+impl PartialEq for NowKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id == other.0.id && self.0.provider == other.0.provider
+    }
+}
+
+impl std::hash::Hash for NowKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.id.hash(state);
+        self.0.provider.hash(state);
+    }
+}
+
+/// Заголовок раздела списка очереди («Сейчас играет», «Далее»).
+fn queue_heading(ui: &mut Ui, theme: &Theme, text: &str) {
+    ui.label(RichText::new(text).size(theme.text_size(TextRole::TitleMedium)).strong());
+    ui.add_space(6.0);
 }
 
 /// Следующий трек в карточке: обложка, название и исполнители. `true`, если по строке щёлкнули.

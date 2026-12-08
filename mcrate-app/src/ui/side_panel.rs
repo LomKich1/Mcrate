@@ -9,7 +9,7 @@
 //! идёт тем же путём, что в плеере. Экран «Сейчас играет» занимает всё окно сам, поэтому там панель уезжает.
 
 use egui::{
-    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 use mcrate_core::Track;
 
@@ -22,8 +22,12 @@ use super::components::{Tab, fading_modal_card, same_track_as, tab_strip, track_
 use super::format::{clamped_text, followers_text};
 use super::layout::{rows_in_view, wheel_scroll_area};
 use super::now_playing::{artists_row, hover_link, np_title};
+use super::pager::{Pager, Slide};
+use super::rounded_clip::rounded_clip;
 use super::side_extra::{can_follow_artist, follow_button};
-use super::widgets::{ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, remote_cover, track_cover};
+use super::widgets::{
+    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_rect, remote_cover, track_cover,
+};
 use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::theme::{ShapeRole, Surface, TextRole, Theme};
@@ -90,9 +94,23 @@ pub(crate) enum SidePanelMode {
     /// Играющий трек: обложка, название, карточки.
     #[default]
     NowPlaying,
-    /// Очередь. Списка треков очереди в движке пока нет (`QueueView` без треков), поэтому вкладка с заглушкой.
+    /// Очередь: играющий трек и ближайшие после него (`Controller::upcoming`).
     Queue,
     /// Недавно прослушанные треки (история прослушивания).
+    Recent,
+}
+
+/// Страница правой панели: играющий трек или списки (очередь и история). Между ними панель листается.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum SidePage {
+    NowPlaying,
+    Lists,
+}
+
+/// Вкладка списков. «Очередь» стоит левее «Недавно прослушано».
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum SideTab {
+    Queue,
     Recent,
 }
 
@@ -113,12 +131,30 @@ impl McrateApp {
         });
     }
 
-    /// Шапка и прокручиваемое содержимое: трек или пустое состояние, либо один из списков.
+    /// Панель целиком: страница «Сейчас играет» или страница списков. Смена одной на другую листается (`pager.rs`):
+    /// при входе в списки «Сейчас играет» уезжает вверх, а списки приезжают снизу, при выходе наоборот.
     fn side_panel_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        if self.side_mode != SidePanelMode::NowPlaying {
-            self.side_lists_view(ui, theme);
-            return;
+        let (now, animate) = (ui.input(|i| i.time), !theme.settings.reduce_motion);
+        let target = if self.side_mode == SidePanelMode::NowPlaying { SidePage::NowPlaying } else { SidePage::Lists };
+        if target == SidePage::Lists && *self.side_page.shown() == SidePage::NowPlaying {
+            // Списки только появляются: вкладка встаёт на место сразу, без собственного листания внутри.
+            self.side_tab = Pager::new(if self.side_mode == SidePanelMode::Recent { SideTab::Recent } else { SideTab::Queue });
         }
+        if self.side_mode != SidePanelMode::Queue {
+            self.side_now = None; // вернёмся в очередь позже: играющий трек встанет без листания от давно показанного
+        }
+        let mut page = self.side_page.clone();
+        page.go(target, if target == SidePage::Lists { Slide::Up } else { Slide::Down }, now, animate);
+        let rect = ui.available_rect_before_wrap();
+        page.show(ui, rect, |ui, which| match which {
+            SidePage::NowPlaying => self.side_now_page(ui, theme),
+            SidePage::Lists => self.side_lists_page(ui, theme),
+        });
+        self.side_page = page;
+    }
+
+    /// Страница «Сейчас играет»: шапка и прокручиваемое содержимое (трек или пустое состояние).
+    fn side_now_page(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.add_space(TOP_GAP);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), HEADER_H), Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(2.0);
@@ -127,17 +163,26 @@ impl McrateApp {
         ui.add_space(HEADER_GAP);
 
         let track = self.ctl.now.clone();
-        wheel_scroll_area(ui, "side_panel", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
-            area.show(ui, |ui| match track.as_ref() {
-                Some(track) => self.side_track(ui, theme, track),
-                None => side_empty(ui, theme),
-            })
+        let rect = ui.available_rect_before_wrap();
+        rounded_clip(ui, theme, rect, list_clip_radius(theme), |ui| {
+            wheel_scroll_area(ui, "side_panel", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
+                area.show(ui, |ui| match track.as_ref() {
+                    Some(track) => self.side_track(ui, theme, track),
+                    None => side_empty(ui, theme),
+                })
+            });
         });
     }
 
-    /// Режимы «Очередь» и «Недавно прослушано»: вкладки с крестиком вверху и список под ними. Крестик возвращает
-    /// панель к «Сейчас играет».
-    fn side_lists_view(&mut self, ui: &mut Ui, theme: &Theme) {
+    /// Страница списков: вкладки с крестиком вверху и список под ними. Крестик возвращает панель к «Сейчас играет».
+    /// Вкладки листаются вбок: «Очередь» левее «Недавно прослушано», поэтому к ней список приезжает слева.
+    fn side_lists_page(&mut self, ui: &mut Ui, theme: &Theme) {
+        let (now, animate) = (ui.input(|i| i.time), !theme.settings.reduce_motion);
+        match self.side_mode {
+            SidePanelMode::Queue => self.side_tab.go(SideTab::Queue, Slide::Right, now, animate),
+            SidePanelMode::Recent => self.side_tab.go(SideTab::Recent, Slide::Left, now, animate),
+            SidePanelMode::NowPlaying => {} // страница уезжает: вкладка остаётся той, что была
+        }
         ui.add_space(TOP_GAP);
         // Шапка занимает ровно ширину панели: вкладки и крестик стоят в заранее вычисленных прямоугольниках и раздвинуть её
         // не могут. Иначе узкая панель выталкивала крестик за край, а раз у egui переполнение расширяет и доступную
@@ -151,7 +196,7 @@ impl McrateApp {
         } else {
             [Tab::fit(ui, theme, "Очередь"), Tab::fit(ui, theme, "Недавно")]
         };
-        let selected = usize::from(self.side_mode == SidePanelMode::Recent);
+        let selected = usize::from(*self.side_tab.shown() == SideTab::Recent);
         let mut strip_ui = ui.new_child(UiBuilder::new().max_rect(strip).layout(Layout::left_to_right(Align::Center)));
         strip_ui.set_clip_rect(strip.intersect(ui.clip_rect()));
         if let Some(i) = tab_strip(&mut strip_ui, theme, "side_list_tabs", &tabs, selected) {
@@ -162,16 +207,16 @@ impl McrateApp {
             return;
         }
         ui.add_space(HEADER_GAP);
-        match self.side_mode {
-            SidePanelMode::Recent => self.side_recent_list(ui, theme),
-            _ => {
-                ui.label(
-                    RichText::new("Список очереди пока недоступен: движок не отдаёт её треки.")
-                        .size(13.0)
-                        .color(theme.palette.on_surface_variant),
-                );
-            }
-        }
+        let mut tab = self.side_tab.clone();
+        let rect = ui.available_rect_before_wrap();
+        // Строки уходят за верх и низ области со скруглённым срезом (`rounded_clip`), а не острым прямым углом.
+        rounded_clip(ui, theme, rect, list_clip_radius(theme), |ui| {
+            tab.show(ui, rect, |ui, which| match which {
+                SideTab::Recent => self.side_recent_list(ui, theme),
+                SideTab::Queue => self.side_queue_list(ui, theme),
+            });
+        });
+        self.side_tab = tab;
     }
 
     /// Список «Недавно прослушано»: свежие сверху, играющий подсвечен. Строки общие с остальными списками приложения
@@ -187,7 +232,7 @@ impl McrateApp {
         let current = self.ctl.now.as_ref().map(|t| (t.id.clone(), t.provider));
         let playing = self.ctl.is_playing();
         let is_current = |track: &Track| same_track_as(current.as_ref(), track);
-        let clicked = wheel_scroll_area(ui, "side_recent", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+        let clicked = wheel_scroll_area(ui, "side_recent", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
             area.show(ui, |ui| {
                 apply_list_gap(ui, theme);
                 let picked = rows_in_view(ui, items.len(), theme.list_item_height(2), |ui, range| {
@@ -209,7 +254,7 @@ impl McrateApp {
     fn side_track(&mut self, ui: &mut Ui, theme: &Theme, track: &Track) {
         let side = ui.available_width();
         let (cover, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-        track_cover(ui, theme, cover, track, f32::from(theme.shape_radius(ShapeRole::Large)));
+        track_cover(ui, theme, cover, track, f32::from(theme.pane_radius()));
         ui.add_space(SECTION_GAP);
 
         self.side_title_row(ui, theme, track);
@@ -271,7 +316,7 @@ impl McrateApp {
             if let Some(url) = photo {
                 let width = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(vec2(width, width * ARTIST_PHOTO_RATIO), Sense::hover());
-                remote_cover(ui, theme, rect, url, &artist.name, f32::from(theme.shape_radius(ShapeRole::Medium)));
+                remote_cover(ui, theme, rect, url, &artist.name, card_inner_radius(theme));
                 ui.add_space(10.0);
             }
             ui.horizontal(|ui| {
@@ -504,10 +549,12 @@ fn card_pill(ui: &mut Ui, theme: &Theme, card: Rect, (label, shown): (&str, f32)
     let resting = Rect::from_min_size(card.right_bottom() - size - Vec2::splat(LYRICS_BUTTON_INSET), size);
     let rect = resting.translate(vec2(0.0, (1.0 - shown) * (LYRICS_BUTTON_H + LYRICS_BUTTON_INSET)));
     if active {
-        let resp = ui.interact(rect, Id::unique("side_lyrics_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let id = Id::unique("side_lyrics_button");
+        let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        let hot = resp.hovered();
-        paint_pill(&ui.painter().with_clip_rect(card), (rect, galley), (p.on_surface, p.surface), (shown, hot));
+        // Вдавливание, как у остальных кнопок: клик ловится по исходному прямоугольнику, рисуется сжатый.
+        let drawn = press_rect(ui, id, &resp, rect);
+        paint_pill(&ui.painter().with_clip_rect(card), (drawn, galley), (p.on_surface, p.surface), (shown, resp.hovered()));
         resp.clicked()
     } else {
         paint_pill(&ui.painter().with_clip_rect(card), (rect, galley), (p.on_surface, p.surface), (shown, false));
@@ -537,9 +584,20 @@ fn side_empty(ui: &mut Ui, theme: &Theme) {
     });
 }
 
+/// Радиус скругления среза у прокручиваемых областей правой панели: тот же, что у карточек в ней
+/// и у главного окна (`Theme::pane_radius`), чтобы углы во всём окне были одной формы.
+fn list_clip_radius(theme: &Theme) -> f32 {
+    f32::from(theme.pane_radius())
+}
+
+/// Радиус фото внутри карточки: углы карточки минус её внутренний отступ, чтобы вложенные углы шли параллельно внешним.
+fn card_inner_radius(theme: &Theme) -> f32 {
+    (f32::from(theme.pane_radius()) - f32::from(CARD_PAD)).max(0.0)
+}
+
 /// Карточка на всю ширину панели с заливкой темы, без нажатия. Возвращает занятый прямоугольник и радиус углов.
 pub(super) fn card_frame(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) -> (Rect, CornerRadius) {
-    let radius = CornerRadius::same(theme.shape_radius(ShapeRole::Large));
+    let radius = CornerRadius::same(theme.pane_radius());
     let frame = Frame::new().fill(theme.side_card_fill()).corner_radius(radius).inner_margin(Margin::same(CARD_PAD));
     let rect = frame
         .show(ui, |ui| {

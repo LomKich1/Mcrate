@@ -14,6 +14,7 @@ pub(crate) mod components;
 pub(crate) mod format;
 pub(crate) mod home;
 pub(crate) mod layout;
+pub(crate) mod rounded_clip;
 pub(crate) mod library;
 pub(crate) mod like_reveal;
 mod metrics;
@@ -29,8 +30,10 @@ mod search_overlay;
 pub(crate) mod ripple;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
-mod side_extra; // блоки «Сведения» и «Далее в очереди» правой панели
+pub(crate) mod pager; // плавное листание страниц (правая панель)
+pub(crate) mod side_extra; // блоки «Сведения» и «Далее в очереди» правой панели
 pub(crate) mod side_panel;
+pub(crate) mod tooltip;
 pub(crate) mod track_menu;
 pub(crate) mod thanos;
 pub(crate) mod toast;

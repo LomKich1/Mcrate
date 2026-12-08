@@ -12,6 +12,9 @@ use mcrate_audio::{PlaybackSettings, Volume};
 use mcrate_core::Track;
 use mcrate_providers::SearchScope;
 
+use crate::ui::pager::Pager;
+use crate::ui::side_extra::NowKey;
+use crate::ui::side_panel::{SidePage, SideTab};
 use crate::controller::Controller;
 use crate::icons;
 use crate::media_keys::MediaKeys;
@@ -179,6 +182,12 @@ pub struct McrateApp {
     pub(crate) side_lyrics_open: bool,
     /// Что показывает правая панель: играющий трек или список (очередь, недавно прослушанное).
     pub(crate) side_mode: crate::ui::side_panel::SidePanelMode,
+    /// Листание правой панели между «Сейчас играет» и списками.
+    pub(crate) side_page: Pager<SidePage>,
+    /// Листание вкладок списков («Очередь» и «Недавно прослушано»).
+    pub(crate) side_tab: Pager<SideTab>,
+    /// Листание играющего трека в очереди. `None`, пока вкладка очереди не открыта.
+    pub(crate) side_now: Option<Pager<NowKey>>,
     /// Открыто ли окно «Об исполнителе» из правой панели.
     pub(crate) side_artist_dialog: bool,
     /// Открыто ли окно «Сведения» из правой панели.
@@ -283,11 +292,9 @@ impl McrateApp {
         // GlassContext = egui_glass::init + LiveBackdrop одним вызовом (1 = без MSAA, как у eframe).
         let glass = egui_glass::GlassContext::new(&cc.egui_ctx, &render_state, 1).expect("не удалось запустить egui_glass");
 
-        // Один набор шрифтов (Segoe UI + иконки) отдаём и основному контексту, и закадровому
+        // Один набор шрифтов (текст дизайна + иконки) отдаём и основному контексту, и закадровому
         // контексту стекла: set_fonts делает оба сразу.
-        let mut font_defs = fonts::definitions();
-        icons::add_to_definitions(&mut font_defs);
-        glass.set_fonts(font_defs);
+        Self::install_fonts(&glass, settings.design);
 
         let mut ctl = Controller::new();
         // Обложки: окно перерисуется, когда картинка догрузится (без этого она появилась бы только после движения мыши).
@@ -314,6 +321,9 @@ impl McrateApp {
             bottom_inset: 0.0,
             side_lyrics_open: false,
             side_mode: Default::default(),
+            side_page: Pager::new(SidePage::NowPlaying),
+            side_tab: Pager::new(SideTab::Queue),
+            side_now: None,
             side_artist_dialog: false,
             side_credits_dialog: false,
             bleed: Bleed::default(),
@@ -395,10 +405,21 @@ impl McrateApp {
         }
     }
 
+    /// Ставит шрифты дизайна (Roboto для Material 3, Segoe UI для стекла) и иконки в оба контекста.
+    fn install_fonts(glass: &egui_glass::GlassContext, design: Design) {
+        let mut font_defs = fonts::definitions(design);
+        icons::add_to_definitions(&mut font_defs);
+        glass.set_fonts(font_defs);
+    }
+
     /// Если настройки изменились, пересобираем тему и применяем побочные эффекты.
     fn sync_theme(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if self.applied.as_ref() == Some(&self.settings) {
             return;
+        }
+        // Шрифт зависит от дизайна. При первом применении (applied == None) он уже поставлен в `new`.
+        if self.applied.as_ref().is_some_and(|a| a.design != self.settings.design) {
+            Self::install_fonts(&self.glass, self.settings.design);
         }
         self.theme = Theme::new(&self.settings);
         self.theme.apply(ctx);

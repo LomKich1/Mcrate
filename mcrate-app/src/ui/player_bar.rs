@@ -243,7 +243,7 @@ impl McrateApp {
             .map(|v| rect.center() + vec2(v.x * c - v.y * s, v.x * s + v.y * c) * scale)
             .collect();
         ui.painter().add(Shape::line(pts, Stroke::new(2.2, p.on_surface)));
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Сейчас играет");
+        let resp = crate::ui::tooltip::tip(resp.on_hover_cursor(CursorIcon::PointingHand), theme, "Сейчас играет");
         if resp.clicked() {
             if open {
                 self.view = self.view_before_np;

@@ -279,7 +279,7 @@ fn toast_card(ui: &mut Ui, theme: &Theme, message: &Message, width: f32) -> (boo
                 if let Some(detail) = detail {
                     ui.painter().galley(pos2(x, y + title_h + LINE_GAP), detail, p.on_surface_variant);
                 }
-                response.on_hover_text(&message.text);
+                crate::ui::tooltip::tip(response, theme, &message.text);
                 let (close_rect, _) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::hover());
                 close_button(ui, theme, close_rect)
             }).inner;
@@ -329,7 +329,7 @@ pub(super) fn close_button(ui: &mut Ui, theme: &Theme, rect: Rect) -> bool {
     let area = ripple::LayerArea { rect, corner: CLOSE / 2.0 * scale };
     ripple::state_layer_colored(ui, theme, ui.painter(), &response, area, tint);
     icons::paint_scaled_centered(theme, ui.painter(), Icon::Close, rect.center(), (18.0, scale), color);
-    response.on_hover_text("Закрыть").on_hover_cursor(CursorIcon::PointingHand).clicked()
+    crate::ui::tooltip::tip(response, theme, "Закрыть").on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 #[cfg(test)]

@@ -168,7 +168,7 @@ impl McrateApp {
                 );
                 return;
             }
-            let bleed = bleed_under_header(ui, self.bleed.below_header(), header);
+            let bleed = bleed_under_header(ui, self.bleed, header);
             pane_scroll(ui, bleed, ScrollArea::vertical().id_salt("subscriptions_grid").auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
                     centered_column(ui, SETTINGS_CONTENT_MAX_WIDTH, |ui| {
@@ -212,7 +212,7 @@ impl McrateApp {
             // Шапка прозрачная: рисуется после списка, который уходит под неё до верха панели.
             let header = reserve_header(ui, FLAT_HEADER_H);
             ui.add_space(4.0);
-            let bleed = bleed_under_header(ui, self.bleed.below_header(), header);
+            let bleed = bleed_under_header(ui, self.bleed, header);
             pane_scroll(ui, bleed, ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
                     centered_column(ui, SETTINGS_CONTENT_MAX_WIDTH, |ui| {

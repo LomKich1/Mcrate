@@ -3,6 +3,7 @@
 //! с шифрованием AES-128 и кусками в MPEG-TS).
 //! Этим пользуются и провайдеры (mcrate-providers), и движок воспроизведения (mcrate-audio).
 
+pub mod drm; // типы DRM и строгая проверка scheme_type из MP4
 pub mod http;
 pub mod progress; // состояние идущей загрузки (играть, пока качается)
 pub mod stream;

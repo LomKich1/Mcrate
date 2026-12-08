@@ -160,7 +160,7 @@ fn section_caption(ui: &mut Ui, theme: &Theme, label: &str) -> bool {
     ui.painter().circle_filled(button.center(), ADD_DIAMETER * 0.5, theme.hover_lift(t));
     icons::paint(theme, ui.painter(), Icon::Plus, button.center(), ADD_GLYPH, theme.palette.on_surface);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Новый плейлист"));
-    resp.on_hover_text("Новый плейлист").on_hover_cursor(CursorIcon::PointingHand).clicked()
+    crate::ui::tooltip::tip(resp, theme, "Новый плейлист").on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// Подсказка, пока плейлистов нет: пустая секция выглядела бы сломанной.
@@ -214,7 +214,7 @@ fn compact_playlist_item(ui: &mut Ui, theme: &Theme, playlist: &Playlist, select
     }
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &playlist.name));
-    resp.on_hover_text(&playlist.name).on_hover_cursor(CursorIcon::PointingHand).clicked()
+    crate::ui::tooltip::tip(resp, theme, &playlist.name).on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// Название (у выбранного акцентным цветом) и число треков под ним, вместе по центру строки.

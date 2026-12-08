@@ -24,7 +24,7 @@ mod track_links;
 mod track_row;
 
 pub(crate) use buttons::{ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at};
-pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover};
+pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover, track_cover_cut};
 pub(crate) use cover_images::{install as install_cover_hub, paint_image};
 pub(crate) use feedback::{error_banner, loading_indicator};
 pub(crate) use glide::{glide_begin, glide_end};

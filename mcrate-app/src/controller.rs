@@ -141,6 +141,8 @@ pub struct Controller {
     pub queue: QueueView,
     /// Трек, который сыграет следующим (снимок движка `PlaybackState::next`); `None`, если очередь кончается.
     pub next_track: Option<Track>,
+    /// Ближайшие треки очереди после текущего (снимок движка `PlaybackState::upcoming`) для списка «Очередь».
+    pub upcoming: std::sync::Arc<Vec<Track>>,
     pub library: Vec<Track>,
     /// Онлайн-треки, у которых есть постоянный аудиофайл в папке загрузок.
     pub downloaded: Vec<Track>,
@@ -328,6 +330,7 @@ impl Controller {
             audio_error,
             queue: QueueView { shuffle: false, repeat: RepeatMode::Off, len: 0, index: 0 },
             next_track: None,
+            upcoming: Default::default(),
             library,
             downloaded,
             now,
@@ -439,6 +442,14 @@ impl Controller {
         }
     }
 
+    /// Сыграть `offset`-й из ближайших треков очереди (0 = следующий). Очередь при этом остаётся той же, только текущий
+    /// трек перескакивает вперёд.
+    pub fn play_upcoming(&mut self, offset: usize) {
+        if let Some(engine) = &self.engine {
+            engine.play_upcoming(offset);
+        }
+    }
+
     pub fn next(&mut self) {
         if let Some(engine) = &self.engine {
             engine.next();
@@ -532,6 +543,7 @@ impl Controller {
         }
         self.now = state.current;
         self.next_track = state.next;
+        self.upcoming = state.upcoming;
         self.playing = state.is_playing;
         self.loading = state.is_loading;
         self.position = state.position;

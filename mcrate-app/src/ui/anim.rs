@@ -71,6 +71,27 @@ pub(super) fn spring_step(value: &mut f32, velocity: &mut f32, target: f32, dt: 
     }
 }
 
+/// Сколько длится раскрытие всплывающего меню, секунды. После этого значение ровно 1.
+pub(super) const OPEN_DURATION: f32 = 0.5;
+/// Частота (рад/с) и затухание пружины раскрытия. Затухание ниже 1: размер чуть (около 5 %) перелетает цель и оседает,
+/// как в записи эталона (меню на кадрах 4-9 сначала раздувается больше нужного).
+const OPEN_OMEGA: f32 = 20.0;
+const OPEN_ZETA: f32 = 0.7;
+
+/// Положение пружины раскрытия через `t` секунд после открытия: 0 в начале, около 1.05 в пике, 1 в конце.
+/// Это решение уравнения затухающего осциллятора в явном виде, поэтому не зависит от частоты кадров.
+pub(super) fn open_spring(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= OPEN_DURATION {
+        return 1.0;
+    }
+    let damped = OPEN_OMEGA * (1.0 - OPEN_ZETA * OPEN_ZETA).sqrt();
+    let decay = (-OPEN_ZETA * OPEN_OMEGA * t).exp();
+    1.0 - decay * ((damped * t).cos() + OPEN_ZETA * OPEN_OMEGA / damped * (damped * t).sin())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +177,14 @@ mod tests {
         let target = value;
         spring_step(&mut value, &mut velocity, target, 1.0 / 60.0);
         assert!(velocity > 0.0, "новая цель не должна сбрасывать инерцию");
+    }
+
+    #[test]
+    fn open_spring_overshoots_a_little_and_lands_on_one() {
+        assert_eq!(open_spring(0.0), 0.0);
+        assert_eq!(open_spring(OPEN_DURATION), 1.0);
+        let peak = (0..=100).map(|i| open_spring(OPEN_DURATION * i as f32 / 100.0)).fold(0.0_f32, f32::max);
+        assert!((1.01..1.08).contains(&peak), "перелёт должен быть небольшим, а он {peak}");
+        assert!((open_spring(OPEN_DURATION - 0.001) - 1.0).abs() < 0.01, "к концу пружина уже на месте");
     }
 }

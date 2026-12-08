@@ -6,6 +6,11 @@
 - Подключён через крейт `egui_material_icons` (лицензия MIT) — https://github.com/lucasmerlin/hello_egui
 - Шрифт вшит в исполняемый файл Mcrate без изменений; используется в теме Material 3.
 
+## Roboto (шрифт текста Material 3)
+- Автор: The Roboto Project Authors (Google). Лицензия: Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0
+- Источник: https://github.com/googlefonts/roboto-3-classic
+- Файлы `mcrate-app/assets/fonts/Roboto-Regular.ttf` и `Roboto-Medium.ttf` вшиты в исполняемый файл без изменений; используются в теме Material 3.
+
 ## Fluent UI System Icons (Liquid Glass)
 - Автор: Microsoft. Лицензия: MIT — https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE.
 - Репозиторий: https://github.com/microsoft/fluentui-system-icons (глифы Filled и Regular).

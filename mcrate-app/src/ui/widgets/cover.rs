@@ -1,6 +1,6 @@
 //! Обложка-заглушка и контур загрузки вокруг неё.
 
-use super::cover_images::{paint_remote_image, paint_track_image};
+use super::cover_images::{paint_remote_image, paint_track_image, paint_track_image_cut};
 use crate::icons::{self, Icon};
 use crate::settings::Design;
 use crate::theme::{Theme, with_alpha};
@@ -25,6 +25,15 @@ pub(crate) fn cover_tile(ui: &mut Ui, theme: &Theme, rect: Rect, seed: &str, rad
 pub(crate) fn track_cover(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, radius: f32) {
     let radius = radius.min(rect.width().min(rect.height()) / 2.0 - 1.0).max(0.0); // см. `cover_tile`: полный радиус даёт шов
     track_cover_shaped(ui, theme, rect, track, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8));
+}
+
+/// Как `track_cover`, но у края области прокрутки обложка скругляется на самом срезе (см. `paint_track_image_cut`).
+pub(crate) fn track_cover_cut(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, radius: f32) {
+    let radius = radius.min(rect.width().min(rect.height()) / 2.0 - 1.0).max(0.0);
+    let shape = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
+    if !paint_track_image_cut(ui, rect, track, shape) {
+        cover_tile_shaped(ui, theme, rect, &track.id, shape);
+    }
 }
 
 /// Обложка альбома или плейлиста по URL; пока картинка загружается, остаётся стандартная заглушка.

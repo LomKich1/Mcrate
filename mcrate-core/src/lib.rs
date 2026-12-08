@@ -138,6 +138,27 @@ pub enum StreamSource {
     LocalFile(PathBuf),  // локальный файл, играем прямо с диска
 }
 
+/// Какая DRM-система защищает поток, если у трека нет обычного (незашифрованного) варианта.
+/// `Display` сразу даёт текст для пользователя (через `ProviderError::Drm`), поэтому формулировки
+/// для Widevine и FairPlay разные: для Widevine путь когда-нибудь появится (официальный CDM),
+/// для FairPlay на Windows — нет, и это стоит сказать прямо, а не одинаковым «DRM не поддерживается».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrmKind {
+    /// CENC/Widevine. Технически решаемо официальным CDM, которого в проекте сегодня нет.
+    Widevine,
+    /// Apple FairPlay. На Windows для него нет официального CDM — это не «пока нет», а насовсем.
+    FairPlay,
+}
+
+impl std::fmt::Display for DrmKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DrmKind::Widevine => write!(f, "трек защищён DRM (Widevine) и сейчас не может быть воспроизведён"),
+            DrmKind::FairPlay => write!(f, "DRM (FairPlay) на Windows не поддерживается"),
+        }
+    }
+}
+
 /// Ошибки провайдеров. `#[error("...")]` задаёт текст ошибки.
 #[derive(Debug, Error)]
 pub enum ProviderError {
@@ -154,6 +175,9 @@ pub enum ProviderError {
     Unsupported,
     #[error("ошибка с локальным файлом: {0}")]
     LocalFile(String),
+    /// У трека нет обычного варианта потока, только DRM. Текст сообщения зависит от системы (см. `DrmKind`).
+    #[error("{0}")]
+    Drm(DrmKind),
 }
 
 /// Сокращение: вместо Result<T, ProviderError> пишем ProviderResult<T>.

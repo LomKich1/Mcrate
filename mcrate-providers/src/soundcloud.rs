@@ -17,7 +17,7 @@ use std::sync::Mutex; // Mutex = «замок»: данные одновреме
 
 use async_trait::async_trait;
 use mcrate_core::{
-    AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track, TrackCredits,
+    AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, DrmKind, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track, TrackCredits,
 };
 use reqwest::Url;
 use serde_json::Value; // Value = «любой JSON»
@@ -35,12 +35,56 @@ pub enum StreamFormat {
     ProgressiveMp3,
 }
 
+/// Протокол варианта потока. Строка от SoundCloud типизируется один раз на входе (`parse_transcodings`),
+/// дальше по коду сравнений «магических строк» быть не должно.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamProtocol {
+    /// Обычный HLS, ничем не защищён. Единственное, что реально играем сегодня (вместе с progressive).
+    PlainHls,
+    /// MP3 одной ссылкой.
+    ProgressiveMp3,
+    /// Widevine (CENC). Кандидат на будущий DRM-путь через официальный CDM; сегодня не играем.
+    CtrEncryptedHls,
+    /// Apple FairPlay. На Windows официального CDM нет — осознанно неподдерживаемый случай.
+    CbcEncryptedHls,
+    /// Всё остальное: master-плейлисты вроде `abr_sq` (не бывает незашифрованным одиночным потоком,
+    /// нам такой не подходит независимо от DRM) и протоколы, которых мы ещё не видели. Не падаем
+    /// на незнакомой строке, просто не считаем этот вариант играбельным и не относим к известной DRM.
+    Other(#[allow(dead_code)] String),
+}
+
+impl StreamProtocol {
+    fn from_api(s: &str) -> Self {
+        match s {
+            "hls" => Self::PlainHls,
+            "progressive" => Self::ProgressiveMp3,
+            "ctr-encrypted-hls" => Self::CtrEncryptedHls,
+            "cbc-encrypted-hls" => Self::CbcEncryptedHls,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
 /// Один вариант потока трека (то, что SoundCloud называет transcoding).
 #[derive(Debug, Clone, PartialEq)]
 struct Transcoding {
-    url: String,      // адрес, по которому надо ещё раз спросить настоящую ссылку
-    preset: String,   // например aac_160k или mp3_1_0
-    protocol: String, // hls или progressive
+    url: String,    // адрес, по которому надо ещё раз спросить настоящую ссылку
+    preset: String, // например aac_160k или mp3_1_0
+    protocol: StreamProtocol,
+}
+
+/// Результат выбора варианта потока. Раньше `pick_transcoding` возвращал `Option`, и «не найдено»
+/// означало одно и то же что для региональной блокировки, что для DRM — пользователь видел
+/// одинаковый молчаливый отказ. Теперь причина типизирована до самого вызова в `get_stream`.
+#[derive(Debug, PartialEq)]
+enum PickResult<'a> {
+    /// Есть обычный вариант — играем как раньше, DRM не трогаем.
+    Playable(&'a Transcoding),
+    /// Обычного варианта нет, но есть DRM-вариант: знаем, какая именно система защищает трек.
+    DrmOnly(DrmKind),
+    /// Ни обычного варианта, ни известной DRM-защиты (например, список пуст или там только
+    /// нераспознанные/неиграбельные протоколы вроде незашифрованного master-плейлиста).
+    Unavailable,
 }
 
 /// Что запоминаем про трек после поиска, чтобы потом получить ссылку на звук.
@@ -419,13 +463,19 @@ impl MusicProvider for SoundCloudProvider {
             .get(&track.id)
             .cloned()
             .ok_or_else(|| ProviderError::UnexpectedResponse("трека нет в памяти провайдера: найди его поиском ещё раз".to_string()))?;
-        let chosen = pick_transcoding(&cached.transcodings, self.format)
-            .ok_or_else(|| ProviderError::UnexpectedResponse("у трека нет подходящего потока (aac_160k, aac_96k, mp3)".to_string()))?;
+        let chosen = match pick_transcoding(&cached.transcodings, self.format) {
+            PickResult::Playable(t) => t,
+            // DRM: причина типизирована и видна пользователю через текст ProviderError (см. DrmKind::Display).
+            PickResult::DrmOnly(kind) => return Err(ProviderError::Drm(kind)),
+            PickResult::Unavailable => {
+                return Err(ProviderError::UnexpectedResponse("у трека нет подходящего потока (aac_160k, aac_96k, mp3)".to_string()));
+            }
+        };
 
         // Спрашиваем настоящую (подписанную, временную) ссылку на звук
         let json = self.get_json(&chosen.url, &[("track_authorization", cached.authorization.as_str())]).await?;
         let url = json["url"].as_str().ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет поля url".to_string()))?.to_string();
-        Ok(if chosen.protocol == "hls" { StreamSource::HlsPlaylist(url) } else { StreamSource::DirectUrl(url) })
+        Ok(if chosen.protocol == StreamProtocol::PlainHls { StreamSource::HlsPlaylist(url) } else { StreamSource::DirectUrl(url) })
     }
 
     /// Ставит или снимает лайк через документированный SoundCloud API.
@@ -819,7 +869,7 @@ fn parse_transcodings(item: &Value) -> Vec<Transcoding> {
                     Some(Transcoding {
                         url: tc["url"].as_str()?.to_string(),
                         preset: tc["preset"].as_str()?.to_string(),
-                        protocol: tc["format"]["protocol"].as_str()?.to_string(),
+                        protocol: StreamProtocol::from_api(tc["format"]["protocol"].as_str()?),
                     })
                 })
                 .collect()
@@ -827,14 +877,38 @@ fn parse_transcodings(item: &Value) -> Vec<Transcoding> {
         .unwrap_or_default()
 }
 
-/// Выбирает поток по порядку предпочтений. Мастер-плейлист abr_sq и HLS-MP3 не берём: они нам не нужны.
-fn pick_transcoding(list: &[Transcoding], format: StreamFormat) -> Option<&Transcoding> {
+/// Выбирает поток по порядку предпочтений: обычный (plain) вариант > Widevine-кандидат (ctr,
+/// сегодня не играем, но это отдельная причина от обычного «не найдено») > FairPlay (cbc, на
+/// Windows не поддерживаем принципиально) > ничего подходящего.
+/// Мастер-плейлист `abr_sq` среди plain-вариантов по-прежнему не берём (это не одиночный поток),
+/// но его протокол наравне с остальными учитывается при определении DRM-причины: в реальном ответе
+/// SoundCloud для DRM-трека шифруется и он тоже, так что не учитывать его — значит иногда пропускать
+/// DrmOnly, хотя факт DRM на треке уже известен.
+fn pick_transcoding(list: &[Transcoding], format: StreamFormat) -> PickResult<'_> {
     // пары (preset, protocol) от самого желаемого к запасным
-    let order: [(&str, &str); 3] = match format {
-        StreamFormat::HlsAac => [("aac_160k", "hls"), ("aac_96k", "hls"), ("mp3_1_0", "progressive")],
-        StreamFormat::ProgressiveMp3 => [("mp3_1_0", "progressive"), ("aac_160k", "hls"), ("aac_96k", "hls")],
+    let order: [(&str, StreamProtocol); 3] = match format {
+        StreamFormat::HlsAac => [
+            ("aac_160k", StreamProtocol::PlainHls),
+            ("aac_96k", StreamProtocol::PlainHls),
+            ("mp3_1_0", StreamProtocol::ProgressiveMp3),
+        ],
+        StreamFormat::ProgressiveMp3 => [
+            ("mp3_1_0", StreamProtocol::ProgressiveMp3),
+            ("aac_160k", StreamProtocol::PlainHls),
+            ("aac_96k", StreamProtocol::PlainHls),
+        ],
     };
-    order.iter().find_map(|(preset, protocol)| list.iter().find(|t| t.preset == *preset && t.protocol == *protocol))
+
+    if let Some(t) = order.iter().find_map(|(preset, protocol)| list.iter().find(|t| t.preset == *preset && &t.protocol == protocol)) {
+        return PickResult::Playable(t);
+    }
+    if list.iter().any(|t| t.protocol == StreamProtocol::CtrEncryptedHls) {
+        return PickResult::DrmOnly(DrmKind::Widevine);
+    }
+    if list.iter().any(|t| t.protocol == StreamProtocol::CbcEncryptedHls) {
+        return PickResult::DrmOnly(DrmKind::FairPlay);
+    }
+    PickResult::Unavailable
 }
 
 /// Скачивает текст по адресу. При сбое пробует ещё раз: на плохом интернете соединение иногда обрывается.
@@ -1027,21 +1101,107 @@ mod tests {
         assert!(parse_item(&item).is_none());
     }
 
+    /// Достаёт preset из `Playable`, иначе паникует с понятным сообщением — короче, чем
+    /// каждый раз расписывать `match` там, где ожидается именно успешный выбор.
+    fn playable_preset(result: PickResult<'_>) -> String {
+        match result {
+            PickResult::Playable(t) => t.preset.clone(),
+            other => panic!("ожидался Playable, получено {other:?}"),
+        }
+    }
+
     #[test]
     fn picks_stream_by_preference() {
         let (_, cached) = parse_item(&sample("ALLOW")).unwrap();
-        let aac = pick_transcoding(&cached.transcodings, StreamFormat::HlsAac).unwrap();
-        assert_eq!(aac.preset, "aac_160k");
-        let mp3 = pick_transcoding(&cached.transcodings, StreamFormat::ProgressiveMp3).unwrap();
-        assert_eq!(mp3.preset, "mp3_1_0");
+        assert_eq!(playable_preset(pick_transcoding(&cached.transcodings, StreamFormat::HlsAac)), "aac_160k");
+        assert_eq!(playable_preset(pick_transcoding(&cached.transcodings, StreamFormat::ProgressiveMp3)), "mp3_1_0");
 
-        // нет 160k: берём 96k; нет и его: берём mp3; ничего подходящего: None
+        // нет 160k: берём 96k; нет и его: берём mp3; только master-плейлист без DRM: Unavailable (не играбелен и сам по себе)
         let no160: Vec<Transcoding> = cached.transcodings.iter().filter(|t| t.preset != "aac_160k").cloned().collect();
-        assert_eq!(pick_transcoding(&no160, StreamFormat::HlsAac).unwrap().preset, "aac_96k");
+        assert_eq!(playable_preset(pick_transcoding(&no160, StreamFormat::HlsAac)), "aac_96k");
         let only_mp3: Vec<Transcoding> = cached.transcodings.iter().filter(|t| t.preset == "mp3_1_0").cloned().collect();
-        assert_eq!(pick_transcoding(&only_mp3, StreamFormat::HlsAac).unwrap().preset, "mp3_1_0");
+        assert_eq!(playable_preset(pick_transcoding(&only_mp3, StreamFormat::HlsAac)), "mp3_1_0");
         let only_abr: Vec<Transcoding> = cached.transcodings.iter().filter(|t| t.preset == "abr_sq").cloned().collect();
-        assert!(pick_transcoding(&only_abr, StreamFormat::HlsAac).is_none());
+        assert_eq!(pick_transcoding(&only_abr, StreamFormat::HlsAac), PickResult::Unavailable);
+    }
+
+    /// Таблица по всем комбинациям preset×protocol, которые реально встречаются у SoundCloud,
+    /// плюс точный кейс из дебаг-лога тимлида (6 вариантов, все DRM, ctr и cbc вперемешку).
+    #[test]
+    fn pick_transcoding_drm_table() {
+        fn tc(preset: &str, protocol: StreamProtocol) -> Transcoding {
+            Transcoding { url: format!("https://example/{preset}"), preset: preset.to_string(), protocol }
+        }
+
+        let plain_160_only = vec![tc("aac_160k", StreamProtocol::PlainHls)];
+        let plain_96_only = vec![tc("aac_96k", StreamProtocol::PlainHls)];
+        let mp3_only = vec![tc("mp3_1_0", StreamProtocol::ProgressiveMp3)];
+        let ctr_only = vec![tc("aac_160k", StreamProtocol::CtrEncryptedHls), tc("aac_96k", StreamProtocol::CtrEncryptedHls)];
+        let cbc_only = vec![tc("aac_160k", StreamProtocol::CbcEncryptedHls), tc("aac_96k", StreamProtocol::CbcEncryptedHls)];
+        let ctr_and_cbc_no_plain = vec![
+            tc("aac_160k", StreamProtocol::CbcEncryptedHls),
+            tc("aac_160k", StreamProtocol::CtrEncryptedHls), // порядок в списке не должен влиять: ctr побеждает cbc
+        ];
+        let plain_plus_drm = vec![
+            tc("aac_160k", StreamProtocol::PlainHls),
+            tc("aac_160k", StreamProtocol::CtrEncryptedHls),
+            tc("aac_160k", StreamProtocol::CbcEncryptedHls),
+        ];
+        let empty: Vec<Transcoding> = vec![];
+        let unknown_only = vec![tc("something_new", StreamProtocol::Other("hls-future".into()))];
+        // Точный кейс из лога: aac_160k/aac_96k/abr_sq, каждый в двух DRM-вариантах, plain нет вообще.
+        let exact_log_case = vec![
+            tc("aac_160k", StreamProtocol::CbcEncryptedHls),
+            tc("aac_160k", StreamProtocol::CtrEncryptedHls),
+            tc("aac_96k", StreamProtocol::CbcEncryptedHls),
+            tc("aac_96k", StreamProtocol::CtrEncryptedHls),
+            tc("abr_sq", StreamProtocol::CbcEncryptedHls),
+            tc("abr_sq", StreamProtocol::CtrEncryptedHls),
+        ];
+
+        // (имя кейса, список, ожидаемый preset для Playable или None для DrmOnly/Unavailable, ожидаемый DrmKind)
+        let table: Vec<(&str, &[Transcoding], Option<&str>, Option<DrmKind>)> = vec![
+            ("только plain 160k", &plain_160_only, Some("aac_160k"), None),
+            ("только plain 96k", &plain_96_only, Some("aac_96k"), None),
+            ("только progressive mp3", &mp3_only, Some("mp3_1_0"), None),
+            ("только ctr (Widevine-кандидат)", &ctr_only, None, Some(DrmKind::Widevine)),
+            ("только cbc (FairPlay)", &cbc_only, None, Some(DrmKind::FairPlay)),
+            ("ctr+cbc без plain -> ctr побеждает", &ctr_and_cbc_no_plain, None, Some(DrmKind::Widevine)),
+            ("plain+DRM -> plain побеждает, DRM не трогаем", &plain_plus_drm, Some("aac_160k"), None),
+            ("пустой список", &empty, None, None),
+            ("только неизвестный протокол", &unknown_only, None, None),
+            ("точный кейс из лога (6 DRM-вариантов)", &exact_log_case, None, Some(DrmKind::Widevine)),
+        ];
+
+        for (name, list, expected_preset, expected_drm) in table {
+            let got = pick_transcoding(list, StreamFormat::HlsAac);
+            match (expected_preset, expected_drm) {
+                (Some(preset), None) => match got {
+                    PickResult::Playable(t) => assert_eq!(t.preset, preset, "кейс «{name}»: неверный preset"),
+                    other => panic!("кейс «{name}»: ожидался Playable({preset}), получено {other:?}"),
+                },
+                (None, Some(kind)) => assert_eq!(got, PickResult::DrmOnly(kind), "кейс «{name}»"),
+                (None, None) => assert_eq!(got, PickResult::Unavailable, "кейс «{name}»"),
+                (Some(_), Some(_)) => unreachable!("кейс таблицы задан некорректно"),
+            }
+        }
+    }
+
+    #[test]
+    fn progressive_format_prefers_mp3_first() {
+        let mixed = vec![
+            Transcoding { url: "u1".into(), preset: "aac_160k".into(), protocol: StreamProtocol::PlainHls },
+            Transcoding { url: "u2".into(), preset: "mp3_1_0".into(), protocol: StreamProtocol::ProgressiveMp3 },
+        ];
+        assert_eq!(playable_preset(pick_transcoding(&mixed, StreamFormat::ProgressiveMp3)), "mp3_1_0");
+    }
+
+    #[test]
+    fn drm_detection_independent_of_requested_format() {
+        // DrmOnly должен определяться одинаково для обоих StreamFormat, раз обычного варианта нет ни в одном случае.
+        let ctr_only = vec![Transcoding { url: "u".into(), preset: "aac_160k".into(), protocol: StreamProtocol::CtrEncryptedHls }];
+        assert_eq!(pick_transcoding(&ctr_only, StreamFormat::HlsAac), PickResult::DrmOnly(DrmKind::Widevine));
+        assert_eq!(pick_transcoding(&ctr_only, StreamFormat::ProgressiveMp3), PickResult::DrmOnly(DrmKind::Widevine));
     }
 
     #[test]

@@ -215,7 +215,12 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
         return material3::surface(theme, ui, role, add);
     }
 
-    let radius = if role == Surface::PlayerBar { PLAYER_RADIUS } else { PANE_RADIUS };
+    let radius = match role {
+        Surface::PlayerBar => PLAYER_RADIUS,
+        // Правая панель стоит рядом с контентной (она рисуется как M3 с `pane_radius`), поэтому углы у них одни.
+        Surface::SidePanel => f32::from(theme.pane_radius()),
+        _ => PANE_RADIUS,
+    };
     let style = material(theme, radius);
     let margin = glass_margin(role);
 

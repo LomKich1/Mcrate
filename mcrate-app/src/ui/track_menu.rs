@@ -10,6 +10,7 @@ use crate::app::{McrateApp, View};
 use crate::controller::{DownloadVisual, LikeKey};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, glass, with_alpha};
+use crate::ui::anim::{OPEN_DURATION, open_spring};
 use crate::ui::playlists::PlaylistDialog;
 use crate::ui::ripple;
 use crate::ui::thanos::{self, RemovalKind};
@@ -42,6 +43,15 @@ const GLASS_FILL_ALPHA: u8 = 235;
 const SHADOW_OFFSET_Y: i8 = 2;
 const SHADOW_BLUR: u8 = 10;
 const SHADOW_ALPHA: u8 = 60;
+/// Размер «капли», из которой вырастает меню (примерно кнопка «три точки»; у курсора выглядит как точка нажатия).
+const REVEAL_START_SIZE: f32 = 36.0;
+/// С какой доли раскрытия содержимое начинает проявляться и когда становится полностью видимым:
+/// сначала растёт карточка, потом в ней появляются пункты.
+const CONTENT_FADE_FROM: f32 = 0.2;
+const CONTENT_FADE_TO: f32 = 0.7;
+/// Первое время (секунды) после открытия, пока нажатия по пунктам не принимаются: пункты ещё проявляются,
+/// а кнопка мыши, которой открыли меню, могла сработать по пункту под курсором.
+const CLICKABLE_AFTER: f32 = 0.12;
 
 /// От чего отсчитывать место меню (координаты окна).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -57,6 +67,8 @@ pub(crate) struct OpenTrackMenu {
     track: Track,
     anchor: MenuAnchor,
     row_id: Id,
+    /// Время egui (`InputState::time`) в момент открытия: от него идёт анимация раскрытия.
+    opened_at: f64,
 }
 
 /// Что выбрали в меню.
@@ -127,6 +139,41 @@ pub(crate) fn request_menu(ctx: &Context, track: &Track, anchor: MenuAnchor, row
     ctx.data_mut(|d| d.insert_temp(request_id(), (track.clone(), anchor, row_id)));
 }
 
+impl MenuAnchor {
+    /// Точка, из которой вырастает меню: центр кнопки или курсор.
+    fn origin(self) -> Pos2 {
+        match self {
+            MenuAnchor::Button(button) => button.center(),
+            MenuAnchor::Cursor(cursor) => cursor,
+        }
+    }
+}
+
+/// Видимая часть меню на шаге раскрытия `progress` (0 у «капли», 1 у полного размера; пружина может уйти за 1).
+/// Капля размера `start_size` стоит в углу, ближайшем к `origin`, и растёт к полному размеру `full`.
+/// Так же раскрываются и подсказки (`ui/tooltip.rs`).
+pub(super) fn reveal_rect(full: Rect, origin: Pos2, start_size: Vec2, progress: f32) -> Rect {
+    let size = start_size.min(full.size());
+    let min_x = if origin.x > full.center().x { full.right() - size.x } else { full.left() };
+    let min_y = if origin.y > full.center().y { full.bottom() - size.y } else { full.top() };
+    let start = Rect::from_min_size(Pos2::new(min_x, min_y), size);
+    let p = progress.max(0.0);
+    Rect::from_min_max(start.min.lerp(full.min, p), start.max.lerp(full.max, p))
+}
+
+/// Скругление в ходе раскрытия: у капли почти круг, к концу обычное скругление меню. Не больше половины меньшей стороны.
+pub(super) fn reveal_radius(rect: Rect, final_radius: f32, progress: f32) -> f32 {
+    let start = REVEAL_START_SIZE / 2.0;
+    let radius = start + (final_radius - start) * progress.clamp(0.0, 1.0);
+    radius.min(rect.width().min(rect.height()) / 2.0)
+}
+
+/// Прозрачность содержимого на шаге раскрытия: плавно 0 -> 1 между `CONTENT_FADE_FROM` и `CONTENT_FADE_TO`.
+pub(super) fn content_opacity(progress: f32) -> f32 {
+    let x = ((progress - CONTENT_FADE_FROM) / (CONTENT_FADE_TO - CONTENT_FADE_FROM)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
 impl McrateApp {
     /// Выполняет запрошенный лайк и выкладывает актуальное множество лайков для строк. Раз за кадр, до отрисовки экранов.
     pub(crate) fn sync_row_state(&mut self, ctx: &Context) {
@@ -183,7 +230,8 @@ impl McrateApp {
             request
         });
         if let Some((track, anchor, row_id)) = request {
-            self.track_menu = Some(OpenTrackMenu { track, anchor, row_id });
+            let opened_at = ctx.input(|i| i.time);
+            self.track_menu = Some(OpenTrackMenu { track, anchor, row_id, opened_at });
         }
         let Some(open) = &self.track_menu else { return };
         // Пока распадается одна строка, не запускаем второе удаление: это сохраняет стабильную геометрию виртуального списка.
@@ -201,18 +249,30 @@ impl McrateApp {
         let items = menu_items(downloadable, removal);
         // В Liquid Glass рамка без заливки: под пунктами настоящее стекло.
         let glassy = theme.glass_active();
-        let frame = if glassy { glass_frame(theme).fill(Color32::TRANSPARENT) } else { m3_frame(theme) };
+        let frame = if glassy { glass_frame(theme) } else { m3_frame(theme) };
         let pos = anchored_position(ctx.content_rect(), open.anchor, items.len(), &frame);
+        let reveal = Reveal::new(ctx, open, theme, items.len(), pos);
+        if reveal.animating {
+            ctx.request_repaint();
+        }
+        // Раскладка пунктов идёт по полному размеру, а фон и обрезку по видимой части задаёт `reveal`.
+        let layout = Frame::new().inner_margin(frame.inner_margin);
+        let final_radius = if glassy { glass::MENU_RADIUS } else { f32::from(theme.shape_radius(ShapeRole::Medium)) };
 
         let area = Area::new(Id::unique("track_menu")).order(Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             let slot = ui.painter().add(Shape::Noop);
-            let shown = frame.show(ui, |ui| {
+            let shown = layout.show(ui, |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(reveal.rect));
+                ui.set_opacity(reveal.content_opacity);
                 ui.set_width(MENU_WIDTH);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 items.iter().find_map(|&(action, icon, label)| menu_item(ui, theme, icon, label).then_some(action))
             });
+            let radius = reveal_radius(reveal.rect, final_radius, reveal.progress);
             if glassy {
-                glass::paint_floating(ui, theme, slot, shown.response.rect, glass::MENU_RADIUS);
+                glass::paint_floating(ui, theme, slot, reveal.rect, radius);
+            } else {
+                ui.painter().set(slot, m3_background(theme, reveal.rect, radius, reveal.content_opacity));
             }
             shown.inner
         });
@@ -220,7 +280,8 @@ impl McrateApp {
         let outside_press =
             ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
-        let chosen = area.inner;
+        // Пока меню раскрывается, выбор не принимаем (см. `CLICKABLE_AFTER`).
+        let chosen = if reveal.elapsed < CLICKABLE_AFTER { None } else { area.inner };
         if let Some(action) = chosen
             && let Some(open) = &self.track_menu
         {
@@ -270,6 +331,44 @@ impl McrateApp {
             self.finish_track_removal(finished.track, finished.kind);
         }
     }
+}
+
+/// Состояние раскрытия меню в этом кадре.
+struct Reveal {
+    /// Видимая часть меню (капля -> полный размер).
+    rect: Rect,
+    /// Шаг пружины: 0 в начале, чуть больше 1 в пике, 1 в конце.
+    progress: f32,
+    /// Прозрачность пунктов и тени.
+    content_opacity: f32,
+    /// Секунд с момента открытия.
+    elapsed: f32,
+    animating: bool,
+}
+
+impl Reveal {
+    /// `pos` это левый верхний угол полного меню. При включённом «уменьшении движения» меню появляется сразу.
+    fn new(ctx: &Context, open: &OpenTrackMenu, theme: &Theme, item_count: usize, pos: Pos2) -> Self {
+        let full = Rect::from_min_size(pos, vec2(MENU_WIDTH, item_count as f32 * ITEM_HEIGHT + 2.0 * f32::from(MENU_PADDING)));
+        let elapsed = (ctx.input(|i| i.time) - open.opened_at).max(0.0) as f32;
+        if theme.settings.reduce_motion || elapsed >= OPEN_DURATION {
+            return Self { rect: full, progress: 1.0, content_opacity: 1.0, elapsed, animating: false };
+        }
+        let progress = open_spring(elapsed);
+        Self { rect: reveal_rect(full, open.anchor.origin(), Vec2::splat(REVEAL_START_SIZE), progress), progress, content_opacity: content_opacity(progress), elapsed, animating: true }
+    }
+}
+
+/// Фон и тень карточки Material 3 для видимой части меню. Тень проявляется вместе с пунктами.
+fn m3_background(theme: &Theme, rect: Rect, radius: f32, opacity: f32) -> Shape {
+    let shadow = Shadow {
+        offset: [0, SHADOW_OFFSET_Y],
+        blur: SHADOW_BLUR,
+        spread: 0,
+        color: Color32::from_black_alpha((f32::from(SHADOW_ALPHA) * opacity) as u8),
+    };
+    let corner = egui::CornerRadius::same(radius.round() as u8);
+    Shape::Vec(vec![shadow.as_shape(rect, corner).into(), egui::epaint::RectShape::filled(rect, corner, theme.palette.surface_container).into()])
 }
 
 /// Пункты меню в порядке показа. Удаление зависит от коллекции, в которой показан трек.
@@ -457,6 +556,25 @@ mod tests {
         let anchor = MenuAnchor::Cursor(Pos2::new(1000.0, 700.0));
         let pos = anchored_position(WINDOW, anchor, 2, &frame);
         assert_eq!(pos, Pos2::new(1000.0 - MENU_WIDTH - 2.0, 700.0 - 2.0 * ITEM_HEIGHT - 18.0));
+    }
+
+    #[test]
+    fn reveal_starts_as_a_drop_in_the_corner_nearest_the_origin() {
+        let full = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(260.0, 160.0));
+        let drop = reveal_rect(full, Pos2::new(100.0, 100.0), Vec2::splat(REVEAL_START_SIZE), 0.0);
+        assert_eq!(drop, Rect::from_min_size(full.min, Vec2::splat(REVEAL_START_SIZE)));
+        let flipped = reveal_rect(full, Pos2::new(360.0, 260.0), Vec2::splat(REVEAL_START_SIZE), 0.0);
+        assert_eq!(flipped.max, full.max, "курсор у правого нижнего угла: капля стоит в нём");
+        assert_eq!(reveal_rect(full, Pos2::new(100.0, 100.0), Vec2::splat(REVEAL_START_SIZE), 1.0), full);
+    }
+
+    #[test]
+    fn reveal_radius_goes_from_round_to_menu_radius() {
+        let full = Rect::from_min_size(Pos2::ZERO, vec2(260.0, 160.0));
+        assert_eq!(reveal_radius(Rect::from_min_size(Pos2::ZERO, Vec2::splat(REVEAL_START_SIZE)), 12.0, 0.0), REVEAL_START_SIZE / 2.0);
+        assert_eq!(reveal_radius(full, 12.0, 1.0), 12.0);
+        assert_eq!(content_opacity(0.0), 0.0);
+        assert_eq!(content_opacity(1.0), 1.0);
     }
 
     #[test]
