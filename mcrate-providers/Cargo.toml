@@ -17,7 +17,7 @@ serde_json = "1.0.154"
 # Асинхронный замок: client_id SoundCloud добывает один запрос, остальные ждут (тот же tokio, что у движка).
 # rt: `spawn_blocking` для обложек (чтение тегов и разбор картинок не должны занимать потоки сети),
 # фоновые задачи объединённого поиска и ожидание его мгновенных источников.
-tokio = { version = "1.54.1", features = ["sync", "rt"] }
+tokio = { version = "1.54.1", features = ["sync", "rt", "process", "time"] }
 # Разбор картинок обложек (JPEG у SoundCloud и в тегах, PNG и WebP тоже встречаются). Только чистый Rust, без C-библиотек.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 

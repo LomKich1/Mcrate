@@ -254,7 +254,7 @@ fn provider_badge(provider: mcrate_core::ProviderKind) -> Option<&'static str> {
         mcrate_core::ProviderKind::Yandex => None, // TODO: Some("YM") после подключения Yandex Music.
         mcrate_core::ProviderKind::Vk => None, // TODO: Some("VK") после подключения VK Music.
         mcrate_core::ProviderKind::Spotify => None, // TODO: Some("SP") после подключения Spotify.
-        mcrate_core::ProviderKind::YoutubeMusic => None, // TODO: Some("YT") после подключения YouTube Music.
+        mcrate_core::ProviderKind::YoutubeMusic => Some("YT"),
         mcrate_core::ProviderKind::Local => Some("ПК"),
     }
 }

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use aes::Aes128;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
@@ -22,6 +23,31 @@ use crate::ts;
 
 /// Верхний предел размера одного трека, чтобы по ошибке не забить всю память (300 МБ).
 const MAX_BYTES: usize = 300 * 1024 * 1024;
+
+/// Сколько раз всего пробуем скачать прямую ссылку (первая попытка + повторы).
+const DIRECT_ATTEMPTS: u32 = 4;
+/// Пауза перед повтором растёт линейно: шаг, 2 шага, 3 шага.
+const DIRECT_RETRY_STEP: Duration = Duration::from_millis(1500);
+
+/// Исход неудачной попытки скачивания: повторять или сразу сдаваться.
+enum AttemptError {
+    /// Сеть моргнула или сервер временно недоступен: следующая попытка может пройти.
+    Retry(ProviderError),
+    /// Повтор не поможет (ссылка устарела, диск, отмена): возвращаем ошибку сразу.
+    Fatal(ProviderError),
+}
+
+/// Коды 4xx (кроме 408 и 429) значат «ссылка не годится»: у googlevideo так отвечает на устаревшую подпись
+/// или чужой IP. Повтор той же ссылки бесполезен, быстрее отдать ошибку. 5xx, 408 и 429 временные.
+fn attempt_error_for_status(status: reqwest::StatusCode, error: ProviderError) -> AttemptError {
+    let temporary = status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+    if temporary { AttemptError::Retry(error) } else { AttemptError::Fatal(error) }
+}
+
+/// Первая попытка создаёт файл заново, докачка дописывает в конец уже существующего.
+fn open_for_attempt(dest: &Path, written: u64) -> std::io::Result<File> {
+    if written == 0 { File::create(dest) } else { std::fs::OpenOptions::new().append(true).open(dest) }
+}
 
 /// Ключ шифрования куска (HLS, метод AES-128).
 #[derive(Debug, Clone, PartialEq)]
@@ -309,26 +335,54 @@ impl StreamDownloader {
         result
     }
 
-    /// Прямая ссылка: читаем тело ответа порциями и сразу пишем в файл.
+    /// Прямая ссылка: читаем тело ответа порциями и сразу пишем в файл. Обрыв соединения (в том числе
+    /// «error sending request» у googlevideo) повторяем до `DIRECT_ATTEMPTS` раз, а уже скачанное не теряем:
+    /// продолжаем с места обрыва заголовком `Range` (плеер к этому моменту мог начать читать файл).
     async fn progressive_direct(&self, url: &str, dest: &Path, progress: &DownloadProgress) -> ProviderResult<()> {
-        let mut resp = self.client.get(url).send().await.map_err(net_err)?;
-        check_status(resp.status(), url)?;
-        let total = resp.content_length().filter(|n| *n > 0); // общий размер, если сервер его сообщил
-        let mut file = File::create(dest).map_err(|e| local_err(dest, e))?;
         let mut written: u64 = 0;
+        let mut attempt: u32 = 1;
+        loop {
+            match self.direct_attempt(url, dest, progress, &mut written).await {
+                Ok(()) => return Ok(()),
+                Err(AttemptError::Fatal(e)) => return Err(e),
+                Err(AttemptError::Retry(e)) if attempt >= DIRECT_ATTEMPTS || progress.is_cancelled() => return Err(e),
+                Err(AttemptError::Retry(_)) => {
+                    tokio::time::sleep(DIRECT_RETRY_STEP * attempt).await; // 1.5 с, 3 с, 4.5 с
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    /// Одна попытка скачать файл, начиная с байта `written` (0 = с начала). `written` обновляется по мере записи.
+    async fn direct_attempt(&self, url: &str, dest: &Path, progress: &DownloadProgress, written: &mut u64) -> Result<(), AttemptError> {
+        let mut request = self.client.get(url);
+        if *written > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={written}-"));
+        }
+        let mut resp = request.send().await.map_err(|e| AttemptError::Retry(net_err(e)))?;
+        let status = resp.status();
+        if *written > 0 && status != reqwest::StatusCode::PARTIAL_CONTENT {
+            // Сервер игнорирует Range и шлёт файл с начала: дописать нельзя, а переписать файл под читающим плеером тоже.
+            return Err(AttemptError::Fatal(ProviderError::Network("сервер не поддерживает докачку после обрыва".to_string())));
+        }
+        check_status(status, url).map_err(|e| attempt_error_for_status(status, e))?;
+        // content_length при докачке = только остаток, поэтому полный размер = уже записанное + остаток
+        let total = resp.content_length().filter(|n| *n > 0).map(|n| n + *written);
+        let mut file = open_for_attempt(dest, *written).map_err(|e| AttemptError::Fatal(local_err(dest, e)))?;
         // chunk() отдаёт тело ответа по частям, по мере прихода из сети (None = тело кончилось)
-        while let Some(chunk) = resp.chunk().await.map_err(net_err)? {
+        while let Some(chunk) = resp.chunk().await.map_err(|e| AttemptError::Retry(net_err(e)))? {
             if progress.is_cancelled() {
-                return Err(cancelled());
+                return Err(AttemptError::Fatal(cancelled()));
             }
-            written += chunk.len() as u64;
-            if written > MAX_BYTES as u64 {
-                return Err(ProviderError::UnexpectedResponse("файл больше 300 МБ, останавливаемся".to_string()));
+            *written += chunk.len() as u64;
+            if *written > MAX_BYTES as u64 {
+                return Err(AttemptError::Fatal(ProviderError::UnexpectedResponse("файл больше 300 МБ, останавливаемся".to_string())));
             }
-            file.write_all(&chunk).map_err(|e| local_err(dest, e))?;
+            file.write_all(&chunk).map_err(|e| AttemptError::Fatal(local_err(dest, e)))?;
             progress.add_bytes(chunk.len() as u64);
             if let Some(total) = total {
-                progress.set_fraction(written as f32 / total as f32);
+                progress.set_fraction(*written as f32 / total as f32);
             }
         }
         Ok(())
@@ -558,5 +612,66 @@ mod tests {
         assert!(decrypt_segment(&encrypted, &[8u8; 16], &iv).is_err());
         assert!(decrypt_segment(&encrypted[..encrypted.len() - 1], &key, &iv).is_err());
         assert!(decrypt_segment(&[], &key, &iv).is_err());
+    }
+
+    /// Мини-сервер на localhost: на каждое соединение отвечает очередным сценарием из списка.
+    /// Нужен, чтобы проверять повторы без настоящей сети.
+    async fn serve(scripts: Vec<fn(&str) -> Option<Vec<u8>>>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for script in scripts {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                // None = сразу рвём соединение, как делает перегруженный узел googlevideo
+                if let Some(reply) = script(&String::from_utf8_lossy(&buf[..n])) {
+                    socket.write_all(&reply).await.unwrap();
+                }
+            }
+        });
+        url
+    }
+
+    async fn download(url: &str) -> (ProviderResult<()>, Vec<u8>) {
+        let dest = std::env::temp_dir().join(format!("mcrate-net-test-{}-{:p}.bin", std::process::id(), url));
+        let progress = DownloadProgress::new();
+        let result = StreamDownloader::new().unwrap().download_progressive(&StreamSource::DirectUrl(url.to_string()), &dest, &progress).await;
+        let bytes = std::fs::read(&dest).unwrap_or_default();
+        let _ = std::fs::remove_file(&dest);
+        (result, bytes)
+    }
+
+    #[tokio::test]
+    async fn direct_download_retries_after_dropped_connection() {
+        let ok: fn(&str) -> Option<Vec<u8>> = |_| Some(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec());
+        let url = serve(vec![|_| None, ok]).await;
+        let (result, bytes) = download(&url).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(bytes, b"hello");
+    }
+
+    #[tokio::test]
+    async fn direct_download_resumes_with_range_after_cut_body() {
+        // Первый ответ обещает 10 байт, присылает 4 и закрывается; второй должен получить Range с 4-го байта.
+        let cut: fn(&str) -> Option<Vec<u8>> = |_| Some(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123".to_vec());
+        let rest: fn(&str) -> Option<Vec<u8>> = |req| {
+            assert!(req.to_lowercase().contains("range: bytes=4-"), "нет Range: {req}");
+            Some(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nConnection: close\r\n\r\n456789".to_vec())
+        };
+        let url = serve(vec![cut, rest]).await;
+        let (result, bytes) = download(&url).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(bytes, b"0123456789");
+    }
+
+    #[tokio::test]
+    async fn direct_download_does_not_retry_expired_link() {
+        // Второго сценария нет: повторный запрос завис бы на accept и тест не завершился бы.
+        let forbidden: fn(&str) -> Option<Vec<u8>> = |_| Some(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec());
+        let url = serve(vec![forbidden]).await;
+        let (result, _) = download(&url).await;
+        assert!(matches!(result, Err(ProviderError::Network(m)) if m.contains("403")));
     }
 }

@@ -35,7 +35,7 @@ use mcrate_core::{
     Scope, Subscriptions, SyncPlan, Track, known_tracks_by, paths,
 };
 use mcrate_providers::{
-    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, Part, SoundCloudProvider, UnifiedSearch,
+    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, Part, SoundCloudProvider, UnifiedSearch, YoutubeMusicProvider,
     avatar as avatar_store, known_album_tracks,
 };
 
@@ -258,6 +258,14 @@ impl Controller {
             Ok(p) => (Some(p.clone()), find.with_remote(p)),
             Err(e) => (None, find.with_unavailable(ProviderKind::SoundCloud, e)),
         };
+        // YouTube Music: без входа в аккаунт, поэтому отдельного состояния аккаунта у него нет.
+        let (youtube_music, find) = match YoutubeMusicProvider::new() {
+            Ok(p) => {
+                let p = Arc::new(p);
+                (Some(p.clone()), find.with_remote(p))
+            }
+            Err(e) => (None, find.with_unavailable(ProviderKind::YoutubeMusic, e.to_string())),
+        };
 
         // Страницы авторов: все сервисы с методами `artist*`. Свои файлы сюда не нужны: их автор собирается из тегов.
         let artists = match &soundcloud {
@@ -292,6 +300,9 @@ impl Controller {
         let mut providers: Vec<Arc<dyn MusicProvider>> = vec![local.clone()];
         if let Some(sc) = &soundcloud {
             providers.push(sc.clone());
+        }
+        if let Some(yt) = youtube_music {
+            providers.push(yt);
         }
         let (engine, audio_error) = match PlaybackEngine::new(providers) {
             Ok(e) => (Some(e), None),

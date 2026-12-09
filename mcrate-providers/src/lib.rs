@@ -8,6 +8,7 @@ pub mod covers; // картинки обложек: из сети и из фай
 pub mod local;
 pub mod search;
 pub mod soundcloud;
+pub mod youtube_music; // YouTube Music: поиск и звук (неофициальный InnerTube, без входа в аккаунт)
 
 pub use album::{AlbumPage, AlbumPages, known_album_tracks};
 pub use artist::{ArtistPage, ArtistPages, Part, Problem};
@@ -17,3 +18,4 @@ pub use local::LocalProvider; // чтобы писать mcrate_providers::Local
 pub use mcrate_net::StreamDownloader;
 pub use search::{SearchScope, SourceStatus, UnifiedSearch};
 pub use soundcloud::{SoundCloudProvider, StreamFormat}; // загрузчик переехал в mcrate-net; старый путь продолжает работать
+pub use youtube_music::YoutubeMusicProvider;
