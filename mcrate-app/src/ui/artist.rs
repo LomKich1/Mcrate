@@ -342,7 +342,7 @@ fn artist_sticky_header(ui: &mut Ui, theme: &Theme, who: (&str, &ArtistPage), do
     let radius = egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: COMPACT_PANEL_RADIUS };
     ui.painter().rect_filled(paint_rect, radius, ui.visuals().panel_fill);
     // Нажатия по панели не должны доходить до строк, которые лежат под ней.
-    ui.interact(paint_rect, ui.id().with("artist_compact_panel"), Sense::click());
+    ui.interact(paint_rect, ui.scope_id().with("artist_compact_panel"), Sense::click());
 
     let details_left = row.left() + COMPACT_HEADER_BACK_WIDTH;
 

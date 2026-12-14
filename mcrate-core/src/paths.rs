@@ -30,6 +30,17 @@ pub fn downloads_index_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("downloads.txt"))
 }
 
+/// Служебные программы, которые приложение скачивает само (yt-dlp): `%APPDATA%\Mcrate\tools`.
+/// Отдельная папка, а не рядом с exe: туда может не быть прав на запись, и так её проще очистить.
+pub fn tools_dir() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("tools"))
+}
+
+/// Порядок клиентов YouTube для yt-dlp, сработавший на этом компьютере: `ytdlp_clients.json`.
+pub fn ytdlp_clients_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("ytdlp_clients.json"))
+}
+
 /// Папка приложения внутри `base` (значение `APPDATA`); отдельной функцией, чтобы проверить без окружения.
 fn app_dir_in(base: Option<OsString>) -> Option<PathBuf> {
     base.map(|dir| PathBuf::from(dir).join(APP_DIR_NAME))

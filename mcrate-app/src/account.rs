@@ -1,4 +1,4 @@
-//! Вход в аккаунт SoundCloud: состояние для интерфейса и разбор ответов фоновых задач.
+//! Вход в аккаунт сервиса (SoundCloud, YouTube Music): состояние для интерфейса и разбор ответов фоновых задач.
 //! Здесь нет ни сети, ни окон: сеть и хранилище секретов живут в `Controller`, окна в `ui/settings`,
 //! а тут только правила «что показывать после такого-то ответа», чтобы их можно было проверить тестами.
 
@@ -25,8 +25,10 @@ pub enum AccountEvent {
 }
 
 /// Состояние входа вместе с сообщениями для пользователя.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Account {
+    /// Название сервиса для сообщений («SoundCloud»).
+    service: Service,
     state: AccountState,
     /// Почему не удалось войти (показывается в окне ввода токена).
     error: Option<String>,
@@ -36,10 +38,39 @@ pub struct Account {
     waiting_name: bool,
 }
 
+/// Сервис, к которому относится вход: от него зависят тексты сообщений.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    SoundCloud,
+    YoutubeMusic,
+}
+
+impl Service {
+    /// Название для сообщений.
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::SoundCloud => "SoundCloud",
+            Service::YoutubeMusic => "YouTube Music",
+        }
+    }
+}
+
+impl Default for Account {
+    /// Аккаунт SoundCloud без входа.
+    fn default() -> Self {
+        Self::new(Service::SoundCloud)
+    }
+}
+
 impl Account {
+    /// Без входа.
+    pub fn new(service: Service) -> Self {
+        Self { service, state: AccountState::SignedOut, error: None, notice: None, waiting_name: false }
+    }
+
     /// Токен нашёлся в хранилище при запуске: считаем, что вход есть, имя придёт позже.
-    pub fn restored() -> Self {
-        Self { state: AccountState::SignedIn { name: None }, waiting_name: true, ..Self::default() }
+    pub fn restored(service: Service) -> Self {
+        Self { state: AccountState::SignedIn { name: None }, waiting_name: true, ..Self::new(service) }
     }
 
     pub fn state(&self) -> &AccountState {
@@ -102,7 +133,7 @@ impl Account {
             }
             AccountEvent::SignIn { result: Err(e), .. } => {
                 self.state = AccountState::SignedOut;
-                self.error = Some(sign_in_error_text(&e));
+                self.error = Some(sign_in_error_text(self.service, &e));
                 false
             }
             AccountEvent::Name(result) => {
@@ -118,7 +149,7 @@ impl Account {
                     }
                     Err(ProviderError::NotAuthorized) => {
                         self.state = AccountState::SignedOut;
-                        self.notice = Some("Вход в SoundCloud устарел. Введите токен заново.".to_string());
+                        self.notice = Some(format!("Вход в {} устарел. Введите токен заново.", self.service.name()));
                         true
                     }
                     Err(_) => false, // нет сети и подобное: вход оставляем, имя покажем позже
@@ -129,14 +160,18 @@ impl Account {
 }
 
 /// Текст для окна ввода токена: что случилось и что делать.
-pub fn sign_in_error_text(error: &ProviderError) -> String {
-    match error {
-        ProviderError::NotAuthorized => {
+pub fn sign_in_error_text(service: Service, error: &ProviderError) -> String {
+    let name = service.name();
+    match (error, service) {
+        (ProviderError::NotAuthorized, Service::SoundCloud) => {
             "SoundCloud не принял токен. Проверьте, что скопировано всё значение oauth_token и что вы вошли в аккаунт на сайте.".to_string()
         }
-        ProviderError::Network(_) => "Не удалось связаться с SoundCloud. Проверьте соединение и повторите.".to_string(),
-        ProviderError::UnexpectedResponse(_) => "SoundCloud ответил неожиданно. Попробуйте ещё раз позже.".to_string(),
-        other => other.to_string(),
+        (ProviderError::NotAuthorized, Service::YoutubeMusic) => {
+            "YouTube Music не принял cookie. Проверьте, что скопирован весь заголовок Cookie (в нём должен быть SAPISID) и что вы вошли в аккаунт на music.youtube.com.".to_string()
+        }
+        (ProviderError::Network(_), _) => format!("Не удалось связаться с {name}. Проверьте соединение и повторите."),
+        (ProviderError::UnexpectedResponse(_), _) => format!("{name} ответил неожиданно. Попробуйте ещё раз позже."),
+        (other, _) => other.to_string(),
     }
 }
 
@@ -191,9 +226,9 @@ mod tests {
     #[test]
     fn the_error_text_never_repeats_service_details() {
         // В тексте для пользователя нет ни кода ответа, ни фрагмента тела: токен и чужие данные там оказаться не могут.
-        let text = sign_in_error_text(&ProviderError::Network("код 500: secret-body".into()));
+        let text = sign_in_error_text(Service::SoundCloud, &ProviderError::Network("код 500: secret-body".into()));
         assert!(!text.contains("secret-body") && !text.contains("500"));
-        let text = sign_in_error_text(&ProviderError::UnexpectedResponse("secret-body".into()));
+        let text = sign_in_error_text(Service::SoundCloud, &ProviderError::UnexpectedResponse("secret-body".into()));
         assert!(!text.contains("secret-body"));
     }
 
@@ -208,7 +243,7 @@ mod tests {
 
     #[test]
     fn restored_login_fetches_the_name_in_the_background() {
-        let mut a = Account::restored();
+        let mut a = Account::restored(Service::SoundCloud);
         assert_eq!(*a.state(), AccountState::SignedIn { name: None });
         assert!(a.is_busy(), "пока имя запрашивается, перерисовываемся");
         assert!(!a.apply(AccountEvent::Name(Ok(me("Я")))));
@@ -218,7 +253,7 @@ mod tests {
 
     #[test]
     fn offline_start_keeps_the_login() {
-        let mut a = Account::restored();
+        let mut a = Account::restored(Service::SoundCloud);
         assert!(!a.apply(AccountEvent::Name(Err(ProviderError::Network("нет сети".into())))));
         assert_eq!(*a.state(), AccountState::SignedIn { name: None }, "нет сети: вход не теряем");
         assert!(!a.is_busy() && a.notice().is_none(), "и не крутим перерисовку вечно");
@@ -226,7 +261,7 @@ mod tests {
 
     #[test]
     fn expired_token_signs_out_and_asks_to_delete_it() {
-        let mut a = Account::restored();
+        let mut a = Account::restored(Service::SoundCloud);
         assert!(a.apply(AccountEvent::Name(Err(ProviderError::NotAuthorized))), "токен из хранилища надо удалить");
         assert_eq!(*a.state(), AccountState::SignedOut);
         assert!(a.notice().unwrap().contains("устарел"));
@@ -234,12 +269,12 @@ mod tests {
 
     #[test]
     fn late_name_answer_does_not_undo_a_sign_out_or_a_new_sign_in() {
-        let mut a = Account::restored();
+        let mut a = Account::restored(Service::SoundCloud);
         a.sign_out(None);
         assert!(!a.apply(AccountEvent::Name(Ok(me("Старый")))));
         assert_eq!(*a.state(), AccountState::SignedOut);
 
-        let mut b = Account::restored();
+        let mut b = Account::restored(Service::SoundCloud);
         b.sign_out(None);
         b.begin_sign_in();
         assert!(!b.apply(AccountEvent::Name(Err(ProviderError::NotAuthorized))), "чужой устаревший ответ токен не трогает");
@@ -265,5 +300,16 @@ mod tests {
         assert_eq!(a.error(), Some("SoundCloud сейчас недоступен."));
         a.clear_error();
         assert!(a.error().is_none());
+    }
+
+    #[test]
+    fn texts_name_the_service_and_the_youtube_hint_is_about_cookies() {
+        let yt = sign_in_error_text(Service::YoutubeMusic, &ProviderError::NotAuthorized);
+        assert!(yt.contains("YouTube Music") && yt.contains("Cookie") && !yt.contains("oauth_token"));
+        let net = sign_in_error_text(Service::YoutubeMusic, &ProviderError::Network("x".into()));
+        assert!(net.contains("YouTube Music") && !net.contains("SoundCloud"));
+        let mut a = Account::restored(Service::YoutubeMusic);
+        a.apply(AccountEvent::Name(Err(ProviderError::NotAuthorized)));
+        assert!(a.notice().unwrap().contains("YouTube Music"));
     }
 }

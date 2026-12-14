@@ -50,7 +50,7 @@ enum StreamProtocol {
     /// Всё остальное: master-плейлисты вроде `abr_sq` (не бывает незашифрованным одиночным потоком,
     /// нам такой не подходит независимо от DRM) и протоколы, которых мы ещё не видели. Не падаем
     /// на незнакомой строке, просто не считаем этот вариант играбельным и не относим к известной DRM.
-    Other(#[allow(dead_code)] String),
+    Other(String),
 }
 
 impl StreamProtocol {
@@ -61,6 +61,17 @@ impl StreamProtocol {
             "ctr-encrypted-hls" => Self::CtrEncryptedHls,
             "cbc-encrypted-hls" => Self::CbcEncryptedHls,
             other => Self::Other(other.to_string()),
+        }
+    }
+
+    /// Строка протокола как в ответе SoundCloud: для диагностики в логе.
+    fn as_api(&self) -> &str {
+        match self {
+            Self::PlainHls => "hls",
+            Self::ProgressiveMp3 => "progressive",
+            Self::CtrEncryptedHls => "ctr-encrypted-hls",
+            Self::CbcEncryptedHls => "cbc-encrypted-hls",
+            Self::Other(s) => s,
         }
     }
 }
@@ -131,6 +142,9 @@ const CATALOG_PAGES: usize = 10;
 /// Сколько страниц лайков читаем (по `PAGE_LIMIT`): лайков у людей много больше, чем треков у автора. Сверка по неполному
 /// списку сочла бы нечитанное «снятым на сайте» и стёрла бы лайки здесь, поэтому сверх этого предела отдаём ошибку, а не часть.
 const LIKES_PAGES: usize = 200;
+/// Сколько страниц своих плейлистов читаем (по `PAGE_LIMIT`). Больше двух тысяч плейлистов не бывает; список обязан быть полным,
+/// иначе сверка сочла бы хвост удалённым, поэтому на пределе это ошибка, а не обрезанный ответ.
+const MY_PLAYLISTS_PAGES: usize = 20;
 /// Сколько элементов просим на страницу.
 const PAGE_LIMIT: &str = "100";
 /// Сколько треков плейлиста сервис отдаёт за один запрос «по списку id».
@@ -415,6 +429,14 @@ impl SoundCloudProvider {
             None => Ok(self.me().await?.id),
         }
     }
+
+    /// Лайк так, как его ставит сайт: `PUT`/`DELETE` на `/users/{я}/track_likes/{id}` в api-v2. НЕОФИЦИАЛЬНО, на живом
+    /// аккаунте не проверено; нужен только как запасной путь, если официальный API не принял токен из браузера.
+    async fn set_like_via_site_api(&self, track_id: &str, liked: bool, token: &str) -> ProviderResult<()> {
+        let me = self.account_id().await?;
+        let method = if liked { reqwest::Method::PUT } else { reqwest::Method::DELETE };
+        self.request_text(method, &self.api(&format!("/users/{me}/track_likes/{track_id}")), &[], Some(token)).await.map(|_| ())
+    }
 }
 
 /// Проверяет только те статусы, под которыми SoundCloud обычно маскирует проверку.
@@ -466,8 +488,13 @@ impl MusicProvider for SoundCloudProvider {
         let chosen = match pick_transcoding(&cached.transcodings, self.format) {
             PickResult::Playable(t) => t,
             // DRM: причина типизирована и видна пользователю через текст ProviderError (см. DrmKind::Display).
-            PickResult::DrmOnly(kind) => return Err(ProviderError::Drm(kind)),
+            // В лог пишем все варианты, что вернул SoundCloud: по ним видно, почему трек не играет.
+            PickResult::DrmOnly(kind) => {
+                eprintln!("SoundCloud: трек {} только с DRM ({kind}); варианты: {}", track.id, describe_transcodings(&cached.transcodings));
+                return Err(ProviderError::Drm(kind));
+            }
             PickResult::Unavailable => {
+                eprintln!("SoundCloud: у трека {} нет подходящего потока; варианты: {}", track.id, describe_transcodings(&cached.transcodings));
                 return Err(ProviderError::UnexpectedResponse("у трека нет подходящего потока (aac_160k, aac_96k, mp3)".to_string()));
             }
         };
@@ -497,7 +524,15 @@ impl MusicProvider for SoundCloudProvider {
         };
         let track_urn = format!("soundcloud:tracks:{track_id}");
         let url = format!("{likes_base}/likes/tracks/{track_urn}");
-        self.request_text(method, &url, &[], Some(&token)).await.map(|_| ())
+        match self.request_text(method, &url, &[], Some(&token)).await {
+            Ok(_) => Ok(()),
+            // Токен из браузера выдан сайту, и официальный API мог его не принять. Тогда пробуем тот же запрос, что шлёт сам сайт.
+            // Антибот и прочие ошибки сюда не идут: повтор только усилил бы подозрения.
+            Err(first @ (ProviderError::NotAuthorized | ProviderError::Network(_))) => {
+                self.set_like_via_site_api(track_id, liked, &token).await.map_err(|_| first)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// НЕОФИЦИАЛЬНО: `GET /users/{я}/track_likes` (как у сайта, не проверено на живом аккаунте). Элементы списка
@@ -551,6 +586,23 @@ impl MusicProvider for SoundCloudProvider {
                 if !out.iter().any(|seen| seen.id == info.id) {
                     out.push(info);
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// НЕОФИЦИАЛЬНО: `GET /users/{я}/playlists_without_albums` (так список своих плейлистов запрашивает сайт; с токеном
+    /// в нём должны быть и закрытые, на живом аккаунте не проверено). Альбомы и понравившиеся чужие плейлисты сюда не входят.
+    async fn my_playlists(&self) -> ProviderResult<Vec<PlaylistInfo>> {
+        let me = self.account_id().await?;
+        let (items, complete) = self.get_pages_up_to(&format!("/users/{me}/playlists_without_albums"), MY_PLAYLISTS_PAGES).await?;
+        if !complete {
+            return Err(ProviderError::UnexpectedResponse(format!("плейлистов больше, чем читаем за раз ({} шт.)", MY_PLAYLISTS_PAGES * 100)));
+        }
+        let mut out: Vec<PlaylistInfo> = Vec::new();
+        for info in items.iter().filter_map(|i| parse_playlist(i, AlbumKind::Playlist)) {
+            if !out.iter().any(|seen| seen.id == info.id) {
+                out.push(info);
             }
         }
         Ok(out)
@@ -877,6 +929,14 @@ fn parse_transcodings(item: &Value) -> Vec<Transcoding> {
         .unwrap_or_default()
 }
 
+/// Варианты потока для лога: «пресет/протокол» через запятую. Ссылки не пишем: в логе им не место.
+fn describe_transcodings(list: &[Transcoding]) -> String {
+    if list.is_empty() {
+        return "(нет)".to_string();
+    }
+    list.iter().map(|t| format!("{}/{}", t.preset, t.protocol.as_api())).collect::<Vec<_>>().join(", ")
+}
+
 /// Выбирает поток по порядку предпочтений: обычный (plain) вариант > Widevine-кандидат (ctr,
 /// сегодня не играем, но это отдельная причина от обычного «не найдено») > FairPlay (cbc, на
 /// Windows не поддерживаем принципиально) > ничего подходящего.
@@ -980,6 +1040,18 @@ mod tests {
     use serde_json::json; // json! = удобно писать JSON прямо в коде
 
     /// Трек по образцу того, что отдаёт поиск (поля и пресеты взяты из настоящего ответа).
+    #[test]
+    fn transcodings_are_described_without_urls() {
+        let list = vec![
+            Transcoding { url: "https://api-v2.soundcloud.com/secret".into(), preset: "aac_160k".into(), protocol: StreamProtocol::CtrEncryptedHls },
+            Transcoding { url: "https://x".into(), preset: "abr_sq".into(), protocol: StreamProtocol::from_api("new-proto") },
+        ];
+        let text = describe_transcodings(&list);
+        assert_eq!(text, "aac_160k/ctr-encrypted-hls, abr_sq/new-proto");
+        assert!(!text.contains("https"));
+        assert_eq!(describe_transcodings(&[]), "(нет)");
+    }
+
     fn sample(policy: &str) -> Value {
         json!({
             "id": 123456u64,
@@ -1585,6 +1657,27 @@ mod tests {
         assert_eq!(items.iter().map(|i| i["id"].as_u64().unwrap()).collect::<Vec<_>>(), [3, 2, 1]);
     }
 
+
+    // ---- свои плейлисты аккаунта ----
+
+    #[tokio::test]
+    async fn my_playlists_use_the_account_id_and_skip_broken_items() {
+        let page = json!({ "collection": [
+            { "id": 7u64, "title": "Дорога", "track_count": 12u64 },
+            { "id": 7u64, "title": "Дубль" },
+            { "title": "без id" },
+            { "id": 8u64, "title": "Дом", "is_album": true }
+        ], "next_href": null });
+        let (base, seen) = serve(vec![json!({ "id": 99u64, "username": "Я" }).to_string(), page.to_string()]);
+        let p = provider_at(&base);
+        assert!(matches!(p.my_playlists().await, Err(ProviderError::NotAuthorized)), "без входа запросов нет");
+        p.set_token(Some("2-1-2-abc"));
+        let list = p.my_playlists().await.unwrap();
+        let got: Vec<(&str, u32, AlbumKind)> = list.iter().map(|l| (l.id.as_str(), l.track_count, l.kind)).collect();
+        assert_eq!(got, [("7", 12, AlbumKind::Playlist), ("8", 0, AlbumKind::Album)]);
+        let requests = seen.lock().unwrap().clone();
+        assert!(requests[1].starts_with("GET /users/99/playlists_without_albums?"), "{requests:?}");
+    }
 
     // ---- подписки аккаунта ----
 

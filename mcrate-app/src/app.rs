@@ -236,6 +236,8 @@ pub struct McrateApp {
     pub(crate) toast: crate::ui::toast::ToastState,
     /// Окно ручного восстановления авторизации SoundCloud.
     pub(crate) robot_token_dialog: bool,
+    /// Нажали «Синхронизировать»: страницы стекла рисуются дважды за кадр, поэтому кнопка лишь ставит отметку, а действие выполняет `ui`.
+    pub(crate) sync_requested: std::cell::Cell<bool>,
     /// Временный ввод секрета; очищается после входа или отмены.
     pub(crate) robot_token_text: String,
     /// Закрывать окно только после успешного входа, инициированного из этого окна.
@@ -348,6 +350,7 @@ impl McrateApp {
             np: NowPlayingState::default(),
             toast: Default::default(),
             robot_token_dialog: false,
+            sync_requested: std::cell::Cell::new(false),
             robot_token_text: String::new(),
             robot_token_sign_in_pending: false,
             track_menu: None,
@@ -731,6 +734,9 @@ impl eframe::App for McrateApp {
         }
         self.sync_playback_settings();
         self.handle_input(&ctx);
+        if self.sync_requested.take() {
+            self.ctl.sync_now();
+        }
         self.ctl.tick();
         self.sync_row_state(&ctx);
         crate::ui::thanos::begin_frame(&ctx);
@@ -798,6 +804,10 @@ impl eframe::App for McrateApp {
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
+        }
+        // Назначенная сверка с аккаунтами: в простое кадры не идут, поэтому просим разбудить окно к её сроку.
+        if let Some(wait) = self.ctl.sync_wake_in() {
+            ctx.request_repaint_after(wait.max(Duration::from_secs(1)));
         }
     }
 

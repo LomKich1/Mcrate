@@ -70,7 +70,7 @@ pub(crate) fn paint_glass_search(ui: &mut Ui, theme: &Theme, slot: &GlassSearchS
     host.set_opacity(slot.opacity);
     let ui = &mut host;
 
-    ui.interact(rect, ui.id().with("shield"), Sense::click_and_drag());
+    ui.interact(rect, ui.scope_id().with("shield"), Sense::click_and_drag());
     let edit_id = ui.make_persistent_id(("mcrate_search_field", hint));
     let focused_before = ui.memory(|memory| memory.has_focus(edit_id));
     ui.painter().add(clear_glass(ui, theme, rect, radius));

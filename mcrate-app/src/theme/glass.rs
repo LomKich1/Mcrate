@@ -25,8 +25,6 @@ pub(crate) const PANE_RADIUS: f32 = 36.0;
 pub(crate) const MENU_RADIUS: f32 = 20.0;
 /// Скругление окон Liquid Glass: кнопка-таблетка (радиус 22) стоит в 24 точках от края.
 pub(crate) const DIALOG_RADIUS: f32 = 46.0;
-/// Насколько плёнка выбранного пункта сдвинута к белому.
-const SELECTION_LIFT: f32 = 0.25;
 /// Непрозрачность плёнки у меню и окон: под ними чужой текст, он не должен спорить с их текстом.
 const FLOATING_ALPHA: u8 = 224;
 
@@ -78,14 +76,6 @@ pub fn control_style(theme: &Theme, prominent: bool, corner_radius: f32) -> Glas
     let p = &theme.palette;
     let base = material(theme, corner_radius);
     if prominent { GlassStyle { tint: with_alpha(p.primary, if p.dark { 136 } else { 120 }), ..base } } else { base }
-}
-
-/// Выбранный пункт рейки: то же стекло, плёнка того же веса, но чуть светлее, чем у рейки под ним.
-/// Без плёнки пункт показывал бы голые обои, и на светлом пятне пропадала бы подпись.
-pub fn selection_style(theme: &Theme, corner_radius: f32) -> GlassStyle {
-    let base = material(theme, corner_radius);
-    let lighter = theme.palette.surface_container_high.lerp_to_gamma(Color32::WHITE, SELECTION_LIFT);
-    GlassStyle { tint: with_alpha(lighter, base.tint.a()), ..base }
 }
 
 /// Стеклянная подложка меню и окон: то же стекло с плотной плёнкой. `slot` зарезервирован в слое

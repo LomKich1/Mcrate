@@ -82,7 +82,7 @@ fn search_tab_strip_centered(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab
 /// между ними достаться строкам списка, лежащим ниже. Фона у полосы нет.
 pub(in crate::ui) fn floating_tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
     let shield = centered_strip_rect(ui, ui.available_rect_before_wrap(), tabs);
-    ui.interact(shield, ui.id().with((salt, "shield")), Sense::click_and_drag());
+    ui.interact(shield, ui.scope_id().with((salt, "shield")), Sense::click_and_drag());
     search_tab_strip_centered(ui, theme, salt, tabs, selected)
 }
 
@@ -295,7 +295,7 @@ pub(in crate::ui) fn paint_glass_tab_strip(ui: &mut Ui, theme: &Theme, slot: &Gl
     host.set_opacity(slot.opacity);
     let ui = &mut host;
 
-    ui.interact(rect, ui.id().with("shield"), Sense::click_and_drag());
+    ui.interact(rect, ui.scope_id().with("shield"), Sense::click_and_drag());
     ui.painter().add(glass::clear_glass(ui, theme, rect, rect.height() * 0.5));
 
     let mut rects = Vec::with_capacity(slot.tabs.len());
@@ -306,7 +306,7 @@ pub(in crate::ui) fn paint_glass_tab_strip(ui: &mut Ui, theme: &Theme, slot: &Gl
     }
     let mut clicked = None;
     for (index, ((label, _), tab_rect)) in slot.tabs.iter().zip(&rects).enumerate() {
-        let response = ui.interact(*tab_rect, ui.id().with(("tab", index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let response = ui.interact(*tab_rect, ui.scope_id().with(("tab", index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let active = index == slot.selected;
         paint_tab_glass(ui, theme, &response, *tab_rect, label, active);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));

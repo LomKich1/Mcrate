@@ -9,6 +9,8 @@ pub mod local;
 pub mod search;
 pub mod soundcloud;
 pub mod youtube_music; // YouTube Music: поиск и звук (неофициальный InnerTube, без входа в аккаунт)
+mod ytdlp_clients; // какой клиент YouTube сработал у yt-dlp на этом компьютере
+mod ytdlp_install; // скачивание и обновление yt-dlp в папку приложения
 
 pub use album::{AlbumPage, AlbumPages, known_album_tracks};
 pub use artist::{ArtistPage, ArtistPages, Part, Problem};

@@ -199,7 +199,7 @@ fn playlist_item(ui: &mut Ui, theme: &Theme, playlist: &Playlist, selected: bool
 fn compact_playlist_item(ui: &mut Ui, theme: &Theme, playlist: &Playlist, selected: bool) -> bool {
     let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_ROW_HEIGHT), Sense::hover());
     let base = Rect::from_center_size(slot.center(), Vec2::splat(COMPACT_ITEM_DIAMETER));
-    let id = ui.id().with(("compact_playlist", playlist.id));
+    let id = ui.scope_id().with(("compact_playlist", playlist.id));
     let resp = ui.interact(base, id, Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base);
     let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), HOVER_SECS);

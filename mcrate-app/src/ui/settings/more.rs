@@ -12,7 +12,7 @@ use crate::app::{McrateApp, View};
 use crate::platform;
 use crate::settings::{GlassQuality, GraphicsSettings, Language, PaneFill, WindowBackdrop};
 use crate::theme::{TextRole, Theme};
-use crate::account::AccountState;
+use crate::account::{AccountState, Service};
 use crate::ui::components::{ConfirmDialog, DialogChoice, TokenDialog, back_header, confirm_dialog, token_dialog};
 use crate::ui::layout::{centered_column, pane_scroll, responsive_column, scroll_end_padding};
 use crate::ui::widgets::error_banner;
@@ -29,13 +29,43 @@ fn pane_fill_group(ui: &mut Ui, theme: &Theme, settings: &mut GraphicsSettings) 
     settings.pane_fill = fills[idx];
 }
 
-/// Какое окно аккаунта SoundCloud открыто (хранится в памяти egui).
+/// Подпись справа в строке сервиса: вошли ли и под каким именем.
+fn account_value(state: &AccountState) -> String {
+    match state {
+        AccountState::SignedOut => "Войти".to_string(),
+        AccountState::Checking => "Проверка…".to_string(),
+        AccountState::SignedIn { name: Some(name) } => name.clone(),
+        AccountState::SignedIn { name: None } => "Вы вошли".to_string(),
+    }
+}
+
+/// Заголовок, пояснение и подсказка поля окна входа: у каждого сервиса свой способ взять токен.
+fn token_dialog_texts(service: Service) -> (String, &'static str, &'static str) {
+    let title = format!("Вход в {}", service.name());
+    match service {
+        Service::SoundCloud => (
+            title,
+            "Войдите в аккаунт на soundcloud.com, откройте инструменты разработчика браузера (F12), вкладку \
+             «Application» (в Firefox «Storage»), раздел Cookies. Скопируйте значение oauth_token и вставьте его сюда.",
+            "Значение oauth_token",
+        ),
+        Service::YoutubeMusic => (
+            title,
+            "Войдите в аккаунт на music.youtube.com, откройте инструменты разработчика (F12), вкладку «Network» и обновите страницу. \
+             Выберите любой запрос к music.youtube.com (например, browse), найдите в Request Headers строку Cookie и скопируйте её \
+             значение целиком (в нём должен быть SAPISID). Вставьте его сюда. Это доступ к аккаунту Google: никому его не показывайте.",
+            "Значение заголовка Cookie",
+        ),
+    }
+}
+
+/// Какое окно аккаунта сервиса открыто (хранится в памяти egui).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AccountDialog {
     Closed,
     /// Ввод токена.
     Token,
-    /// «Выйти из SoundCloud?»
+    /// «Выйти из сервиса?»
     SignOut,
 }
 
@@ -176,36 +206,55 @@ impl McrateApp {
     /// или, если вход уже есть, окно выхода.
     pub(crate) fn settings_integrations_view(&mut self, ui: &mut Ui, theme: &Theme) {
         let dialog_id = egui::Id::unique("soundcloud_account_dialog");
+        let yt_dialog_id = egui::Id::unique("youtube_account_dialog");
         self.settings_page(ui, theme, "Интеграции", |app, ui| {
             group_label(ui, theme, "Источники музыки");
-            let soundcloud_value = match app.ctl.soundcloud_state() {
-                AccountState::SignedOut => "Войти".to_string(),
-                AccountState::Checking => "Проверка…".to_string(),
-                AccountState::SignedIn { name: Some(name) } => name.clone(),
-                AccountState::SignedIn { name: None } => "Вы вошли".to_string(),
-            };
+            let soundcloud_value = account_value(app.ctl.soundcloud_state());
+            let youtube_value = account_value(app.ctl.youtube_state());
             let rows = vec![
                 Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
                 Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
                 Row::new(mi::ICON_LIBRARY_MUSIC, "VK Музыка", Trailing::Label("Скоро".into())),
-                Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Label("Скоро".into())),
+                Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value)),
             ];
-            if settings_group(ui, theme, "integrations", rows) == Some(1) {
-                // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
-                let mode = if matches!(app.ctl.soundcloud_state(), AccountState::SignedIn { .. }) { AccountDialog::SignOut } else { AccountDialog::Token };
-                ui.ctx().data_mut(|d| d.insert_temp(dialog_id, mode));
+            let clicked = settings_group(ui, theme, "integrations", rows);
+            // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
+            for (row, service, id) in [(1, Service::SoundCloud, dialog_id), (3, Service::YoutubeMusic, yt_dialog_id)] {
+                if clicked == Some(row) {
+                    let signed_in = matches!(app.account_state(service), AccountState::SignedIn { .. });
+                    let mode = if signed_in { AccountDialog::SignOut } else { AccountDialog::Token };
+                    ui.ctx().data_mut(|d| d.insert_temp(id, mode));
+                }
             }
-            hint_text(ui, theme, "Музыка из SoundCloud ищется на главной вместе со своими файлами.");
-            if let Some(notice) = app.ctl.soundcloud_notice() {
-                ui.add_space(8.0);
-                error_banner(ui, theme, notice);
+            hint_text(ui, theme, "Музыка из SoundCloud и YouTube Music ищется на главной вместе со своими файлами. После входа лайки и плейлисты сервиса синхронизируются.");
+            for service in [Service::SoundCloud, Service::YoutubeMusic] {
+                if let Some(notice) = app.account_notice(service) {
+                    ui.add_space(8.0);
+                    error_banner(ui, theme, &notice);
+                }
             }
-            app.soundcloud_account_dialog(ui.ctx(), theme, dialog_id);
+            app.account_dialog(ui.ctx(), theme, dialog_id, Service::SoundCloud);
+            app.account_dialog(ui.ctx(), theme, yt_dialog_id, Service::YoutubeMusic);
         });
     }
 
-    /// Окно аккаунта SoundCloud, если оно открыто (`dialog_id` хранит, какое именно, во временной памяти egui).
-    fn soundcloud_account_dialog(&mut self, ctx: &egui::Context, theme: &Theme, dialog_id: egui::Id) {
+    fn account_state(&self, service: Service) -> AccountState {
+        match service {
+            Service::SoundCloud => self.ctl.soundcloud_state().clone(),
+            Service::YoutubeMusic => self.ctl.youtube_state().clone(),
+        }
+    }
+
+    fn account_notice(&self, service: Service) -> Option<String> {
+        match service {
+            Service::SoundCloud => self.ctl.soundcloud_notice(),
+            Service::YoutubeMusic => self.ctl.youtube_notice(),
+        }
+        .map(str::to_owned)
+    }
+
+    /// Окно аккаунта сервиса, если оно открыто (`dialog_id` хранит, какое именно, во временной памяти egui).
+    fn account_dialog(&mut self, ctx: &egui::Context, theme: &Theme, dialog_id: egui::Id, service: Service) {
         let mode = ctx.data(|d| d.get_temp::<AccountDialog>(dialog_id)).unwrap_or(AccountDialog::Closed);
         let text_id = dialog_id.with("token_text");
         let close = |ctx: &egui::Context| {
@@ -214,32 +263,36 @@ impl McrateApp {
                 d.insert_temp(text_id, String::new()); // введённый токен в памяти не оставляем
             });
         };
+        let name = service.name();
         match mode {
             AccountDialog::Closed => {}
             AccountDialog::Token => {
-                if matches!(self.ctl.soundcloud_state(), AccountState::SignedIn { .. }) {
+                if matches!(self.account_state(service), AccountState::SignedIn { .. }) {
                     close(ctx); // вход выполнен: окно своё дело сделало
                     return;
                 }
                 let mut text = ctx.data(|d| d.get_temp::<String>(text_id)).unwrap_or_default();
-                let busy = matches!(self.ctl.soundcloud_state(), AccountState::Checking);
-                let spec = TokenDialog {
-                    key: "soundcloud_token",
-                    title: "Вход в SoundCloud",
-                    instructions: "Войдите в аккаунт на soundcloud.com, откройте инструменты разработчика браузера (F12), вкладку \
-                                   «Application» (в Firefox «Storage»), раздел Cookies. Скопируйте значение oauth_token и вставьте его сюда.",
-                    hint: "Значение oauth_token",
-                    error: self.ctl.soundcloud_error(),
-                    busy,
-                    confirm_label: "Войти",
+                let busy = matches!(self.account_state(service), AccountState::Checking);
+                let (title, instructions, hint) = token_dialog_texts(service);
+                let error = match service {
+                    Service::SoundCloud => self.ctl.soundcloud_error(),
+                    Service::YoutubeMusic => self.ctl.youtube_error(),
                 };
+                let key = if service == Service::SoundCloud { "soundcloud_token" } else { "youtube_token" };
+                let spec = TokenDialog { key, title: &title, instructions, hint, error, busy, confirm_label: "Войти" };
                 match token_dialog(ctx, theme, &spec, &mut text) {
                     Some(DialogChoice::Confirm) => {
-                        self.ctl.soundcloud_sign_in(&text);
+                        match service {
+                            Service::SoundCloud => self.ctl.soundcloud_sign_in(&text),
+                            Service::YoutubeMusic => self.ctl.youtube_sign_in(&text),
+                        }
                         ctx.data_mut(|d| d.insert_temp(text_id, text));
                     }
                     Some(DialogChoice::Cancel) => {
-                        self.ctl.soundcloud_dismiss_error();
+                        match service {
+                            Service::SoundCloud => self.ctl.soundcloud_dismiss_error(),
+                            Service::YoutubeMusic => self.ctl.youtube_dismiss_error(),
+                        }
                         close(ctx);
                     }
                     None => {
@@ -248,16 +301,20 @@ impl McrateApp {
                 }
             }
             AccountDialog::SignOut => {
-                let AccountState::SignedIn { name } = self.ctl.soundcloud_state().clone() else {
+                let AccountState::SignedIn { name: who } = self.account_state(service) else {
                     close(ctx); // вход пропал (устарел): выходить не из чего
                     return;
                 };
-                let who = name.map_or_else(|| "под сохранённым токеном".to_string(), |n| format!("как {n}"));
+                let who = who.map_or_else(|| "под сохранённым токеном".to_string(), |n| format!("как {n}"));
                 let text = format!("Вы вошли {who}. После выхода токен будет удалён с этого компьютера.");
-                let spec = ConfirmDialog { key: "soundcloud_sign_out", title: "Выйти из SoundCloud?", text: &text, confirm_label: "Выйти" };
+                let title = format!("Выйти из {name}?");
+                let spec = ConfirmDialog { key: if service == Service::SoundCloud { "soundcloud_sign_out" } else { "youtube_sign_out" }, title: &title, text: &text, confirm_label: "Выйти" };
                 match confirm_dialog(ctx, theme, &spec) {
                     Some(DialogChoice::Confirm) => {
-                        self.ctl.soundcloud_sign_out();
+                        match service {
+                            Service::SoundCloud => self.ctl.soundcloud_sign_out(),
+                            Service::YoutubeMusic => self.ctl.youtube_sign_out(),
+                        }
                         close(ctx);
                     }
                     Some(DialogChoice::Cancel) => close(ctx),

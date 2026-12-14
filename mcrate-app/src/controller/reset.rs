@@ -21,6 +21,7 @@ impl Controller {
     pub fn reset_local_data(&mut self) -> Vec<String> {
         // Выход забывает токен в приложении и в хранилище паролей; запроса к сервису он не делает.
         self.soundcloud_sign_out();
+        self.youtube_sign_out();
         if let Some(engine) = &self.engine {
             engine.reset_local_data(); // звук, очередь, кэш потока, загрузки: в потоке движка
         }
@@ -70,9 +71,7 @@ impl Controller {
         self.subscriptions_syncing = false;
         self.subscriptions_toggled.clear();
         self.subscriptions_synced_since_sign_in = false;
-        self.likes_syncing = false;
-        self.likes_toggled.clear();
-        self.likes_synced_since_sign_in = false;
+        self.reset_sync_state();
     }
 
     /// Выброшены ли ответы фоновых сверок: после выхода из аккаунта они уже ничьи и не должны менять списки.
@@ -81,7 +80,7 @@ impl Controller {
         if matches!(self.soundcloud_state(), AccountState::SignedIn { .. }) {
             return false;
         }
-        while self.likes_rx.try_recv().is_ok() {}
+        // Лайки здесь не трогаем: у них своя проверка входа по сервису (`poll_likes`), а YouTube Music мог остаться в аккаунте.
         while self.subscriptions_rx.try_recv().is_ok() {}
         true
     }

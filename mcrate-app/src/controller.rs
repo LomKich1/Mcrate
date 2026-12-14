@@ -12,13 +12,14 @@
 //! переключение делаем сразу (кнопка не мигает), `set_follow` шлём в фоне; полная сверка с аккаунтом
 //! запускается один раз после входа (`sync_subscriptions`).
 //!
-//! Лайки SoundCloud: лайк ставится в `Likes` сразу и уходит в аккаунт в фоне; полная сверка списка идёт после входа
-//! (`controller/likes_sync.rs`).
+//! Лайки SoundCloud и YouTube Music: лайк ставится в `Likes` сразу и уходит в аккаунт в фоне; полная сверка лайков и
+//! плейлистов идёт после входа и затем по расписанию (`controller/likes_sync.rs`).
 //!
 //! Жанры: `GenreCache` (ядро), файл `genres.txt`. Жанры из тегов игравшего трека запоминаются, чтобы знать их
-//! и у копии того же трека без тегов. UI спрашивает `genre_state`, фильтрам отдаётся `genre_cache`.
+//! и у копии того же трека без тегов.
 
-mod likes_sync; // лайки и аккаунт SoundCloud: отправка и сверка
+mod likes_sync; // лайки и плейлисты аккаунтов: отправка и повторяющаяся сверка
+mod youtube_account; // вход в YouTube Music по cookie
 mod reset; // полный сброс: стирание локальных данных и выход из сервисов
 
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,7 @@ use mcrate_core::secrets::TokenStore;
 use mcrate_core::genres::now_secs;
 use mcrate_core::subscriptions::{apply_toggles, push_plan};
 use mcrate_core::{
-    AlbumRef, ArtistInfo, ArtistRef, GenreCache, GenreState, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, PushOutcome, QueueStore,
+    AlbumRef, ArtistInfo, ArtistRef, GenreCache, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, PushOutcome, QueueStore,
     Scope, Subscriptions, SyncPlan, Track, known_tracks_by, paths,
 };
 use mcrate_providers::{
@@ -39,7 +40,7 @@ use mcrate_providers::{
     avatar as avatar_store, known_album_tracks,
 };
 
-use crate::account::{Account, AccountEvent, AccountState};
+use crate::account::{Account, AccountEvent, AccountState, Service};
 use crate::covers::{CoverHub, MAX_CACHED_FILES};
 
 /// Как назвать сервис в интерфейсе («Свои файлы · в очереди: 3»).
@@ -124,6 +125,12 @@ pub struct Controller {
     local: Arc<LocalProvider>,
     /// SoundCloud (`None`, если не создался сетевой клиент). Тот же объект, что у поиска и движка.
     soundcloud: Option<Arc<SoundCloudProvider>>,
+    /// YouTube Music (`None`, если не создался сетевой клиент). Тот же объект, что у поиска и движка.
+    youtube: Option<Arc<YoutubeMusicProvider>>,
+    /// Вход в аккаунт YouTube Music и ответы его фоновых задач.
+    yt_account: Account,
+    yt_account_tx: std::sync::mpsc::Sender<AccountEvent>,
+    yt_account_rx: std::sync::mpsc::Receiver<AccountEvent>,
     /// Вход в аккаунт SoundCloud: что показывать в настройках.
     account: Account,
     /// Ответы фоновых задач входа (их шлют задачи в среде tokio, читает `tick`).
@@ -202,12 +209,10 @@ pub struct Controller {
     /// Ответы фоновых задач лайков (шлёт задача в среде tokio, читает `tick`).
     likes_tx: std::sync::mpsc::Sender<likes_sync::LikesEvent>,
     likes_rx: std::sync::mpsc::Receiver<likes_sync::LikesEvent>,
-    /// Идёт ли сейчас сверка лайков.
-    likes_syncing: bool,
+    /// Сверка лайков и плейлистов: что идёт сейчас, очередь и расписание.
+    sync: likes_sync::SyncState,
     /// Лайки, поставленные или снятые за время идущей сверки (трек и новое состояние), см. `apply_toggles`.
     likes_toggled: Vec<(Track, bool)>,
-    /// Сверка лайков уже запускалась с момента последнего входа (сбрасывается при выходе).
-    likes_synced_since_sign_in: bool,
     /// Профили авторов из сверки подписок и открытых страниц: аватар и число подписчиков.
     /// В `subscriptions.txt` хранятся только имя и id, поэтому экран подписок берёт превью отсюда.
     subscription_profiles: HashMap<(ProviderKind, String), ArtistInfo>,
@@ -259,7 +264,7 @@ impl Controller {
             Err(e) => (None, find.with_unavailable(ProviderKind::SoundCloud, e)),
         };
         // YouTube Music: без входа в аккаунт, поэтому отдельного состояния аккаунта у него нет.
-        let (youtube_music, find) = match YoutubeMusicProvider::new() {
+        let (youtube, find) = match YoutubeMusicProvider::new() {
             Ok(p) => {
                 let p = Arc::new(p);
                 (Some(p.clone()), find.with_remote(p))
@@ -297,12 +302,14 @@ impl Controller {
         // Нет звукового устройства: UI всё равно запускаем, ошибку покажем пользователю.
         let (account_tx, account_rx) = std::sync::mpsc::channel();
         let account = restore_account(&rt, soundcloud.as_ref(), &account_tx);
+        let (yt_account_tx, yt_account_rx) = std::sync::mpsc::channel();
+        let yt_account = youtube_account::restore_youtube_account(&rt, youtube.as_ref(), &yt_account_tx);
         let mut providers: Vec<Arc<dyn MusicProvider>> = vec![local.clone()];
         if let Some(sc) = &soundcloud {
             providers.push(sc.clone());
         }
-        if let Some(yt) = youtube_music {
-            providers.push(yt);
+        if let Some(yt) = &youtube {
+            providers.push(yt.clone());
         }
         let (engine, audio_error) = match PlaybackEngine::new(providers) {
             Ok(e) => (Some(e), None),
@@ -331,6 +338,10 @@ impl Controller {
             rt: Some(rt),
             local,
             soundcloud,
+            youtube,
+            yt_account,
+            yt_account_tx,
+            yt_account_rx,
             account,
             account_tx,
             account_rx,
@@ -373,9 +384,8 @@ impl Controller {
             subscriptions_synced_since_sign_in: false,
             likes_tx,
             likes_rx,
-            likes_syncing: false,
+            sync: Default::default(),
             likes_toggled: Vec::new(),
-            likes_synced_since_sign_in: false,
             subscription_profiles: HashMap::new(),
             playing: false,
             loading: false,
@@ -482,10 +492,11 @@ impl Controller {
         self.poll_side_artist();
         self.albums.poll();
         self.poll_account();
+        self.poll_youtube_account();
         self.poll_avatar();
         self.poll_subscriptions();
         self.poll_likes();
-        self.sync_likes_after_sign_in();
+        self.drive_sync();
         // Первая сверка подписок после входа: одна на сеанс входа, повторно не дёргаем.
         if !self.subscriptions_synced_since_sign_in && matches!(self.soundcloud_state(), AccountState::SignedIn { .. }) {
             self.subscriptions_synced_since_sign_in = true;
@@ -595,7 +606,7 @@ impl Controller {
             || self.account.is_busy()
             || self.avatar_busy
             || self.subscriptions_syncing
-            || self.likes_syncing
+            || self.account_syncing()
     }
 
     // ---------- автор ----------
@@ -659,28 +670,11 @@ impl Controller {
         self.albums.reload();
     }
 
-    // ---------- жанры ----------
-
-    /// Что известно о жанре трека: известен, искали и не нашли, или ещё не искали.
-    pub fn genre_state(&self, track: &Track) -> GenreState {
-        self.genres.state(track)
-    }
-
-    /// Кэш жанров только для чтения: нужен фильтрам коллекций (`mcrate_core::FilterContext`).
-    pub fn genre_cache(&self) -> &GenreCache {
-        &self.genres
-    }
-
     // ---------- подписки ----------
 
     /// Подписан ли пользователь на этого автора (по локальным подпискам).
     pub fn is_subscribed(&self, artist: &ArtistRef) -> bool {
         self.subscriptions.is_subscribed(artist)
-    }
-
-    /// Идёт ли сверка подписок (нужно для перерисовки).
-    pub fn subscriptions_syncing(&self) -> bool {
-        self.subscriptions_syncing
     }
 
     /// Профиль автора для экрана подписок: аватар и число подписчиков из последней сверки или открытой страницы.
@@ -949,7 +943,7 @@ impl Controller {
         self.account.sign_out(storage_error);
         // Следующий вход снова запустит сверку подписок.
         self.subscriptions_synced_since_sign_in = false;
-        self.forget_likes_sync();
+        self.forget_likes_sync(ProviderKind::SoundCloud);
     }
 
     /// Забирает ответы фоновых задач входа.
@@ -1215,7 +1209,7 @@ fn restore_account(
     rt.spawn(async move {
         let _ = tx.send(AccountEvent::Name(sc.me().await));
     });
-    Account::restored()
+    Account::restored(Service::SoundCloud)
 }
 
 /// Ключ лайкнутого трека: сервис и id (у разных сервисов id могут совпасть).

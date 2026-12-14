@@ -21,6 +21,12 @@ tokio = { version = "1.54.1", features = ["sync", "rt", "process", "time"] }
 # Разбор картинок обложек (JPEG у SoundCloud и в тегах, PNG и WebP тоже встречаются). Только чистый Rust, без C-библиотек.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
+# Проверка SHA-256 скачанного yt-dlp по контрольным суммам релиза (обе уже есть в Cargo.lock у других крейтов).
+sha2 = "0.11"
+hex = "0.4"
+# SHA-1 для заголовка SAPISIDHASH, которым сайт YouTube Music подписывает запросы с cookie аккаунта (SHA-1 здесь требует сам сервис, защитой не служит).
+sha1 = "0.11"
+
 [dev-dependencies]
 mcrate-audio = { path = "../mcrate-audio" }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

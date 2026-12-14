@@ -100,7 +100,7 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
     let (response, visual_rect) = egui_glass::GlassButton::new("")
         .style(crate::theme::glass::control_style(theme, kind == ButtonKind::Filled, f32::INFINITY))
         .icon()
-        .min_size(size.max(vec2(44.0, 44.0)))
+        .min_size(size.max(vec2(GLASS_PILL_MIN_H, GLASS_PILL_MIN_H)))
         .accessible_name(label)
         .show_with(ui, |ui, resp, rect| press_button(ui, resp.id, resp, rect).0);
     let foreground = if kind == ButtonKind::Filled { p.on_primary } else { p.on_surface };
@@ -239,6 +239,11 @@ pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32
 
 /// Боковой отступ содержимого плоской «таблетки».
 const PILL_PAD_X: f32 = 18.0;
+/// Высота «таблетки» в Material 3.
+const PILL_H: f32 = 40.0;
+/// Наименьшая высота стеклянной «таблетки».
+const GLASS_PILL_MIN_H: f32 = 44.0;
+
 /// Место под значок в «таблетке»: сам значок (20) и просвет до подписи (8).
 const PILL_ICON_W: f32 = 20.0 + 8.0;
 
@@ -262,7 +267,7 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
     };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
     let icon_w = if icon.is_some() { PILL_ICON_W } else { 0.0 };
-    let natural = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, 40.0);
+    let natural = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, PILL_H);
     let size = vec2(width.unwrap_or(natural.x), natural.y);
     if glass {
         return glass_pill_button(ui, theme, PillContent { label, icon, kind, galley, size });

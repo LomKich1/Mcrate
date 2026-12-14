@@ -17,7 +17,7 @@ use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view, 
 use super::window_layout::EDGE;
 use super::widgets::{
     BUTTON_PRESS_SECS, ButtonKind, LikedButtonState, SearchField, SearchSpec, apply_list_gap, collage_sample, error_banner, loading_indicator,
-    paint_liked_download_button, pill_button, pill_button_width, playlist_cover,
+    paint_liked_download_button, paint_sync_button, pill_button, pill_button_width, playlist_cover,
 };
 use crate::app::{McrateApp, View};
 use crate::controller::Controller;
@@ -51,10 +51,6 @@ const LOCAL_BUTTONS_W: f32 = 250.0;
 const LIKED_TABS_GAP: f32 = 6.0;
 /// Зазор между строкой «назад + поиск» и закреплёнными вкладками сервисов в узкой раскладке, px.
 const NARROW_TABS_GAP: f32 = 6.0;
-/// Сторона индикатора «идёт синхронизация» под вкладками, px.
-const SYNC_INDICATOR_SIZE: f32 = 20.0;
-/// Отступ после строки «идёт синхронизация», px.
-const SYNC_NOTE_GAP: f32 = 8.0;
 /// Размер числа треков под обложкой, px.
 const COUNT_SIZE: f32 = 13.0;
 /// Зазор между словом «Треки» и числом, px.
@@ -70,8 +66,10 @@ const SIDE_TOP_GAP: f32 = 10.0;
 /// Добавка к верхнему отступу обложки «Понравившихся» в широкой раскладке:
 /// вкладки сервисов и заголовок списка стоят над первым треком, обложка опускается до его верхней грани.
 const LIKED_COVER_DROP: f32 = 61.0;
-/// Сторона интерактивной области кнопки массовой загрузки, px.
+/// Сторона интерактивной области круглых кнопок под обложкой (массовая загрузка, синхронизация), px.
 const LIKED_DOWNLOAD_BUTTON_SIDE: f32 = 44.0;
+/// Зазор между круглыми кнопками под обложкой, px.
+const ROUND_BUTTONS_GAP: f32 = 4.0;
 
 /// Источник треков, для которого строится общая страница коллекции.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -358,29 +356,70 @@ impl McrateApp {
             ui.add_space(10.0);
         }
 
-        if filtered > 0 {
-            let (shuffle, play) = playback_buttons(ui, theme, cover_rect);
-            if shuffle {
-                self.ctl.toggle_shuffle();
-                self.ctl.play_list(self.filtered.clone(), 0);
+        let round = kind == TrackCollectionKind::Liked && !self.collection_items(kind).is_empty();
+        let (shuffle, play) = match cover_rect {
+            Some(cover) => self.wide_actions(ui, theme, cover, (filtered > 0, round)),
+            None => self.narrow_actions(ui, theme, (filtered > 0, round)),
+        };
+        if shuffle {
+            self.ctl.toggle_shuffle();
+            self.ctl.play_list(self.filtered.clone(), 0);
+        }
+        if play {
+            self.ctl.play_list(self.filtered.clone(), 0);
+        }
+    }
+
+    /// Широкая раскладка: «Перемешать» и «Слушать» на ширину обложки, круглые кнопки отдельным рядом по её середине
+    /// (все четыре в ширину обложки не помещаются). `(playback, round)`: какие кнопки показывать.
+    fn wide_actions(&mut self, ui: &mut Ui, theme: &Theme, cover: Rect, (playback, round): (bool, bool)) -> (bool, bool) {
+        let clicked = if playback { cover_playback_buttons(ui, theme, cover) } else { (false, false) };
+        if round {
+            ui.add_space(10.0);
+            let count = 1 + usize::from(self.ctl.can_sync_accounts());
+            let width = LIKED_DOWNLOAD_BUTTON_SIDE * count as f32 + ROUND_BUTTONS_GAP * (count - 1) as f32;
+            let row = Rect::from_min_size(pos2(cover.center().x - width * 0.5, ui.cursor().top()), vec2(width, LIKED_DOWNLOAD_BUTTON_SIDE));
+            ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
+                self.liked_round_buttons(ui, theme);
+            });
+        }
+        clicked
+    }
+
+    /// Узкая раскладка: все кнопки в одном ряду высотой `PLAYBACK_BUTTON_H`.
+    fn narrow_actions(&mut self, ui: &mut Ui, theme: &Theme, (playback, round): (bool, bool)) -> (bool, bool) {
+        if !playback && !round {
+            return (false, false);
+        }
+        let row = vec2(ui.available_width(), PLAYBACK_BUTTON_H);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            let mut clicked = (false, false);
+            if playback {
+                clicked.0 = pill_button(ui, theme, "Перемешать", Some(Icon::Shuffle), ButtonKind::Tonal).clicked();
+                clicked.1 = pill_button(ui, theme, "Слушать", Some(Icon::Play), ButtonKind::Filled).clicked();
             }
-            if play {
-                self.ctl.play_list(self.filtered.clone(), 0);
+            if round {
+                self.liked_round_buttons(ui, theme);
+            }
+            clicked
+        })
+        .inner
+    }
+
+    /// Круглые кнопки «скачать все» и (если есть вход в сервис) «синхронизировать» в текущем горизонтальном ряду.
+    fn liked_round_buttons(&mut self, ui: &mut Ui, theme: &Theme) {
+        ui.spacing_mut().item_spacing.x = ROUND_BUTTONS_GAP;
+        let active = self.ctl.liked_downloads_in_progress();
+        if liked_download_button(ui, theme, active).clicked() {
+            if active {
+                self.ctl.cancel_liked_downloads();
+            } else {
+                self.ctl.download_liked_tracks();
             }
         }
-        if kind == TrackCollectionKind::Liked && !self.collection_items(kind).is_empty() {
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                let active = self.ctl.liked_downloads_in_progress();
-                let response = liked_download_button(ui, theme, active);
-                if response.clicked() {
-                    if active {
-                        self.ctl.cancel_liked_downloads();
-                    } else {
-                        self.ctl.download_liked_tracks();
-                    }
-                }
-            });
+        if self.ctl.can_sync_accounts() && sync_button(ui, theme, &self.ctl).clicked() && !self.ctl.account_syncing() {
+            // Только отмечаем нажатие: страницы Liquid Glass рисуются дважды за кадр, действие выполнит `ui` приложения.
+            self.sync_requested.set(true);
         }
     }
 
@@ -398,7 +437,7 @@ impl McrateApp {
         let (count, current, playing) = view;
         if count == 0 {
             // Вкладки нужны и здесь: пустой сервис не должен запирать пользователя на пустой вкладке.
-            self.liked_scope_header(ui, theme, (kind, true));
+            self.liked_scope_header(ui, theme, kind);
             ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
             return None;
         }
@@ -421,7 +460,7 @@ impl McrateApp {
                 area.show(ui, |ui| {
                     // Первая строка стоит там же, где стояла бы под поиском; над ней область пустая и уходит под поиск.
                     ui.add_space(free.top() - top);
-                    self.liked_scope_header(ui, theme, (kind, true));
+                    self.liked_scope_header(ui, theme, kind);
                     clicked = self.track_collection_rows(ui, theme, &self.filtered, current, playing, kind);
                     if !theme.glass_active() {
                         ui.add_space(10.0);
@@ -450,7 +489,6 @@ impl McrateApp {
                 self.track_collection_panel(ui, theme, PanelInfo { filtered: count, cover_size: 96.0, vertical: false, kind })
             });
             page.main(ui, |ui| {
-                self.liked_scope_header(ui, theme, (kind, false));
                 collection_list_header(ui, theme, count);
                 if count == 0 {
                     ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
@@ -488,26 +526,13 @@ impl McrateApp {
         }
     }
 
-    /// Над списком «Понравившихся»: место под закреплённые вкладки и строка, пока идёт сверка с аккаунтом.
-    /// У остальных коллекций ничего не рисует.
-    /// `(kind, reserve)`: `reserve` = оставить в списке пустое место под вкладки (широкая раскладка: они стоят в колонке
-    /// списка, и первая строка должна лежать под ними). В узкой раскладке вкладки закреплены в шапке, места под них в списке нет.
-    fn liked_scope_header(&self, ui: &mut Ui, theme: &Theme, (kind, reserve): (TrackCollectionKind, bool)) {
-        if kind != TrackCollectionKind::Liked {
-            return;
+    /// Над списком «Понравившихся» в широкой раскладке: место под закреплённые вкладки сервисов.
+    /// У остальных коллекций ничего не рисует. В узкой раскладке вкладки закреплены в шапке, места под них в списке нет.
+    /// Кнопка синхронизации стоит у кнопок воспроизведения (`liked_round_buttons`), а не над списком.
+    fn liked_scope_header(&self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
+        if kind == TrackCollectionKind::Liked && self.liked_tabs_pinned(kind) {
+            centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| reserve_liked_tabs(ui, theme));
         }
-        centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
-            if reserve && self.liked_tabs_pinned(kind) {
-                reserve_liked_tabs(ui, theme);
-            }
-            if self.ctl.likes_syncing() {
-                ui.horizontal(|ui| {
-                    loading_indicator(ui, theme, SYNC_INDICATOR_SIZE);
-                    ui.label(RichText::new("Синхронизация лайков с SoundCloud…").size(13.0).color(theme.palette.on_surface_variant));
-                });
-                ui.add_space(SYNC_NOTE_GAP);
-            }
-        });
     }
 
     /// Что сказать, когда список пуст: после выбора сервиса без лайков причина не в поиске, а в самом сервисе.
@@ -678,7 +703,7 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
     }
     let pressed_at = stored();
     let state = LikedButtonState { pressed_at, active, hovered: response.hovered() };
-    paint_liked_download_button(ui, theme, rect, state);
+    paint_liked_download_button(ui, theme, (rect, response.id), state);
 
     if !active && pressed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs_f32(BUTTON_PRESS_SECS)) {
         ui.ctx().data_mut(|data| data.insert_temp(animation_id, Option::<Instant>::None));
@@ -686,18 +711,26 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
     crate::ui::tooltip::tip(response, theme, if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
 }
 
-/// Кнопки «Перемешать» и «Слушать». Под обложкой (`cover`) делят её ширину пополам: левая граница первой совпадает
-/// с левым краем обложки, правая граница второй с правым. В узком окне обложки над ними нет, и кнопки идут по содержимому.
-fn playback_buttons(ui: &mut Ui, theme: &Theme, cover: Option<Rect>) -> (bool, bool) {
-    let Some(cover) = cover else {
-        return ui
-            .horizontal(|ui| {
-                let shuffle = pill_button(ui, theme, "Перемешать", Some(Icon::Shuffle), ButtonKind::Tonal).clicked();
-                let play = pill_button(ui, theme, "Слушать", Some(Icon::Play), ButtonKind::Filled).clicked();
-                (shuffle, play)
-            })
-            .inner;
+/// Кнопка синхронизации с аккаунтами в стиле кнопки загрузки: без подложки, область 44×44. Значок вращается только
+/// пока идёт настоящая синхронизация. Во время неё нажатие ничего не делает.
+fn sync_button(ui: &mut Ui, theme: &Theme, ctl: &Controller) -> egui::Response {
+    use egui::{CursorIcon, Sense, vec2};
+
+    let syncing = ctl.account_syncing();
+    let (rect, response) = ui.allocate_exact_size(vec2(LIKED_DOWNLOAD_BUTTON_SIDE, LIKED_DOWNLOAD_BUTTON_SIDE), Sense::click());
+    let response = if syncing { response } else { response.on_hover_cursor(CursorIcon::PointingHand) };
+    paint_sync_button(ui, theme, (rect, response.id), syncing);
+    let tip = match (syncing, ctl.likes_syncing()) {
+        (false, _) => "Синхронизировать с аккаунтами",
+        (true, true) => "Синхронизация лайков…",
+        (true, false) => "Синхронизация плейлистов…",
     };
+    crate::ui::tooltip::tip(response, theme, tip)
+}
+
+/// Кнопки «Перемешать» и «Слушать» под обложкой: делят её ширину пополам, левая граница первой совпадает с левым
+/// краем обложки, правая граница второй с правым.
+fn cover_playback_buttons(ui: &mut Ui, theme: &Theme, cover: Rect) -> (bool, bool) {
     let row = Rect::from_min_size(pos2(cover.left(), ui.cursor().top()), vec2(cover.width(), PLAYBACK_BUTTON_H));
     let width = (cover.width() - PLAYBACK_BUTTON_GAP) * 0.5;
     ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {

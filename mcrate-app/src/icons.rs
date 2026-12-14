@@ -55,10 +55,12 @@ pub enum Icon {
     Trash,
     /// Три точки по вертикали: меню действий трека.
     MoreVertical,
+    /// Две стрелки по кругу: синхронизация с аккаунтами.
+    Sync,
 }
 
 impl Icon {
-    const COUNT: usize = 28;
+    const COUNT: usize = 29;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -89,6 +91,7 @@ impl Icon {
         Self::Download,
         Self::Trash,
         Self::MoreVertical,
+        Self::Sync,
     ];
 
     fn material_glyph(self) -> MaterialIcon {
@@ -121,6 +124,7 @@ impl Icon {
             Self::Download => mi::ICON_DOWNLOAD,
             Self::Trash => mi::ICON_DELETE,
             Self::MoreVertical => mi::ICON_MORE_VERT,
+            Self::Sync => mi::ICON_SYNC,
         }
     }
 
@@ -156,6 +160,7 @@ impl Icon {
             Self::Download => ("arrow-download", Style::Filled),
             Self::Trash => ("delete", Style::Filled),
             Self::MoreVertical => ("more-vertical", Style::Filled),
+            Self::Sync => ("arrow-sync", Style::Filled),
         }
     }
 
@@ -321,6 +326,24 @@ fn paint_glyph_centered(painter: &Painter, character: String, font: FontId, cent
     let galley = painter.layout_no_wrap(character, font, color);
     let mesh_center = galley.mesh_bounds.center();
     painter.galley(center - mesh_center.to_vec2(), galley, color);
+}
+
+/// Как `paint_centered`, но значок повёрнут на `angle` радиан (по часовой стрелке) вокруг середины рисунка.
+/// Рисуется мешем и в покое тоже: так в конце вращения значок не перескакивает на другой способ отрисовки.
+pub fn paint_rotated(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, angle): (f32, f32), color: Color32) {
+    let (galley, anchor, _) = icon_layout(theme, painter, (icon, true), size, color);
+    // egui ставит текст на целый физический пиксель; повторяем это, чтобы неподвижный значок был таким же чётким.
+    let ppp = painter.ctx().pixels_per_point();
+    let raw = center - anchor;
+    let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
+    let pivot = origin + anchor;
+    let [w, h] = painter.ctx().fonts(|fonts| fonts.font_image_size());
+    let mut mesh = scaled_mesh(&galley, (origin, pivot, 1.0), vec2(1.0 / w as f32, 1.0 / h as f32));
+    let rotation = egui::emath::Rot2::from_angle(angle);
+    for vertex in &mut mesh.vertices {
+        vertex.pos = pivot + rotation * (vertex.pos - pivot);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Анимированный «эквалайзер» для играющего трека. `t` = время в секундах.

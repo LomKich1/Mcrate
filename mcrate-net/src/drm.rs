@@ -137,14 +137,3 @@ mod tests {
         assert_eq!(DrmType::FairPlayUnsupported.as_log_label(), "fairplay_unsupported");
     }
 }
-
-/// Собирает «обход» DRM: из resolved-трека строит адреса и PSSH.
-/// Это Rust-эквивалент `_real_extract` для DRM-ветки.
-///
-/// `stream_url` — адрес плейлиста/сегмента, который пойдёт в плеер.
-/// `pssh` — Widevine initialization data, извлечённая из m3u8.
-/// Форматы строятся из этих данных отдельно (см. `build_formats`).
-pub struct DrmPassage {
-    pub stream_url: String,
-    pub pssh: Option<String>,
-}

@@ -15,6 +15,8 @@ pub mod likes_sync; // сверка понравившихся с аккаунт
 pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
+pub mod playlists_sync; // получение плейлистов аккаунта сервиса для сверки
+pub mod sync_schedule; // когда повторять сверки с аккаунтами
 pub mod profile; // никнейм и дата создания профиля владельца
 pub mod queue_store; // очередь воспроизведения на диске
 pub mod quick_pick; // подборка «Быстрый выбор» по истории, лайкам и подпискам
@@ -30,7 +32,7 @@ pub use history::{HISTORY_MAX, History, PlayStats};
 pub use likes::Likes;
 pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};
 pub use meta::{AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, PlaylistInfo};
-pub use playlists::{Playlist, Playlists};
+pub use playlists::{Playlist, Playlists, PlaylistsSyncReport, RemoteLink, RemotePlaylist};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
 pub use queue_store::{QueueStore, SavedQueue};
 pub use quick_pick::quick_pick;
@@ -240,6 +242,12 @@ pub trait MusicProvider: Send + Sync {
         Err(ProviderError::Unsupported)
     }
 
+    /// Все плейлисты аккаунта пользователя на сервисе (без альбомов). Без входа `NotAuthorized`. Как и `liked_tracks`,
+    /// список обязан быть полным: по нему сверка решает, что плейлист удалён на сервисе.
+    async fn my_playlists(&self) -> ProviderResult<Vec<PlaylistInfo>> {
+        Err(ProviderError::Unsupported)
+    }
+
     /// Треки, похожие на данный.
     async fn similar_tracks(&self, _track: &Track) -> ProviderResult<Vec<Track>> {
         Err(ProviderError::Unsupported)
@@ -312,6 +320,7 @@ mod tests {
         assert!(matches!(block_on(p.artist_top_tracks("1")), Err(ProviderError::Unsupported)));
         assert!(matches!(block_on(p.artist_tracks("1")), Err(ProviderError::Unsupported)));
         assert!(matches!(block_on(p.playlist_tracks("1")), Err(ProviderError::Unsupported)));
+        assert!(matches!(block_on(p.my_playlists()), Err(ProviderError::Unsupported)));
         assert!(matches!(block_on(p.similar_tracks(&t)), Err(ProviderError::Unsupported)));
         assert!(matches!(block_on(p.followings()), Err(ProviderError::Unsupported)));
         assert!(matches!(block_on(p.set_follow("1", true)), Err(ProviderError::Unsupported)));

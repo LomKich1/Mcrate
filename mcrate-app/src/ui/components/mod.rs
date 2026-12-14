@@ -21,7 +21,7 @@ pub(super) use screen_header::{
 };
 pub(super) use split_page::{SIDE_COVER_SIZE, SplitPage, main_column_left, side_center_x, split_is_wide, split_page};
 pub(super) use tab_strip::{
-    GlassTabsSlot, TAB_HEIGHT, Tab, TabsField, clear_tab_slots, ease_in_out, floating_tab_strip, paint_glass_tab_strip, pinned_tab_strip,
+    TAB_HEIGHT, Tab, TabsField, clear_tab_slots, ease_in_out, floating_tab_strip, paint_glass_tab_strip, pinned_tab_strip,
     tab_strip, take_tab_slots,
 };
 pub(super) use text_dialog::{NAME_MAX_CHARS, TextDialog, text_dialog};

@@ -134,6 +134,11 @@ fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, (ma
     let (layout_rect, _) = ui.allocate_exact_size(vec2(if exact { width } else { available_width }, 56.0), Sense::hover());
     let rect = Rect::from_center_size(layout_rect.center(), vec2(width, 56.0));
     let radius = theme.shape_radius(ShapeRole::Full);
+    if !exact {
+        // Шапка «заголовок + поиск» (узкое окно) лежит поверх уходящего под неё списка, как и остальные шапки с
+        // `search_bar_fixed`, тень которых рисует вызывающий. Здесь реальную ширину знает только само поле.
+        paint_search_shadow(ui, theme, rect);
+    }
     let edit_id = ui.make_persistent_id(("mcrate_search_field", hint));
     let focused_before = ui.memory(|memory| memory.has_focus(edit_id));
     // Не `Response::hovered`: редактор и крестик лежат поверх поля и забирали бы наведение себе.
