@@ -18,14 +18,17 @@ mod press;
 mod press_content;
 mod search;
 mod search_glass;
-mod selectable;
 mod segment;
+mod selectable;
 mod slider;
 mod text;
+mod track_columns;
 mod track_links;
 mod track_row;
 
-pub(crate) use buttons::{ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at};
+pub(crate) use buttons::{
+    ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at,
+};
 pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover};
 pub(crate) use cover_images::{install as install_cover_hub, paint_image};
 pub(crate) use feedback::{error_banner, loading_indicator};
@@ -38,5 +41,8 @@ pub(crate) use segment::{SegmentPos, apply_list_gap, ripple_corner, segment_gap,
 pub(crate) use selectable::{SelectableText, selectable_galley};
 pub(crate) use slider::slider_bar;
 pub(crate) use text::elided;
-pub(crate) use track_links::{ArtistLinks, LinkRequest, TitleLink, album_or_single, artist_links, artist_ref_for_name, request_link, take_link, title_link};
-pub(crate) use track_row::{COVER_SCRIM_ALPHA, RowPlayback, row_hover, track_row, track_row_with_provider_badge};
+pub(crate) use track_columns::{ColumnSpec, RowCells, track_columns_header};
+pub(crate) use track_links::{
+    ArtistLinks, LinkRequest, TitleLink, album_or_single, artist_links, artist_ref_for_name, request_link, take_link, title_link,
+};
+pub(crate) use track_row::{COVER_SCRIM_ALPHA, RowPlayback, row_hover, track_row, track_row_with_columns, track_row_with_provider_badge};

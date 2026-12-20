@@ -5,7 +5,7 @@
 //! кнопка воспроизведения) рисуется самой строкой (`widgets::track_row`) и ни от списка, ни от соседних строк не зависит.
 
 use crate::theme::Theme;
-use crate::ui::widgets::{RowPlayback, SegmentPos, track_row, track_row_with_provider_badge};
+use crate::ui::widgets::{ColumnSpec, RowCells, RowPlayback, SegmentPos, track_row, track_row_with_columns, track_row_with_provider_badge};
 use egui::Ui;
 use mcrate_core::{ProviderKind, Track};
 
@@ -42,6 +42,30 @@ pub(crate) fn badged_track_list<'a>(
     playing: bool,
 ) -> Option<usize> {
     track_list_inner(ui, theme, rows, total, is_current, playing, true)
+}
+
+/// Строки с колонками «Альбом» и «Дата добавления» (экраны коллекций). `spec` включает колонки, `cells` даёт текст ячеек
+/// трека, `show_provider_badge` добавляет метку источника на обложке. Над списком стоит `track_columns_header` с тем же `spec`.
+pub(crate) fn columned_track_list<'a>(
+    ui: &mut Ui,
+    theme: &Theme,
+    rows: impl IntoIterator<Item = (usize, &'a Track)>,
+    total: usize,
+    (is_current, playing): (impl Fn(&Track) -> bool, bool),
+    (spec, cells, show_provider_badge): (ColumnSpec, impl Fn(&Track) -> RowCells, bool),
+) -> Option<usize> {
+    let time = ui.input(|i| i.time);
+    let mut clicked = None;
+    for (index, track) in rows {
+        let current = is_current(track);
+        let playback = RowPlayback { is_current: current, is_playing: current && playing, time };
+        let pos = SegmentPos { index, count: total };
+        let cells = cells(track);
+        if track_row_with_columns(ui, theme, index, track, playback, (pos, show_provider_badge, (spec, &cells))).clicked() {
+            clicked = Some(index);
+        }
+    }
+    clicked
 }
 
 fn track_list_inner<'a>(

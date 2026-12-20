@@ -19,8 +19,8 @@
 //! и у копии того же трека без тегов.
 
 mod likes_sync; // лайки и плейлисты аккаунтов: отправка и повторяющаяся сверка
-mod youtube_account; // вход в YouTube Music по cookie
-mod reset; // полный сброс: стирание локальных данных и выход из сервисов
+mod reset;
+mod youtube_account; // вход в YouTube Music по cookie // полный сброс: стирание локальных данных и выход из сервисов
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,16 +28,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mcrate_audio::{CacheStats, PlaybackEngine, PlaybackEvent, PlaybackSettings, RepeatMode, VisualizerFrame, Volume};
-use mcrate_core::secrets::TokenStore;
 use mcrate_core::genres::now_secs;
+use mcrate_core::secrets::TokenStore;
 use mcrate_core::subscriptions::{apply_toggles, push_plan};
 use mcrate_core::{
     AlbumRef, ArtistInfo, ArtistRef, GenreCache, History, Likes, MusicProvider, Playlists, Profile, ProviderKind, PushOutcome, QueueStore,
     Scope, Subscriptions, SyncPlan, Track, known_tracks_by, paths,
 };
 use mcrate_providers::{
-    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, Part, SoundCloudProvider, UnifiedSearch, YoutubeMusicProvider,
-    avatar as avatar_store, known_album_tracks,
+    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, Part, SoundCloudProvider,
+    UnifiedSearch, YoutubeMusicProvider, avatar as avatar_store, known_album_tracks,
 };
 
 use crate::account::{Account, AccountEvent, AccountState, Service};
@@ -153,6 +153,8 @@ pub struct Controller {
     pub library: Vec<Track>,
     /// Онлайн-треки, у которых есть постоянный аудиофайл в папке загрузок.
     pub downloaded: Vec<Track>,
+    /// Когда скачан каждый трек из `downloaded`: секунды Unix по времени файла. Нет записи, если время неизвестно.
+    downloaded_times: std::collections::HashMap<(ProviderKind, String), u64>,
     /// Текущий трек (в том числе пока он грузится): копия `state().current` движка.
     pub now: Option<Track>,
     pub volume: Volume,
@@ -331,7 +333,7 @@ impl Controller {
         let subscriptions = Subscriptions::open(paths::subscriptions_file());
         let (subscriptions_tx, subscriptions_rx) = std::sync::mpsc::channel();
         let (likes_tx, likes_rx) = std::sync::mpsc::channel();
-        let mut downloaded = PlaybackEngine::list_downloaded_tracks();
+        let (mut downloaded, downloaded_times) = split_download_times(PlaybackEngine::list_downloaded_tracks_dated());
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
         let now = restore_playback(engine.as_ref(), &history, QueueStore::new(paths::queue_file()));
         Self {
@@ -355,6 +357,7 @@ impl Controller {
             upcoming: Default::default(),
             library,
             downloaded,
+            downloaded_times,
             now,
             volume,
             status,
@@ -560,7 +563,7 @@ impl Controller {
         }
 
         if downloads_changed {
-            self.downloaded = engine.downloaded_tracks();
+            (self.downloaded, self.downloaded_times) = split_download_times(engine.downloaded_tracks_dated());
             restore_download_metadata(&mut self.downloaded, &self.history, &self.likes, &self.playlists);
         }
         self.now = state.current;
@@ -1071,12 +1074,23 @@ impl Controller {
             PlaybackEngine::remove_downloaded_track_from_disk(track)?;
         }
         self.downloaded.retain(|item| !(item.provider == track.provider && item.id == track.id));
+        self.downloaded_times.remove(&(track.provider, track.id.clone()));
         Ok(())
+    }
+
+    /// Когда треку поставлен лайк (секунды Unix). `None`: лайка нет или дата неизвестна (см. `Likes::added_at`).
+    pub fn liked_at(&self, track: &Track) -> Option<u64> {
+        self.likes.added_at(track.provider, &track.id)
+    }
+
+    /// Когда трек скачан (секунды Unix по времени файла). `None`: трека нет среди загрузок или время неизвестно.
+    pub fn downloaded_at(&self, track: &Track) -> Option<u64> {
+        self.downloaded_times.get(&(track.provider, track.id.clone())).copied()
     }
 
     /// Перечитать список постоянных загрузок (например, при повторном открытии экрана).
     pub fn refresh_downloads(&mut self) {
-        self.downloaded = PlaybackEngine::list_downloaded_tracks();
+        (self.downloaded, self.downloaded_times) = split_download_times(PlaybackEngine::list_downloaded_tracks_dated());
         restore_download_metadata(&mut self.downloaded, &self.history, &self.likes, &self.playlists);
     }
 
@@ -1091,9 +1105,11 @@ impl Controller {
 
     /// Поставить в очередь движка все онлайн-треки из «Понравившихся», которых ещё нет в загрузках.
     pub fn download_liked_tracks(&mut self) {
-        let downloaded: std::collections::HashSet<_> =
-            self.downloaded.iter().map(|track| (track.provider, track.id.as_str())).collect();
-        let tracks: Vec<Track> = self.likes.items().iter()
+        let downloaded: std::collections::HashSet<_> = self.downloaded.iter().map(|track| (track.provider, track.id.as_str())).collect();
+        let tracks: Vec<Track> = self
+            .likes
+            .items()
+            .iter()
             .filter(|track| track.provider != ProviderKind::Local && !downloaded.contains(&(track.provider, track.id.as_str())))
             .cloned()
             .collect();
@@ -1107,11 +1123,13 @@ impl Controller {
         engine.download_tracks(tracks);
     }
 
-
     /// Отменить все ещё выполняющиеся загрузки из «Понравившихся».
     pub fn cancel_liked_downloads(&mut self) {
         let active = &self.download_visuals;
-        let tracks: Vec<Track> = self.likes.items().iter()
+        let tracks: Vec<Track> = self
+            .likes
+            .items()
+            .iter()
             .filter(|track| active.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none()))
             .cloned()
             .collect();
@@ -1122,9 +1140,10 @@ impl Controller {
 
     /// Есть ли сейчас хотя бы одна незавершённая загрузка из «Понравившихся».
     pub fn liked_downloads_in_progress(&self) -> bool {
-        self.likes.items().iter().any(|track| {
-            self.download_visuals.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none())
-        })
+        self.likes
+            .items()
+            .iter()
+            .any(|track| self.download_visuals.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none()))
     }
 
     /// Очистить кэш онлайн-треков. Играющий и готовящийся следующий трек остаются; движок делает это
@@ -1258,6 +1277,12 @@ fn restore_last_track(engine: Option<&PlaybackEngine>, history: &History) -> Opt
 
 /// Старые файлы появились до индекса `downloads.txt`: дополняем их метаданные данными,
 /// которые уже сохранены в истории, лайках или плейлистах. Идентификатор и сервис всегда должны совпасть.
+/// Делит список загрузок с временем файла на треки и таблицу времени. Время 0 (файловая система его не дала) в таблицу не идёт.
+fn split_download_times(listed: Vec<(Track, u64)>) -> (Vec<Track>, std::collections::HashMap<(ProviderKind, String), u64>) {
+    let times = listed.iter().filter(|(_, secs)| *secs > 0).map(|(track, secs)| ((track.provider, track.id.clone()), *secs)).collect();
+    (listed.into_iter().map(|(track, _)| track).collect(), times)
+}
+
 fn restore_download_metadata(downloaded: &mut [Track], history: &History, likes: &Likes, playlists: &Playlists) {
     let mut known = history.items().to_vec();
     known.extend(likes.items().iter().cloned());

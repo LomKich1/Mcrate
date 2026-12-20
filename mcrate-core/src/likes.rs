@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use crate::added_log::{AddedLog, now_secs};
 use crate::likes_sync::{LikesPushOutcome, LikesSyncPlan};
 use crate::track_codec::{decode_track, encode_track, escape, save_or_log, unescape};
 use crate::{ProviderKind, Track};
@@ -22,18 +23,26 @@ pub struct Likes {
     /// Какие лайки сервиса в последний раз были и там и тут: по ним видно, кто из двух сторон лайк снял.
     /// Запись сервиса есть, если сверка с ним уже шла (пусть и с пустым списком).
     synced: Vec<(ProviderKind, Vec<String>)>,
+    /// Когда лайк поставлен (`added_at`). Нет даты у лайков, поставленных до журнала и пришедших при первой сверке с сервисом.
+    added: AddedLog,
 }
 
 impl Likes {
     /// Открывает список из файла `path` (нет файла = пусто). `None` = только в памяти.
     pub fn open(path: Option<PathBuf>) -> Self {
-        let (items, synced) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|text| parse(&text)).unwrap_or_default();
-        Self { items, path, synced }
+        let (items, synced, added) =
+            path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|text| parse(&text)).unwrap_or_default();
+        Self { items, path, synced, added }
     }
 
     /// Треки, самый свежий лайк первым.
     pub fn items(&self) -> &[Track] {
         &self.items
+    }
+
+    /// Когда поставлен лайк, секунды Unix. `None`, если дата неизвестна: лайк старше журнала или пришёл из аккаунта при первой сверке.
+    pub fn added_at(&self, provider: ProviderKind, id: &str) -> Option<u64> {
+        self.added.get(provider, id)
     }
 
     /// Стоит ли лайк на треке (трек определяют сервис и id).
@@ -45,6 +54,11 @@ impl Likes {
     /// Возвращает, стоит ли лайк теперь.
     pub fn toggle(&mut self, track: &Track) -> bool {
         let liked = toggle_in(&mut self.items, track);
+        if liked {
+            self.added.mark(track.provider, &track.id, now_secs());
+        } else {
+            self.added.forget(track.provider, &track.id);
+        }
         self.save();
         liked
     }
@@ -56,6 +70,7 @@ impl Likes {
             return false;
         }
         self.items.insert(0, track.clone());
+        self.added.mark(track.provider, &track.id, now_secs());
         self.save();
         true
     }
@@ -66,6 +81,7 @@ impl Likes {
         self.items.retain(|track| !(track.provider == provider && track.id == id));
         let removed = self.items.len() != before;
         if removed {
+            self.added.forget(provider, id);
             self.save();
         }
         removed
@@ -105,11 +121,19 @@ impl Likes {
         let before = self.items.len();
         self.items.retain(|t| !(t.provider == provider && plan.remove_local.contains(&t.id)));
         let mut changed = self.items.len() != before;
+        for id in &plan.remove_local {
+            self.added.forget(provider, id);
+        }
         let fresh: Vec<Track> = plan.add_local.iter().filter(|t| !self.contains(t.provider, &t.id)).cloned().collect();
         changed |= !fresh.is_empty();
         if first_sync {
+            // Даты первой сверки неизвестны: лайки аккаунта могли быть поставлены годами раньше, «сегодня» было бы ложью.
             self.items.extend(fresh);
         } else {
+            let now = now_secs();
+            for track in &fresh {
+                self.added.mark(track.provider, &track.id, now);
+            }
             self.items.splice(0..0, fresh);
         }
         if changed {
@@ -151,7 +175,7 @@ impl Likes {
     }
 
     fn save(&self) {
-        save_or_log(&self.path, "понравившиеся", &serialize(&self.items, &self.synced));
+        save_or_log(&self.path, "понравившиеся", &serialize(&self.items, &self.synced, &self.added));
     }
 }
 
@@ -165,19 +189,29 @@ fn toggle_in(items: &mut Vec<Track>, track: &Track) -> bool {
     true
 }
 
-fn serialize(items: &[Track], synced: &[(ProviderKind, Vec<String>)]) -> String {
+fn serialize(items: &[Track], synced: &[(ProviderKind, Vec<String>)], added: &AddedLog) -> String {
     let mut text: String = items.iter().map(|t| encode_track(t) + "\n").collect();
     for (provider, ids) in synced {
         let ids: Vec<String> = ids.iter().map(|id| escape(id)).collect();
         text.push_str(&format!("{SYNCED_TAG}\t{}\t{}\n", provider.key(), ids.join(&ID_SEP.to_string())));
     }
+    for line in added.lines() {
+        text.push_str(&line);
+    }
     text
 }
 
-fn parse(text: &str) -> (Vec<Track>, Vec<(ProviderKind, Vec<String>)>) {
+/// Разобранный файл лайков: треки, сверенные id по сервисам и журнал дат.
+type ParsedLikes = (Vec<Track>, Vec<(ProviderKind, Vec<String>)>, AddedLog);
+
+fn parse(text: &str) -> ParsedLikes {
     let mut items = Vec::new();
     let mut synced = Vec::new();
+    let mut added = AddedLog::default();
     for line in text.lines() {
+        if added.read_line(line) {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix(SYNCED_TAG).and_then(|r| r.strip_prefix('\t')) {
             let Some((provider, ids)) = rest.split_once('\t') else { continue };
             if let Some(provider) = ProviderKind::from_key(provider) {
@@ -187,7 +221,7 @@ fn parse(text: &str) -> (Vec<Track>, Vec<(ProviderKind, Vec<String>)>) {
             items.push(track);
         }
     }
-    (items, synced)
+    (items, synced, added)
 }
 
 #[cfg(test)]
@@ -286,7 +320,7 @@ mod tests {
     #[test]
     fn broken_lines_are_skipped_not_fatal() {
         let good = encode_track(&track("ok", ProviderKind::Local));
-        let (items, _) = parse(&format!("мусор\n{good}\nlocal\tx\n"));
+        let (items, _, _) = parse(&format!("мусор\n{good}\nlocal\tx\n"));
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "ok");
     }
@@ -348,6 +382,45 @@ mod tests {
         let plan = likes.sync_plan(SC, &[track("n1", SC), track("n2", SC), track("s1", SC), track("s2", SC), track("mine", SC)]);
         likes.apply_pulled(SC, &plan);
         assert_eq!(ids(likes.items()), ["n1", "n2", "mine", "s1", "s2"], "новое с сайта наверху, в порядке аккаунта");
+    }
+
+    #[test]
+    fn like_gets_a_date_and_unlike_forgets_it() {
+        let mut likes = Likes::open(None);
+        let t = track("a", ProviderKind::Local);
+        assert_eq!(likes.added_at(ProviderKind::Local, "a"), None);
+        likes.toggle(&t);
+        assert!(likes.added_at(ProviderKind::Local, "a").is_some_and(|secs| secs > 1_600_000_000));
+        likes.toggle(&t); // снять
+        assert_eq!(likes.added_at(ProviderKind::Local, "a"), None);
+    }
+
+    #[test]
+    fn like_dates_survive_restart_and_old_files_still_load() {
+        let path = temp_file("likes", "dates");
+        let mut likes = Likes::open(Some(path.clone()));
+        likes.add(&track("new", ProviderKind::Local));
+        let date = likes.added_at(ProviderKind::Local, "new");
+        // Файл от сборки без журнала: только строки треков. Они читаются, дат у них нет.
+        let old = serialize(&[track("old", ProviderKind::Local)], &[], &AddedLog::default());
+        std::fs::write(&path, format!("{old}{}", serialize(&[track("new", ProviderKind::Local)], &[], &likes.added))).unwrap();
+        let reopened = Likes::open(Some(path.clone()));
+        assert_eq!(ids(reopened.items()), ["old", "new"]);
+        assert_eq!(reopened.added_at(ProviderKind::Local, "old"), None);
+        assert_eq!(reopened.added_at(ProviderKind::Local, "new"), date);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn first_pull_has_no_dates_but_later_pulls_do() {
+        let mut likes = likes_with(&["mine"]);
+        let plan = likes.sync_plan(SC, &[track("s1", SC)]);
+        likes.apply_pulled(SC, &plan); // первая сверка
+        assert_eq!(likes.added_at(SC, "s1"), None, "когда лайк стоял в аккаунте, неизвестно");
+        likes.finish_sync(SC, &[track("s1", SC)], &Default::default());
+        let plan = likes.sync_plan(SC, &[track("n1", SC), track("s1", SC)]);
+        likes.apply_pulled(SC, &plan);
+        assert!(likes.added_at(SC, "n1").is_some(), "позднее пришедшее новое лайкнуто не раньше этого момента");
     }
 
     #[test]

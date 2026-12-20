@@ -11,14 +11,15 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
-use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
 use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
+use super::track_columns::{ColumnSpec, ExtraColumns, LIKE_SIZE, MORE_INSET_RIGHT, MORE_SIZE, RowCells, RowMetrics, paint_cells};
+use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
+use crate::controller::DownloadVisual;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::format::{artists_text, fmt_time};
-use crate::ui::ripple::{self, LayerArea};
-use crate::controller::DownloadVisual;
 use crate::ui::like_reveal;
+use crate::ui::ripple::{self, LayerArea};
 use crate::ui::thanos;
 use crate::ui::track_menu::{MenuAnchor, download_visual, is_liked, request_like, request_menu};
 use egui::{Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -30,16 +31,6 @@ const HOVER_FADE_SECS: f32 = 0.16;
 pub(crate) const COVER_SCRIM_ALPHA: u8 = 150;
 /// Размер кнопки воспроизведения на обложке, доля стороны обложки.
 const COVER_PLAY_RATIO: f32 = 0.5;
-/// Диаметр кнопки «три точки» (меню действий трека) и её отступ от правого края строки.
-const MORE_SIZE: f32 = 36.0;
-const MORE_INSET_RIGHT: f32 = 6.0;
-/// Диаметр сердечка «Нравится» слева от кнопки «три точки».
-const LIKE_SIZE: f32 = 36.0;
-/// Уже этого ширина строки сердечка нет: название осталось бы без места (кнопка «Нравится» есть и в меню трёх точек).
-const LIKE_MIN_ROW_WIDTH: f32 = 360.0;
-/// Сколько места справа в строке занимают кнопки (без сердечка) вместе с зазором до длительности.
-const BUTTONS_SLOT: f32 = MORE_SIZE + MORE_INSET_RIGHT + 4.0;
-
 /// Правый край номера строки от левого края строки (номер прижат вправо, к обложке).
 const ROW_INDEX_RIGHT: f32 = 26.0;
 
@@ -74,6 +65,21 @@ pub(crate) fn track_row(ui: &mut Ui, theme: &Theme, index: usize, track: &Track,
     track_row_with_provider_badge(ui, theme, index, track, playback, pos, false)
 }
 
+/// Дополнительные колонки строки (`ColumnSpec`: что показывать, `RowCells`: текст этой строки).
+pub(crate) type RowColumns<'a> = (ColumnSpec, &'a RowCells);
+
+/// Строка с колонками «Альбом» и «Дата добавления». Над списком таких строк стоит `track_columns_header` с теми же `ColumnSpec`.
+pub(crate) fn track_row_with_columns(
+    ui: &mut Ui,
+    theme: &Theme,
+    index: usize,
+    track: &Track,
+    playback: RowPlayback,
+    (pos, show_provider_badge, columns): (SegmentPos, bool, RowColumns),
+) -> Response {
+    track_row_full(ui, theme, index, track, playback, (pos, show_provider_badge, Some(columns)))
+}
+
 /// Строка для «Скачанных» и поиска: на обложке дополнительно показывает короткую метку источника.
 /// Если трек только что лайкнули и открыт список «Понравившихся», строка разворачивается (`like_reveal`).
 pub(crate) fn track_row_with_provider_badge(
@@ -85,12 +91,24 @@ pub(crate) fn track_row_with_provider_badge(
     pos: SegmentPos,
     show_provider_badge: bool,
 ) -> Response {
+    track_row_full(ui, theme, index, track, playback, (pos, show_provider_badge, None))
+}
+
+/// Общая часть всех входов: решает, показывать строку целиком или разворачивать (`like_reveal`).
+fn track_row_full(
+    ui: &mut Ui,
+    theme: &Theme,
+    index: usize,
+    track: &Track,
+    playback: RowPlayback,
+    (pos, show_provider_badge, columns): (SegmentPos, bool, Option<RowColumns>),
+) -> Response {
     let now = ui.input(|input| input.time);
     match like_reveal::row_progress(ui.ctx(), track, (pos.index, pos.count), now) {
         Some(progress) => reveal_row(ui, theme.list_item_height(2), progress, |ui| {
-            track_row_body(ui, theme, index, track, playback, pos, show_provider_badge)
+            track_row_body(ui, theme, index, track, playback, (pos, show_provider_badge, columns))
         }),
-        None => track_row_body(ui, theme, index, track, playback, pos, show_provider_badge),
+        None => track_row_body(ui, theme, index, track, playback, (pos, show_provider_badge, columns)),
     }
 }
 
@@ -118,17 +136,13 @@ fn track_row_body(
     index: usize,
     track: &Track,
     playback: RowPlayback,
-    pos: SegmentPos,
-    show_provider_badge: bool,
+    (pos, show_provider_badge, columns): (SegmentPos, bool, Option<RowColumns>),
 ) -> Response {
     let RowPlayback { is_current, is_playing, time } = playback;
     let row_height = theme.list_item_height(2);
     let row_width = ui.available_width();
-    // На узкой панели убираем номер и уменьшаем обложку, чтобы название и длительность
-    // не конкурировали за оставшееся место. На обычной ширине сохраняется исходная геометрия.
-    let compact = !theme.glass_active() && row_width < 520.0;
-    let show_index = theme.glass_active() || row_width >= 460.0;
-    let cover_size = if theme.glass_active() || compact { 40.0 } else { 48.0 };
+    // Размеры зависят только от ширины строки и темы; их же берёт заголовок колонок (`track_columns`).
+    let metrics = RowMetrics::new(row_width, theme.glass_active());
     let row_id = ui.scope_id().with(("thanos_track_row", index, track.provider, &track.id));
     let now = ui.input(|input| input.time);
     if let Some(progress) = thanos::row_progress(ui.ctx(), row_id, now) {
@@ -184,18 +198,21 @@ fn track_row_body(
     let hover = row_hover(ui, theme, id.with(index), &resp);
     let ripple_slot = ripple::reserve_slot(ui);
 
-    let cover_left = if show_index { 34.0 } else { 16.0 };
-    if show_index {
+    let (cover_left, cover_size) = (metrics.cover_left(), metrics.cover_size);
+    if metrics.show_index {
         press_content(ui, shift, |ui| paint_row_index(ui, theme, rect, index));
     }
     let cover = Rect::from_min_size(pos2(rect.left() + cover_left, rect.center().y - cover_size * 0.5), Vec2::splat(cover_size));
     let download = download_visual(ui.ctx(), track);
     let state = RowState { is_current, is_playing, hover, time, download };
     press_content(ui, shift, |ui| paint_row_cover(ui, theme, cover, track, show_provider_badge, &state));
-    let show_like = row_width >= LIKE_MIN_ROW_WIDTH;
-    let buttons_slot = BUTTONS_SLOT + if show_like { LIKE_SIZE } else { 0.0 };
-    paint_row_text(ui, theme, rect, cover.right(), track, (compact, is_current, buttons_slot, shift, row_id));
-    paint_row_buttons(ui, theme, rect, track, (show_like, shift), row_id);
+    let spec = columns.map_or_else(ColumnSpec::default, |(spec, _)| spec);
+    let extra = ExtraColumns::new(rect, &metrics, spec);
+    if let Some((_, cells)) = columns {
+        press_content(ui, shift, |ui| paint_cells(ui, theme, rect, &extra, cells));
+    }
+    paint_row_text(ui, theme, rect, cover.right(), track, (&metrics, extra.title_right, is_current, shift, row_id));
+    paint_row_buttons(ui, theme, rect, track, (metrics.show_like, shift), row_id);
 
     let corner = segment.map_or_else(|| theme.shape_radius(ShapeRole::Large) as f32, ripple_corner);
     ripple::press_sparkles(ui, theme, ripple_slot, &resp, LayerArea { rect: body, corner });
@@ -252,7 +269,7 @@ fn provider_badge(provider: mcrate_core::ProviderKind) -> Option<&'static str> {
     match provider {
         mcrate_core::ProviderKind::SoundCloud => Some("SC"),
         mcrate_core::ProviderKind::Yandex => None, // TODO: Some("YM") после подключения Yandex Music.
-        mcrate_core::ProviderKind::Vk => None, // TODO: Some("VK") после подключения VK Music.
+        mcrate_core::ProviderKind::Vk => None,     // TODO: Some("VK") после подключения VK Music.
         mcrate_core::ProviderKind::Spotify => None, // TODO: Some("SP") после подключения Spotify.
         mcrate_core::ProviderKind::YoutubeMusic => Some("YT"),
         mcrate_core::ProviderKind::Local => Some("ПК"),
@@ -266,18 +283,12 @@ fn paint_provider_badge(ui: &Ui, cover: Rect, track: &Track) {
     let height = (cover.height() * 0.26).clamp(10.0, 13.0);
     let badge = Rect::from_min_size(pos2(cover.right() - width, cover.bottom() - height), vec2(width, height));
     ui.painter().rect_filled(badge, 2.0, Color32::from_black_alpha(205));
-    ui.painter().text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(height * 0.78),
-        Color32::WHITE,
-    );
+    ui.painter().text(badge.center(), Align2::CENTER_CENTER, label, FontId::proportional(height * 0.78), Color32::WHITE);
 }
 
 /// Название, исполнитель и длительность. `cover_right`: правый край обложки, от него идёт текст.
-/// В `flags`: `compact`: узкая панель (меньше отступы); `is_current`: название цветом акцента;
-/// `buttons_slot`: сколько места справа занято кнопками (длительность стоит левее них); `shift`: сдвиг содержимого при нажатии;
+/// В `flags`: `is_current`: название цветом акцента;
+/// `metrics`: размеры строки, `title_right`: правая граница названия (до колонок «Альбом» и «Дата»); `shift`: сдвиг содержимого при нажатии;
 /// `row_id`: номер строки, от него берутся номера областей нажатия на название и авторов.
 /// Название с исполнителем сжимается вокруг своего левого края, длительность вокруг правого: каждое остаётся на месте.
 fn paint_row_text(
@@ -286,12 +297,11 @@ fn paint_row_text(
     rect: Rect,
     cover_right: f32,
     track: &Track,
-    (compact, is_current, buttons_slot, shift, row_id): (bool, bool, f32, PressShift, Id),
+    (metrics, title_right, is_current, shift, row_id): (&RowMetrics, f32, bool, PressShift, Id),
 ) {
-    let text_left = cover_right + if compact { 10.0 } else { 14.0 };
-    let dur_x = rect.right() - buttons_slot - if compact { 6.0 } else { 10.0 };
-    let duration_gap = if compact { 44.0 } else { 56.0 };
-    let clip = Rect::from_min_max(pos2(text_left, rect.top()), pos2((dur_x - duration_gap).max(text_left), rect.bottom()));
+    let text_left = cover_right + metrics.text_gap();
+    let dur_x = metrics.duration_x(rect.right());
+    let clip = Rect::from_min_max(pos2(text_left, rect.top()), pos2(title_right.max(text_left), rect.bottom()));
     press_content(ui, shift, |ui| paint_row_title(ui, theme, (rect, clip), track, (is_current, row_id)));
     press_content(ui, shift, |ui| paint_row_duration(ui, theme, pos2(dur_x, rect.center().y), track));
 }
@@ -317,7 +327,13 @@ fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &T
     let font = FontId::proportional(theme.text_size(supporting_role));
     if track.artists.is_empty() {
         let clipped = ui.painter().with_clip_rect(clip);
-        clipped.text(pos2(text_left, rect.center().y + caption_offset), Align2::LEFT_CENTER, artists_text(track), font, p.on_surface_variant);
+        clipped.text(
+            pos2(text_left, rect.center().y + caption_offset),
+            Align2::LEFT_CENTER,
+            artists_text(track),
+            font,
+            p.on_surface_variant,
+        );
         return;
     }
     // Верхний край строки авторов: текст стоит по центру линии `center + caption_offset`.
@@ -351,7 +367,9 @@ fn paint_row_duration(ui: &Ui, theme: &Theme, at: Pos2, track: &Track) {
 /// само действие выполняется там. `shift`: сдвиг содержимого при нажатии на строку, кнопки едут к центру строки вместе с остальным.
 fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, (show_like, shift): (bool, PressShift), row_id: Id) {
     let more_center = pos2(rect.right() - MORE_INSET_RIGHT - MORE_SIZE / 2.0, rect.center().y);
-    let more = place_in_row(ui, (more_center, MORE_SIZE, shift), |ui| icon_button(ui, theme, IconButton::new(Icon::MoreVertical, MORE_SIZE, "Ещё")));
+    let more = place_in_row(ui, (more_center, MORE_SIZE, shift), |ui| {
+        icon_button(ui, theme, IconButton::new(Icon::MoreVertical, MORE_SIZE, "Ещё"))
+    });
     if more.clicked() {
         request_menu(ui.ctx(), track, MenuAnchor::Button(more.rect), row_id);
     }

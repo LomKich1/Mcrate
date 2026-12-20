@@ -3,12 +3,13 @@
 //! Material 3 использует Material Symbols Rounded (Google, Apache-2.0), а Liquid Glass —
 //! Fluent UI System Icons (Microsoft, MIT) через `iconflow`.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use std::sync::Arc;
 
 use egui::epaint::{Mesh, Vertex};
-use egui::{Align2, Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
+use egui::{Align2, Color32, ColorImage, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use iconflow::{IconRef, Pack, Size, Style, try_icon};
@@ -328,10 +329,69 @@ fn paint_glyph_centered(painter: &Painter, character: String, font: FontId, cent
     painter.galley(center - mesh_center.to_vec2(), galley, color);
 }
 
+/// Середина видимого рисунка в прямоугольнике текселей `[min, max)` атласа шрифтов, в текселях от `min`.
+/// `None`, если прямоугольник вне картинки или в нём нет ни одного закрашенного пикселя.
+fn ink_center(image: &ColorImage, (min, max): ([usize; 2], [usize; 2])) -> Option<Vec2> {
+    if max[0] > image.width() || max[1] > image.height() || max[0] <= min[0] || max[1] <= min[1] {
+        return None;
+    }
+    // Профиль по каждой оси: наибольшее покрытие среди пикселей линии.
+    let mut columns = vec![0.0_f32; max[0] - min[0]];
+    let mut rows = vec![0.0_f32; max[1] - min[1]];
+    for y in min[1]..max[1] {
+        for x in min[0]..max[0] {
+            let coverage = f32::from(image.pixels[y * image.width() + x].a()) / 255.0;
+            columns[x - min[0]] = columns[x - min[0]].max(coverage);
+            rows[y - min[1]] = rows[y - min[1]].max(coverage);
+        }
+    }
+    Some(vec2(span_center(&columns)?, span_center(&rows)?))
+}
+
+/// Середина отрезка, который занимает рисунок, по профилю покрытия. Крайние пиксели закрашены не целиком: край рисунка
+/// лежит внутри такого пикселя на долю его покрытия, поэтому середина получается точнее целого пикселя.
+fn span_center(profile: &[f32]) -> Option<f32> {
+    let first = profile.iter().position(|&coverage| coverage > 0.0)?;
+    let last = profile.iter().rposition(|&coverage| coverage > 0.0)?;
+    let start = first as f32 + (1.0 - profile[first]);
+    let end = last as f32 + profile[last];
+    Some((start + end) / 2.0)
+}
+
+/// На сколько настоящая середина рисунка глифа (по пикселям в атласе) сдвинута от середины его прямоугольника
+/// (`mesh_bounds`), в пунктах. Битмап глифа обрезан по целым пикселям, поэтому середина его рамки может отличаться от
+/// середины рисунка почти на пиксель; если крутить значок вокруг рамки, он ходит по маленькому кругу.
+/// Считается по картинке атласа один раз для каждого значка, размера и масштаба экрана: сдвиг внутри битмапа от места
+/// глифа в атласе не зависит.
+fn ink_correction(painter: &Painter, galley: &Galley, (icon, size): (Icon, f32)) -> Vec2 {
+    static CACHE: OnceLock<Mutex<HashMap<(usize, u32, u32), Vec2>>> = OnceLock::new();
+    let ppp = painter.ctx().pixels_per_point();
+    let key = (icon as usize, size.to_bits(), ppp.to_bits());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().ok().and_then(|cache| cache.get(&key).copied()) {
+        return known;
+    }
+    let measured = (|| {
+        let uv = galley.rows.first()?.row.glyphs.first()?.uv_rect;
+        let (min, max) = (uv.min.map(usize::from), uv.max.map(usize::from));
+        let image = painter.ctx().fonts(|fonts| fonts.image());
+        let ink = ink_center(&image, (min, max))?;
+        let rect_center = vec2((max[0] - min[0]) as f32, (max[1] - min[1]) as f32) * 0.5;
+        Some((ink - rect_center) / ppp)
+    })();
+    // Не нашли (глиф ещё не в атласе): поправки нет, и пробуем снова в следующем кадре.
+    let Some(correction) = measured else { return Vec2::ZERO };
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, correction);
+    }
+    correction
+}
+
 /// Как `paint_centered`, но значок повёрнут на `angle` радиан (по часовой стрелке) вокруг середины рисунка.
 /// Рисуется мешем и в покое тоже: так в конце вращения значок не перескакивает на другой способ отрисовки.
 pub fn paint_rotated(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, angle): (f32, f32), color: Color32) {
     let (galley, anchor, _) = icon_layout(theme, painter, (icon, true), size, color);
+    let anchor = anchor + ink_correction(painter, &galley, (icon, size)); // крутим вокруг середины рисунка, а не рамки битмапа
     // egui ставит текст на целый физический пиксель; повторяем это, чтобы неподвижный значок был таким же чётким.
     let ppp = painter.ctx().pixels_per_point();
     let raw = center - anchor;
@@ -364,6 +424,23 @@ pub fn paint_equalizer(painter: &Painter, center: Pos2, size: f32, color: Color3
 mod tests {
     use super::*;
     use crate::settings::{Design, GraphicsSettings};
+
+    /// Середина рисунка считается по долям покрытия крайних пикселей, а не по целым пикселям рамки.
+    #[test]
+    fn ink_center_uses_partial_coverage_of_edge_pixels() {
+        let mut image = ColorImage::filled([8, 8], Color32::TRANSPARENT);
+        for y in 2..=4 {
+            for x in 1..=3 {
+                image.pixels[y * 8 + x] = Color32::from_white_alpha(255);
+            }
+            image.pixels[y * 8 + 4] = Color32::from_white_alpha(128); // правый край закрашен наполовину
+        }
+        let center = ink_center(&image, ([0, 0], [8, 8])).unwrap();
+        assert!((center.x - (1.0 + 4.0 + 128.0 / 255.0) / 2.0).abs() < 1e-4, "x: {}", center.x);
+        assert!((center.y - 3.5).abs() < 1e-4, "y: {}", center.y);
+        assert!(ink_center(&ColorImage::filled([4, 4], Color32::TRANSPARENT), ([0, 0], [4, 4])).is_none(), "пустой битмап");
+        assert!(ink_center(&image, ([0, 0], [9, 8])).is_none(), "прямоугольник вне картинки");
+    }
 
     #[test]
     fn heart_is_filled_when_liked_and_outlined_when_not() {

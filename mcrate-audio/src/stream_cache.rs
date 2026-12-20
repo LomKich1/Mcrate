@@ -230,6 +230,12 @@ impl DownloadStore {
     /// тоже показываем: имя содержит сервис и id, поэтому создаём минимальную запись, пока метаданные
     /// не удастся восстановить из истории или плейлиста на стороне Controller.
     pub(crate) fn tracks(&self) -> Vec<Track> {
+        self.tracks_dated().into_iter().map(|(track, _)| track).collect()
+    }
+
+    /// То же, что `tracks`, с временем загрузки (секунды Unix по времени файла; 0, если файловая система его не дала).
+    /// Это и есть «дата добавления» в списке «Скачанные».
+    pub(crate) fn tracks_dated(&self) -> Vec<(Track, u64)> {
         let indexed = self.index.lock().unwrap_or_else(|error| error.into_inner()).items().to_vec();
         let mut found = Vec::<(SystemTime, Track)>::new();
         let mut known_stems = HashSet::new();
@@ -272,7 +278,8 @@ impl DownloadStore {
         }
 
         found.sort_by(|a, b| b.0.cmp(&a.0));
-        found.into_iter().map(|(_, track)| track).collect()
+        let secs = |time: SystemTime| time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        found.into_iter().map(|(modified, track)| (track, secs(modified))).collect()
     }
 
     /// Проверяет, что постоянная копия трека уже существует. Время файла не меняем:
@@ -638,6 +645,25 @@ mod tests {
         assert_eq!(listed[0].artists, ["Исполнитель"]);
         assert_eq!(listed[0].duration_secs, 137);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dated_listing_reports_file_time_newest_first() {
+        let dir = temp_dir("downloads-dated");
+        let store = DownloadStore::new(dir.clone());
+        store.index.lock().unwrap().add(&track("old", ProviderKind::SoundCloud));
+        store.index.lock().unwrap().add(&track("new", ProviderKind::SoundCloud));
+        make_file(&dir, "soundcloud-old.m4a", 10 * 86_400);
+        make_file(&dir, "soundcloud-new.m4a", 60);
+
+        let listed = store.tracks_dated();
+        let ids: Vec<&str> = listed.iter().map(|(track, _)| track.id.as_str()).collect();
+        assert_eq!(ids, ["new", "old"]);
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        assert!(now - listed[0].1 < 120, "свежий файл: время около «сейчас»");
+        assert!((9 * 86_400..11 * 86_400).contains(&(now - listed[1].1)), "старый файл: около десяти суток назад");
+        assert_eq!(store.tracks().len(), 2, "обычный список тот же, без времени");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

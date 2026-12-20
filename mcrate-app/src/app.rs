@@ -408,7 +408,7 @@ impl McrateApp {
         }
     }
 
-    /// Ставит шрифты дизайна (Roboto для Material 3, Segoe UI для стекла) и иконки в оба контекста.
+    /// Ставит шрифты дизайна (Open Sans для Material 3, Segoe UI для стекла) и иконки в оба контекста.
     fn install_fonts(glass: &egui_glass::GlassContext, design: Design) {
         let mut font_defs = fonts::definitions(design);
         icons::add_to_definitions(&mut font_defs);

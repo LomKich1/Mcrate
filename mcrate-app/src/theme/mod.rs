@@ -227,6 +227,14 @@ impl Theme {
     pub fn apply(&self, ctx: &Context) {
         ctx.set_visuals(self.visuals());
 
+        // Сглаживание шрифтов (antialiasing) для обеих тем: feathering на краях
+        // глифов + чуть мягче размер, чтобы Open Sans и Segoe UI не выглядели
+        // «пиксельными» на обычных и HiDPI экранах.
+        ctx.tessellation_options_mut(|opts| {
+            opts.feathering = true;
+            opts.feathering_size_in_pixels = 1.0;
+        });
+
         // Типографика по шкале M3 (размеры в пикселях).
         ctx.all_styles_mut(|style| {
             use egui::{FontFamily::Proportional, FontId, TextStyle};

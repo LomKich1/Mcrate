@@ -250,9 +250,19 @@ impl PlaybackEngine {
         self.downloads.tracks()
     }
 
+    /// Скачанные треки вместе со временем загрузки (секунды Unix; 0, если неизвестно), новые первыми.
+    pub fn downloaded_tracks_dated(&self) -> Vec<(Track, u64)> {
+        self.downloads.tracks_dated()
+    }
+
     /// Читает постоянные загрузки без запуска аудиодвижка (например, когда нет устройства вывода).
     pub fn list_downloaded_tracks() -> Vec<Track> {
         DownloadStore::new(DownloadStore::default_dir()).tracks()
+    }
+
+    /// Как `list_downloaded_tracks`, но с временем загрузки каждого трека.
+    pub fn list_downloaded_tracks_dated() -> Vec<(Track, u64)> {
+        DownloadStore::new(DownloadStore::default_dir()).tracks_dated()
     }
 
     /// Удаляет постоянную загрузку, используя тот же индекс, что и поток движка.
