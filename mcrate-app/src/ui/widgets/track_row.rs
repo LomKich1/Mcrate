@@ -11,7 +11,7 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
-use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
+use super::segment::{pressed_radius, SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
 use super::track_columns::{ColumnSpec, ExtraColumns, LIKE_SIZE, MORE_INSET_RIGHT, MORE_SIZE, RowCells, RowMetrics, paint_cells};
 use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
 use crate::controller::DownloadVisual;
@@ -165,9 +165,8 @@ fn track_row_body(
     }
     let id = ui.scope_id().with(("track_row", &track.id));
     // Продавливание: при нажатии сжимается вся строка, как стрелка полки: плашка M3 и слой нажатия по `body`, а
-    // содержимое (номер, обложка, текст, длительность, кнопки) сдвигается к центру строки в такт плашке
-    // (`PressShift`, `widgets/press_content.rs`), размер не меняется: так же нажимаются пункты списков.
-    // Глубина в px одна для всех элементов приложения (`widgets/press.rs`).
+    // содержимое (номер, обложка, текст, длительность, кнопки) уменьшается вместе с ней
+    // (`PressShift`, `widgets/press_content.rs`). Вид нажатия один для всего приложения (`widgets/press.rs`).
     let body = press_rect(ui, id, &resp, rect);
     let shift = PressShift::new(rect, body);
     // Плашка строки (только Material 3, сегментированный список): рисуется первой, чтобы лежать под волной
@@ -190,7 +189,7 @@ fn track_row_body(
                 radius.se = animated;
             }
         }
-        radius
+        pressed_radius(theme, radius, (rect, body))
     });
     if let Some(radius) = segment {
         ui.painter().add(segment_shape(track_plate(ui, body), radius, theme.palette.surface_container_high));

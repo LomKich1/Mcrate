@@ -103,6 +103,9 @@ enum PickResult<'a> {
 struct CachedTrack {
     transcodings: Vec<Transcoding>,
     authorization: String, // «пропуск» на этот трек, его выдаёт поиск
+    /// Список получен запросом `/tracks/{id}` без токена входа и под именем приложения (`app_user_agent`).
+    /// Ссылку на звук тогда просим так же: веб-клиенту SoundCloud может отдавать только DRM-варианты.
+    anonymous: bool,
 }
 
 /// Сколько найденных треков помним. Сверх этого забываются самые давно найденные.
@@ -163,6 +166,9 @@ pub struct SoundCloudProvider {
     account_id: Mutex<Option<String>>,
     format: StreamFormat,
     client_id: Mutex<Option<String>>, // добытый client_id (None = ещё не добывали)
+    /// Свой client_id, который вставил пользователь. Главнее добытого: не пишется в файл, не забывается при 401/403
+    /// и не подменяется ключом с сайта (иначе выбор пользователя молча пропал бы при первой же ошибке).
+    client_id_override: Mutex<Option<String>>,
     client_id_file: Option<PathBuf>,  // где хранить client_id между запусками (None = не хранить)
     /// Замок «client_id добывает кто-то один»: пока идёт долгая добыча, остальные ждут и берут готовый результат.
     fetch_gate: tokio::sync::Mutex<()>,
@@ -182,6 +188,7 @@ impl SoundCloudProvider {
             account_id: Mutex::new(None),
             format,
             client_id: Mutex::new(None),
+            client_id_override: Mutex::new(None),
             client_id_file: None,
             fetch_gate: tokio::sync::Mutex::new(()),
             cache: Mutex::new(TrackCache::default()),
@@ -202,12 +209,33 @@ impl SoundCloudProvider {
         self.client_id().await.map(|_| ())
     }
 
+    /// Задаёт свой client_id (ровно 32 буквы и цифры). Хранить его надо в хранилище паролей: вызывающий сам решает где.
+    /// Старые данные о потоках треков остаются в памяти; для DRM-треков `get_stream` перезапросит их уже с новым ключом.
+    pub fn set_client_id_override(&self, raw: &str) -> ProviderResult<()> {
+        let id = raw.trim();
+        if !is_client_id_shape(id) {
+            return Err(ProviderError::UnexpectedResponse("client_id SoundCloud: ровно 32 латинские буквы и цифры".to_string()));
+        }
+        *self.client_id_override.lock().unwrap() = Some(id.to_string());
+        Ok(())
+    }
+
+    /// Возвращает автоматический client_id (с сайта). Добытый ранее остаётся в памяти и в файле.
+    pub fn clear_client_id_override(&self) {
+        *self.client_id_override.lock().unwrap() = None;
+    }
+
+    /// Используется ли свой client_id.
+    pub fn has_client_id_override(&self) -> bool {
+        self.client_id_override.lock().unwrap().is_some()
+    }
+
     /// Читает сохранённый client_id из файла. None = файла нет или в нём не то, что нужно.
     fn read_saved_client_id(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.client_id_file.as_ref()?).ok()?; // `?` = нет файла/пути, значит None
         let id = text.trim();
         // настоящий client_id это ровно 32 буквы и цифры; всё остальное считаем мусором
-        (id.len() == 32 && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+        is_client_id_shape(id).then(|| id.to_string())
     }
 
     /// Сохраняет client_id в файл. Ошибку только печатаем: без файла всё работает, просто медленнее.
@@ -223,6 +251,9 @@ impl SoundCloudProvider {
 
     /// Забывает client_id и в памяти, и на диске (когда SoundCloud сказал, что он устарел).
     fn forget_client_id(&self) {
+        if self.has_client_id_override() {
+            return; // свой ключ не трогаем: добытый с сайта не должен его заменить
+        }
         *self.client_id.lock().unwrap() = None;
         if let Some(path) = &self.client_id_file {
             let _ = std::fs::remove_file(path);
@@ -242,6 +273,9 @@ impl SoundCloudProvider {
         Fut: std::future::Future<Output = ProviderResult<String>>,
     {
         // lock() берёт замок, unwrap() = «если замок сломан, падаем». Держим его только на миг, без .await внутри.
+        if let Some(id) = self.client_id_override.lock().unwrap().clone() {
+            return Ok(id);
+        }
         if let Some(id) = self.client_id.lock().unwrap().clone() {
             return Ok(id);
         }
@@ -270,12 +304,22 @@ impl SoundCloudProvider {
 
     /// То же, но с заданным токеном: так проверяют токен до того, как его сохранят.
     async fn get_json_as(&self, base: &str, params: &[(&str, &str)], token: Option<&str>) -> ProviderResult<Value> {
-        let body = self.request_text(reqwest::Method::GET, base, params, token).await?;
+        self.get_json_ua(base, params, token, None).await
+    }
+
+    /// То же с необязательным своим `User-Agent` (None = обычный клиентский, «как у браузера»).
+    async fn get_json_ua(&self, base: &str, params: &[(&str, &str)], token: Option<&str>, user_agent: Option<&str>) -> ProviderResult<Value> {
+        let body = self.request_text_as(reqwest::Method::GET, base, params, token, user_agent).await?;
         serde_json::from_str(&body).map_err(|e| ProviderError::UnexpectedResponse(format!("ответ не похож на JSON: {e}")))
     }
 
     /// Запрос любым методом; тело успешного ответа как текст. Про устаревший client_id и недействительный токен см. `get_json`.
     async fn request_text(&self, method: reqwest::Method, base: &str, params: &[(&str, &str)], token: Option<&str>) -> ProviderResult<String> {
+        self.request_text_as(method, base, params, token, None).await
+    }
+
+    /// `request_text` с необязательным своим `User-Agent`: заголовок запроса главнее того, что задан у клиента по умолчанию.
+    async fn request_text_as(&self, method: reqwest::Method, base: &str, params: &[(&str, &str)], token: Option<&str>, user_agent: Option<&str>) -> ProviderResult<String> {
         for attempt in 0..2 {
             let id = self.client_id().await?;
             // parse_with_params сам кодирует русские буквы и пробелы
@@ -286,6 +330,9 @@ impl SoundCloudProvider {
             if let Some(token) = token.filter(|_| self.is_trusted_host(&url)) {
                 request = request.header("Authorization", format!("OAuth {token}"));
             }
+            if let Some(agent) = user_agent {
+                request = request.header(reqwest::header::USER_AGENT, agent);
+            }
             let resp = request.send().await.map_err(net_err)?;
             let status = resp.status();
             let body = resp.text().await.map_err(net_err)?;
@@ -294,7 +341,7 @@ impl SoundCloudProvider {
                 eprintln!("SoundCloud: антибот требует капчу на {}", url.path());
                 return Err(ProviderError::BotCheck);
             }
-            if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 {
+            if (status.as_u16() == 401 || status.as_u16() == 403) && attempt == 0 && !self.has_client_id_override() {
                 self.forget_client_id(); // забываем старый (и в файле), на втором круге добудем новый
                 continue;
             }
@@ -321,6 +368,47 @@ impl SoundCloudProvider {
 
     fn api(&self, path: &str) -> String {
         format!("{}{path}", self.api_base)
+    }
+
+    /// Если из запомненного списка нечего играть (только DRM или нестандартные протоколы), перезапрашивает
+    /// `/tracks/{id}`: сначала как обычно (с токеном), затем без токена. Нашёлся играбельный вариант — запоминаем
+    /// его и возвращаем; иначе возвращаем исходные данные, чтобы причина отказа осталась прежней.
+    /// Любая ошибка сети или антибот прекращают попытки: лишние запросы только усилили бы подозрения.
+    async fn with_fresh_streams_if_needed(&self, track_id: &str, cached: CachedTrack) -> CachedTrack {
+        if matches!(pick_transcoding(&cached.transcodings, self.format), PickResult::Playable(_)) {
+            return cached;
+        }
+        // Второй проход отличается от первого не только отсутствием токена, но и именем клиента (`app_user_agent`),
+        // поэтому нужен и тогда, когда токена нет вовсе.
+        for anonymous in [false, true] {
+            let fetched = self.fetch_track_streams(track_id, anonymous).await;
+            // Диагностика: видно, что вернул свежий запрос (только пары «пресет/протокол», без ссылок).
+            let mode = if anonymous { "без токена" } else { "как обычно" };
+            match &fetched {
+                Ok(Some(f)) => eprintln!("SoundCloud: перезапрос трека {track_id} ({mode}); варианты: {}", describe_transcodings(&f.transcodings)),
+                Ok(None) => eprintln!("SoundCloud: перезапрос трека {track_id} ({mode}): трек не годится для воспроизведения"),
+                Err(_) => {}
+            }
+            match fetched {
+                Ok(Some(fresh)) if matches!(pick_transcoding(&fresh.transcodings, self.format), PickResult::Playable(_)) => {
+                    self.cache.lock().unwrap().insert(track_id.to_string(), fresh.clone());
+                    return fresh;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        cached
+    }
+
+    /// Запрашивает у SoundCloud один трек по id и разбирает его варианты потока.
+    /// `anonymous` = не отправлять токен входа (только client_id). Ok(None) = трек не годится для воспроизведения.
+    async fn fetch_track_streams(&self, track_id: &str, anonymous: bool) -> ProviderResult<Option<CachedTrack>> {
+        let id = numeric_id(track_id)?;
+        let token = if anonymous { None } else { self.token.lock().unwrap().clone() };
+        let agent = anonymous.then(app_user_agent);
+        let json = self.get_json_ua(&self.api(&format!("/tracks/{id}")), &[], token.as_deref(), agent.as_deref()).await?;
+        Ok(parse_item(&json).map(|(_, cached)| CachedTrack { anonymous, ..cached }))
     }
 
     /// Разбирает треки из списка JSON и запоминает данные об их потоках (без этого `get_stream` их не найдёт).
@@ -477,7 +565,7 @@ impl MusicProvider for SoundCloudProvider {
 
     async fn get_stream(&self, track: &Track) -> ProviderResult<StreamSource> {
         // Данные о потоках берём из запомненного при поиске. Если трека там нет (например, он из старой
-        // сессии), нужен новый поиск. Запрос трека по id мы пока не делаем: он не проверен.
+        // сессии), нужен новый поиск. Запрос трека по id делаем только как запасной путь, когда в запомненном списке нет обычного потока (см. `with_fresh_streams_if_needed`).
         let cached = self
             .cache
             .lock()
@@ -485,6 +573,8 @@ impl MusicProvider for SoundCloudProvider {
             .get(&track.id)
             .cloned()
             .ok_or_else(|| ProviderError::UnexpectedResponse("трека нет в памяти провайдера: найди его поиском ещё раз".to_string()))?;
+        // Список из поиска мог не содержать обычного потока (только DRM). Свежий `/tracks/{id}` иногда содержит.
+        let cached = self.with_fresh_streams_if_needed(&track.id, cached).await;
         let chosen = match pick_transcoding(&cached.transcodings, self.format) {
             PickResult::Playable(t) => t,
             // DRM: причина типизирована и видна пользователю через текст ProviderError (см. DrmKind::Display).
@@ -500,7 +590,9 @@ impl MusicProvider for SoundCloudProvider {
         };
 
         // Спрашиваем настоящую (подписанную, временную) ссылку на звук
-        let json = self.get_json(&chosen.url, &[("track_authorization", cached.authorization.as_str())]).await?;
+        let token = if cached.anonymous { None } else { self.token.lock().unwrap().clone() };
+        let agent = cached.anonymous.then(app_user_agent);
+        let json = self.get_json_ua(&chosen.url, &[("track_authorization", cached.authorization.as_str())], token.as_deref(), agent.as_deref()).await?;
         let url = json["url"].as_str().ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет поля url".to_string()))?.to_string();
         Ok(if chosen.protocol == StreamProtocol::PlainHls { StreamSource::HlsPlaylist(url) } else { StreamSource::DirectUrl(url) })
     }
@@ -863,7 +955,7 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
         genres: parse_genres(item),
         credits: parse_credits(item),
     };
-    let cached = CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string() };
+    let cached = CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string(), anonymous: false };
     Some((track, cached))
 }
 
@@ -912,6 +1004,11 @@ fn parse_cover_url(item: &Value) -> Option<String> {
         .map(|url| url.replacen("-large.", COVER_SIZE_SUFFIX, 1)) // имя файла у SoundCloud содержит размер
 }
 
+/// Похоже ли значение на client_id SoundCloud: ровно 32 латинские буквы и цифры.
+fn is_client_id_shape(id: &str) -> bool {
+    id.len() == 32 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 fn parse_transcodings(item: &Value) -> Vec<Transcoding> {
     item["media"]["transcodings"]
         .as_array()
@@ -937,7 +1034,8 @@ fn describe_transcodings(list: &[Transcoding]) -> String {
     list.iter().map(|t| format!("{}/{}", t.preset, t.protocol.as_api())).collect::<Vec<_>>().join(", ")
 }
 
-/// Выбирает поток по порядку предпочтений: обычный (plain) вариант > Widevine-кандидат (ctr,
+/// Выбирает поток по порядку предпочтений: обычный (plain) вариант (сначала known-пресеты, потом любой
+/// другой открытый, см. `pick_any_plain`) > Widevine-кандидат (ctr,
 /// сегодня не играем, но это отдельная причина от обычного «не найдено») > FairPlay (cbc, на
 /// Windows не поддерживаем принципиально) > ничего подходящего.
 /// Мастер-плейлист `abr_sq` среди plain-вариантов по-прежнему не берём (это не одиночный поток),
@@ -962,6 +1060,11 @@ fn pick_transcoding(list: &[Transcoding], format: StreamFormat) -> PickResult<'_
     if let Some(t) = order.iter().find_map(|(preset, protocol)| list.iter().find(|t| t.preset == *preset && &t.protocol == protocol)) {
         return PickResult::Playable(t);
     }
+    // Точных пресетов нет, но у трека может быть другой открытый вариант (иной битрейт или кодек в HLS/progressive).
+    // Раньше такой трек получал «нет подходящего потока», хотя играть его можно.
+    if let Some(t) = pick_any_plain(list, format) {
+        return PickResult::Playable(t);
+    }
     if list.iter().any(|t| t.protocol == StreamProtocol::CtrEncryptedHls) {
         return PickResult::DrmOnly(DrmKind::Widevine);
     }
@@ -969,6 +1072,26 @@ fn pick_transcoding(list: &[Transcoding], format: StreamFormat) -> PickResult<'_
         return PickResult::DrmOnly(DrmKind::FairPlay);
     }
     PickResult::Unavailable
+}
+
+/// Честное имя приложения для запасных запросов без токена: обычный API-клиент, а не «браузер».
+/// Веб-плееру SoundCloud отдаёт DRM-варианты, а обычному API-клиенту (как noverplay) может отдавать открытые.
+fn app_user_agent() -> String {
+    format!("Mcrate/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Запасной выбор: любой незашифрованный вариант (`hls` или `progressive`) с любым пресетом, кроме opus.
+/// Opus лежит в Ogg-контейнере, который наш разбор HLS и плеер не открывают, поэтому его пропускаем.
+/// Протокол предпочитаем тот, что соответствует выбранному формату; внутри протокола берём первый по порядку ответа.
+/// DRM-варианты сюда не попадают: их протоколы другие (`ctr-encrypted-hls`, `cbc-encrypted-hls`).
+fn pick_any_plain(list: &[Transcoding], format: StreamFormat) -> Option<&Transcoding> {
+    let preferred = match format {
+        StreamFormat::HlsAac => [StreamProtocol::PlainHls, StreamProtocol::ProgressiveMp3],
+        StreamFormat::ProgressiveMp3 => [StreamProtocol::ProgressiveMp3, StreamProtocol::PlainHls],
+    };
+    preferred.iter().find_map(|protocol| {
+        list.iter().find(|t| &t.protocol == protocol && !t.preset.to_ascii_lowercase().contains("opus"))
+    })
 }
 
 /// Скачивает текст по адресу. При сбое пробует ещё раз: на плохом интернете соединение иногда обрывается.
@@ -1195,6 +1318,26 @@ mod tests {
         assert_eq!(playable_preset(pick_transcoding(&only_mp3, StreamFormat::HlsAac)), "mp3_1_0");
         let only_abr: Vec<Transcoding> = cached.transcodings.iter().filter(|t| t.preset == "abr_sq").cloned().collect();
         assert_eq!(pick_transcoding(&only_abr, StreamFormat::HlsAac), PickResult::Unavailable);
+    }
+
+    #[test]
+    fn pick_transcoding_falls_back_to_any_plain_variant() {
+        fn tc(preset: &str, protocol: StreamProtocol) -> Transcoding {
+            Transcoding { url: format!("https://example/{preset}"), preset: preset.to_string(), protocol }
+        }
+        // Нестандартный пресет в обычном HLS теперь играется.
+        let other_hls = vec![tc("aac_256k", StreamProtocol::PlainHls)];
+        assert_eq!(playable_preset(pick_transcoding(&other_hls, StreamFormat::HlsAac)), "aac_256k");
+        // Формат ProgressiveMp3 предпочитает progressive и среди запасных.
+        let mixed = vec![tc("aac_256k", StreamProtocol::PlainHls), tc("mp3_0_0", StreamProtocol::ProgressiveMp3)];
+        assert_eq!(playable_preset(pick_transcoding(&mixed, StreamFormat::ProgressiveMp3)), "mp3_0_0");
+        assert_eq!(playable_preset(pick_transcoding(&mixed, StreamFormat::HlsAac)), "aac_256k");
+        // Opus не берём; если рядом есть только DRM, причиной остаётся DRM.
+        let opus_and_ctr = vec![tc("opus_0_0", StreamProtocol::PlainHls), tc("aac_160k", StreamProtocol::CtrEncryptedHls)];
+        assert_eq!(pick_transcoding(&opus_and_ctr, StreamFormat::HlsAac), PickResult::DrmOnly(DrmKind::Widevine));
+        // Обычный вариант с нестандартным пресетом побеждает DRM.
+        let plain_other_plus_ctr = vec![tc("aac_160k", StreamProtocol::CtrEncryptedHls), tc("aac_256k", StreamProtocol::PlainHls)];
+        assert_eq!(playable_preset(pick_transcoding(&plain_other_plus_ctr, StreamFormat::HlsAac)), "aac_256k");
     }
 
     /// Таблица по всем комбинациям preset×protocol, которые реально встречаются у SoundCloud,
@@ -1482,6 +1625,92 @@ mod tests {
             { "url": "https://example.com", "network": "personal" }
         ]));
         assert_eq!(links.iter().map(|l| l.title.as_str()).collect::<Vec<_>>(), ["Instagram", "personal"]);
+    }
+
+    /// Запомненный вариант трека без обычного потока: только DRM, как в живом логе.
+    fn drm_only_cached() -> CachedTrack {
+        let tc = |preset: &str, protocol| Transcoding { url: format!("https://example/{preset}"), preset: preset.to_string(), protocol };
+        CachedTrack {
+            transcodings: vec![tc("aac_160k", StreamProtocol::CtrEncryptedHls), tc("aac_160k", StreamProtocol::CbcEncryptedHls)],
+            authorization: String::new(),
+            anonymous: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn drm_only_cache_is_replaced_by_fresh_track_streams() {
+        // Свежий /tracks/7 содержит обычный HLS (из образца `sample`).
+        let (base, seen) = serve(vec![track_json(7, "d").to_string()]);
+        let p = provider_at(&base);
+        let fresh = p.with_fresh_streams_if_needed("7", drm_only_cached()).await;
+        assert!(matches!(pick_transcoding(&fresh.transcodings, StreamFormat::HlsAac), PickResult::Playable(_)));
+        assert!(seen.lock().unwrap()[0].starts_with("GET /tracks/7?"));
+        assert!(!fresh.anonymous, "первый проход нашёл играбельный список, до анонимного не дошли");
+        assert!(p.cache.lock().unwrap().get("7").is_some(), "новый список запомнен");
+    }
+
+    #[tokio::test]
+    async fn still_drm_after_refresh_tries_without_token_then_keeps_original_reason() {
+        let mut drm = track_json(7, "d");
+        drm["media"]["transcodings"] = json!([{ "url": "https://example/x", "preset": "aac_160k", "format": { "protocol": "ctr-encrypted-hls", "mime_type": "audio/mp4" } }]);
+        let (base, seen) = serve(vec![drm.to_string(), drm.to_string()]);
+        let p = provider_at(&base);
+        *p.token.lock().unwrap() = Some("tok".to_string());
+        let kept = p.with_fresh_streams_if_needed("7", drm_only_cached()).await;
+        assert_eq!(pick_transcoding(&kept.transcodings, StreamFormat::HlsAac), PickResult::DrmOnly(DrmKind::Widevine));
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "с токеном и без него");
+        assert!(header(&requests[0], "authorization").is_some());
+        assert!(header(&requests[1], "authorization").is_none());
+        assert!(header(&requests[1], "user-agent").is_some_and(|a| a.starts_with("Mcrate/")), "{}", requests[1]);
+        assert!(header(&requests[0], "user-agent").is_some_and(|a| a.starts_with("Mozilla/")), "первый запрос идёт как раньше");
+        assert!(p.cache.lock().unwrap().get("7").is_none(), "негодный список в память не кладём");
+    }
+
+    #[tokio::test]
+    async fn anonymous_pass_runs_even_without_login_and_uses_app_user_agent() {
+        let mut drm = track_json(7, "d");
+        drm["media"]["transcodings"] = json!([{ "url": "https://example/x", "preset": "aac_160k", "format": { "protocol": "ctr-encrypted-hls", "mime_type": "audio/mp4" } }]);
+        // Первый ответ (как браузер) только DRM, второй (как приложение) с обычным HLS.
+        let (base, seen) = serve(vec![drm.to_string(), track_json(7, "d").to_string()]);
+        let p = provider_at(&base);
+        let fresh = p.with_fresh_streams_if_needed("7", drm_only_cached()).await;
+        assert!(fresh.anonymous);
+        assert!(matches!(pick_transcoding(&fresh.transcodings, StreamFormat::HlsAac), PickResult::Playable(_)));
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(header(&requests[1], "user-agent").is_some_and(|a| a.starts_with("Mcrate/")), "{}", requests[1]);
+    }
+
+    #[tokio::test]
+    async fn own_client_id_is_validated_and_beats_the_fetched_one() {
+        let p = provider_at("http://127.0.0.1:1");
+        let bad_values = ["".to_string(), "короткий".to_string(), "a".repeat(31), "a".repeat(33), format!("{}!", "a".repeat(31))];
+        for bad in &bad_values {
+            assert!(p.set_client_id_override(bad).is_err(), "{bad:?}");
+        }
+        assert!(!p.has_client_id_override());
+        p.set_client_id_override(&format!("  {}  ", "B".repeat(32))).unwrap();
+        assert!(p.has_client_id_override());
+        // Добыча с сайта вернула бы ошибку: если unwrap ниже прошёл, значит она не вызывалась и взят свой ключ.
+        let id = p.client_id_or_fetch(|| async { Err::<String, _>(ProviderError::NotAuthorized) }).await.unwrap();
+        assert_eq!(id, "B".repeat(32));
+        // 401/403 не стирает свой ключ.
+        p.forget_client_id();
+        assert!(p.has_client_id_override());
+        p.clear_client_id_override();
+        assert!(!p.has_client_id_override());
+    }
+
+    #[tokio::test]
+    async fn own_client_id_is_sent_in_requests() {
+        let (base, seen) = serve(vec![json!({ "id": 5, "username": "Кино" }).to_string()]);
+        let p = provider_at(&base);
+        p.set_client_id_override(&"C".repeat(32)).unwrap();
+        p.artist("5").await.unwrap();
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.contains(&format!("client_id={}", "C".repeat(32))), "{request}");
+        assert!(!request.contains(&"a".repeat(32)), "добытый ключ не используется");
     }
 
     #[tokio::test]

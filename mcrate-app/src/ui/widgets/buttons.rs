@@ -1,6 +1,6 @@
 //! Кнопки: иконочные и «пилюли» в Material 3 и Liquid Glass.
 
-use super::press::press_button;
+use super::press::{press_button, press_progress};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple;
@@ -261,6 +261,8 @@ pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32
 
 /// Боковой отступ содержимого плоской «таблетки».
 const PILL_PAD_X: f32 = 18.0;
+/// Скругление нажатой «таблетки» Material 3, px.
+const PILL_PRESSED_RADIUS: f32 = 12.0;
 /// Высота «таблетки» в Material 3.
 const PILL_H: f32 = 40.0;
 /// Наименьшая высота стеклянной «таблетки».
@@ -296,7 +298,10 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
     }
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
-    let pill_radius = (theme.shape_radius(ShapeRole::Full) as f32).min(visual_rect.height() * 0.5);
+    // Под нажатием «таблетка» переходит в скруглённый прямоугольник (M3 Expressive).
+    let full_radius = (theme.shape_radius(ShapeRole::Full) as f32).min(visual_rect.height() * 0.5);
+    let pressed = press_progress(scale, rect.size().max_elem());
+    let pill_radius = full_radius + (PILL_PRESSED_RADIUS.min(full_radius) - full_radius) * pressed;
     let painter = ui.painter();
 
     let bg = match kind {

@@ -23,7 +23,7 @@ use mcrate_providers::CoverImage;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
 use crate::ui::widgets::{
-    SegmentPos, glide_begin, paint_image, press_rect, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate,
+    SegmentPos, glide_begin, paint_image, press_rect, pressed_radius, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate,
 };
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
@@ -144,7 +144,7 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
             let bg_slot = glide_begin(ui);
             let wave_slot = glide_begin(ui);
             let out = row_ui(ui, theme, id, i, row);
-            let radius = segment_radius(theme, SegmentPos { index: i, count });
+            let radius = pressed_radius(theme, segment_radius(theme, SegmentPos { index: i, count }), (out.resp.rect, out.plate));
             // В покое плашка ложится на пиксели экрана (ровный зазор между соседями); при нажатии она сжата целиком
             // (`press_rect`), и привязывать её к пикселям не нужно: это сломало бы плавность.
             let pressed = (out.resp.rect.size() - out.plate.size()).abs().max_elem() > 0.01;
@@ -224,7 +224,7 @@ fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row
 
     let sense = if m.is_choice { Sense::hover() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, m.row_h), sense);
-    // Продавливание при нажатии: та же глубина в px, что у всех элементов (`widgets/press.rs`). Сжимается вся плашка,
+    // Продавливание при нажатии: общий для приложения вид (`widgets/press.rs`). Сжимается вся плашка,
     // содержимое лежит внутри неё и идёт за её краями.
     let plate = if m.is_choice { rect } else { press_rect(ui, resp.id, &resp, rect) };
     let shown = plate.shrink2(vec2(ROW_INSET, 0.0));

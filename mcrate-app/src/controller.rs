@@ -894,6 +894,29 @@ impl Controller {
         self.account.notice()
     }
 
+    /// Используется ли свой client_id SoundCloud вместо добытого с сайта.
+    pub fn soundcloud_has_own_client_id(&self) -> bool {
+        self.soundcloud.as_ref().is_some_and(|sc| sc.has_client_id_override())
+    }
+
+    /// Включает свой client_id и сохраняет его в хранилище паролей (не в файлы и не в логи).
+    /// Ошибка: текст для окна ввода. Если ключ применился, но не сохранился, об этом тоже сказано.
+    pub fn soundcloud_set_client_id(&mut self, raw: &str) -> Result<(), String> {
+        let sc = self.soundcloud.as_ref().ok_or_else(|| "SoundCloud сейчас недоступен: не создался сетевой клиент.".to_string())?;
+        sc.set_client_id_override(raw).map_err(|e| e.to_string())?;
+        TokenStore::with_service(CLIENT_ID_SERVICE)
+            .save(ProviderKind::SoundCloud, raw.trim())
+            .map_err(|e| format!("Ключ применён до закрытия программы, но не сохранён: {e}"))
+    }
+
+    /// Возвращает автоматический client_id и удаляет свой из хранилища паролей.
+    pub fn soundcloud_clear_client_id(&mut self) -> Result<(), String> {
+        if let Some(sc) = &self.soundcloud {
+            sc.clear_client_id_override();
+        }
+        TokenStore::with_service(CLIENT_ID_SERVICE).delete(ProviderKind::SoundCloud).map_err(|e| e.to_string())
+    }
+
     /// Окно ввода токена закрыли без входа: прежняя ошибка больше не нужна.
     pub fn soundcloud_dismiss_error(&mut self) {
         self.account.clear_error();
@@ -1187,6 +1210,9 @@ impl Drop for Controller {
     }
 }
 
+/// Имя «папки» в хранилище паролей для своего client_id SoundCloud: отдельно от токена входа (`mcrate`).
+const CLIENT_ID_SERVICE: &str = "mcrate-client-id";
+
 /// Запускает провайдер SoundCloud и в фоне готовит ему `client_id`. Ошибка: не создался HTTP-клиент.
 fn start_soundcloud(rt: &tokio::runtime::Runtime) -> Result<Arc<SoundCloudProvider>, String> {
     // `enter()` = «считать, что мы внутри среды tokio»: HTTP-клиенту это может понадобиться при создании.
@@ -1197,6 +1223,10 @@ fn start_soundcloud(rt: &tokio::runtime::Runtime) -> Result<Arc<SoundCloudProvid
         Some(file) => provider.with_client_id_file(file),
         None => provider,
     });
+    // Свой client_id, если пользователь его вставлял; нет записи или хранилище недоступно: работаем с добытым.
+    if let Ok(Some(own)) = TokenStore::with_service(CLIENT_ID_SERVICE).load(ProviderKind::SoundCloud) {
+        let _ = provider.set_client_id_override(&own);
+    }
     // client_id добываем в фоне при запуске, чтобы первый поиск не ждал (при первом запуске
     // это до ~30 с, дальше он берётся из файла). Ошибку не показываем: поиск попробует сам.
     let warm = Arc::clone(&provider);

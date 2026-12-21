@@ -62,7 +62,7 @@ pub(in crate::ui) fn nav_list(ui: &mut Ui, theme: &Theme, rows: &[(View, &str, S
 /// Строка внутри тонального блока Material 3: название и подпись. Волну нажатия рисует `nav_list`.
 fn m3_nav_row(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), NAV_ROW_H), Sense::click());
-    // Продавливание при нажатии: та же глубина в px, что у всех элементов (`widgets/press.rs`).
+    // Продавливание при нажатии: общий для приложения вид (`widgets/press.rs`).
     let rect = press_rect(ui, resp.id, &resp, rect);
     let painter = ui.painter();
     let fg = theme.on_tonal();

@@ -2,6 +2,7 @@
 //! Углы плашек: у первой сверху и у последней снизу крупное скругление, на стыках мелкое; единственная строка
 //! скруглена со всех сторон. Только в теме Material 3, Liquid Glass рисует списки по-прежнему.
 
+use super::press::{press_progress, press_scale};
 use crate::theme::{ShapeRole, Theme};
 use egui::{Color32, CornerRadius, Rect, Shape, Ui, pos2};
 
@@ -28,6 +29,14 @@ fn radii(outer: u8, pos: SegmentPos) -> CornerRadius {
     let top = if pos.index == 0 { outer } else { SEGMENT_INNER_RADIUS };
     let bottom = if pos.index + 1 >= pos.count { outer } else { SEGMENT_INNER_RADIUS };
     CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }
+}
+
+/// Углы плашки под нажатием: мелкие на стыках растут до внешнего радиуса вместе с вжатием `rect` в `shown`.
+pub(crate) fn pressed_radius(theme: &Theme, radius: CornerRadius, (rect, shown): (Rect, Rect)) -> CornerRadius {
+    let amount = press_progress(press_scale(rect, shown), rect.size().max_elem());
+    let outer = f32::from(theme.shape_radius(ShapeRole::ExtraLarge));
+    let grow = |corner: u8| (f32::from(corner) + (outer - f32::from(corner)) * amount).round() as u8;
+    CornerRadius { nw: grow(radius.nw), ne: grow(radius.ne), sw: grow(radius.sw), se: grow(radius.se) }
 }
 
 /// Плашка строки.

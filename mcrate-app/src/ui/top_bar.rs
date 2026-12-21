@@ -7,7 +7,7 @@ use egui::{Align, Color32, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::settings::controls::paint_avatar;
 use super::settings::local_user_name;
-use super::widgets::{ButtonKind, IconButton, icon_button, press_rect, search_bar_fixed, search_height};
+use super::widgets::{ButtonKind, IconButton, PressShift, icon_button, press_content, press_rect, search_bar_fixed, search_height};
 use super::window_layout::EDGE;
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
@@ -97,14 +97,15 @@ impl McrateApp {
         let size = search_height(theme);
         let rect = Rect::from_center_size(pos2(bar.right() - EDGE - size / 2.0, bar.center().y), vec2(size, size));
         let response = ui.interact(rect, ui.scope_id().with("top_bar_profile"), Sense::click());
-        // Сжимается только рисунок: клик ловится по исходному `rect`. Буква размера не меняет, чтобы не дрожать.
-        let shown = press_rect(ui, response.id, &response, rect);
-        let radius = shown.width() / 2.0;
+        // Сжимается только рисунок, вместе с буквой имени: клик ловится по исходному `rect`.
+        let shift = PressShift::new(rect, press_rect(ui, response.id, &response, rect));
         let name = self.ctl.profile.display_name(local_user_name()).to_string();
-        paint_avatar(ui, theme, shown.center(), radius, size * AVATAR_INITIAL_SHARE, &name, self.ctl.avatar());
-        if response.hovered() {
-            ui.painter().circle_filled(shown.center(), radius, Color32::from_white_alpha(AVATAR_HOVER_ALPHA));
-        }
+        press_content(ui, shift, |ui| {
+            paint_avatar(ui, theme, rect.center(), size / 2.0, size * AVATAR_INITIAL_SHARE, &name, self.ctl.avatar());
+            if response.hovered() {
+                ui.painter().circle_filled(rect.center(), size / 2.0, Color32::from_white_alpha(AVATAR_HOVER_ALPHA));
+            }
+        });
         if response.on_hover_text("Профиль").clicked() {
             self.view = View::SettingsProfile;
         }

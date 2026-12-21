@@ -1,105 +1,166 @@
-//! «Вдавливание» при нажатии: одна глубина в пикселях для всех элементов приложения.
+//! «Вдавливание» при нажатии: один вид для всех элементов приложения (такой же, как в ScheduleApp, M3 Expressive).
 //!
-//! Раньше у каждого элемента была своя доля размера (6 %, 16 %, 1,2 % и так далее), поэтому широкая строка
-//! проваливалась на десятки пикселей, а маленькая кнопка на несколько, и нажатия ощущались по-разному.
-//! Теперь элемент теряет по каждой оси ровно `PRESS_DEPTH` px (по полпикселя-пикселю с каждой стороны), какого бы он
-//! ни был размера. Это ровно то, что давала круглая стрелка полки 40 px при прежних 16 %: образец для остальных.
-//! Содержимое строк при нажатии двигается в такт плашке: `press_content.rs`.
+//! Элемент уменьшается целиком вокруг центра: крупный (строка, карточка) до `WIDE_SCALE`, мелкий (кнопка-значок,
+//! аватар) сильнее, до `COMPACT_SCALE`. Движением управляет пружина: вжимается быстро, а после отпускания
+//! возвращается с лёгким отскоком. Даже очень быстрый щелчок сначала доходит до вжатого состояния.
+//! Содержимое строк при нажатии уменьшается вместе с плашкой: `press_content.rs`.
 
-use crate::ui::anim::{PRESS, cubic_bezier};
-use egui::{Id, Rect, Response, Ui, vec2};
+use egui::{Id, Rect, Response, Ui, Vec2};
 
-/// На сколько пикселей элемент уменьшается по каждой оси при полном нажатии (с обеих сторон вместе).
-pub(in crate::ui) const PRESS_DEPTH: f32 = 6.4;
-/// Но не больше этой доли своего размера: иначе совсем мелкий элемент почти исчез бы под пальцем.
-const PRESS_MAX_SHARE: f32 = 0.3;
-/// За сколько секунд элемент вдавливается: быстро, чтобы нажатие отзывалось сразу.
-const PRESS_IN_SECS: f32 = 0.12;
-/// За сколько секунд он возвращается после отпускания: дольше, чтобы возврат не дёргался (кривая `anim::PRESS`).
-const PRESS_OUT_SECS: f32 = 0.22;
+/// Масштаб крупного элемента при полном нажатии.
+const WIDE_SCALE: f32 = 0.96;
+/// Масштаб мелкого элемента: при 4 % его вжатие почти не видно.
+const COMPACT_SCALE: f32 = 0.82;
+/// Элемент, обе стороны которого не больше этой, считается мелким, px.
+const COMPACT_MAX_SIDE: f32 = 64.0;
+/// Жёсткость и коэффициент затухания пружины (1.0: без отскока) при вжатии.
+const PRESS_SPRING: (f32, f32) = (1400.0, 0.9);
+/// То же при возврате: мягче и с заметным отскоком.
+const RELEASE_SPRING: (f32, f32) = (700.0, 0.55);
+/// С такого прогресса вжатие считается завершённым и быстрый щелчок можно отпускать.
+const PRESS_REACHED: f32 = 0.99;
+/// Самый длинный шаг расчёта пружины, с: на более длинных она теряет точность.
+const SPRING_STEP: f32 = 1.0 / 240.0;
+/// Больше этого за кадр не просчитываем (окно «спало»), с.
+const MAX_FRAME: f32 = 1.0 / 20.0;
+/// Ближе этого к цели (по положению и по скорости) пружина остановилась.
+const REST_VALUE: f32 = 0.001;
+const REST_VELOCITY: f32 = 0.02;
 
-/// Сколько пикселей элемент размером `size` теряет по одной оси при полном нажатии.
-fn press_extent(size: f32) -> f32 {
-    PRESS_DEPTH.min(size.max(0.0) * PRESS_MAX_SHARE)
+/// Состояние пружины одного элемента между кадрами.
+#[derive(Clone, Copy, Default)]
+struct Spring {
+    /// 0 покой, 1 вжато; при отскоке уходит чуть ниже нуля.
+    value: f32,
+    velocity: f32,
+    /// Щелчок уже был, а вжатие ещё не дошло до конца.
+    pending: bool,
+    /// Время кадра последнего шага: второй вызов в том же кадре пружину не двигает.
+    time: f64,
 }
 
-/// Плавное «сжатие» прямоугольника вокруг его центра на `sx`/`sy` (доли), мягкое и без перелёта.
-/// Не вызывается снаружи напрямую: размер сжатия задаёт только `press_rect`, чтобы он был везде одинаков.
-fn squish(ui: &Ui, id: Id, resp: &Response, rect: Rect, (sx, sy): (f32, f32)) -> Rect {
-    let down = resp.is_pointer_button_down_on();
-    let t = ui.ctx().animate_bool_with_time(id.with("press"), down, if down { PRESS_IN_SECS } else { PRESS_OUT_SECS });
-    let k = cubic_bezier(PRESS, t);
-    Rect::from_center_size(rect.center(), vec2(rect.width() * (1.0 - sx * k), rect.height() * (1.0 - sy * k)))
+impl Spring {
+    /// Один кадр длиной `dt`. `down`: кнопка мыши держит элемент, `clicked`: по нему щёлкнули в этом кадре.
+    /// Возвращает `true`, пока пружина движется.
+    fn advance(&mut self, (down, clicked): (bool, bool), dt: f32) -> bool {
+        self.pending |= down || clicked;
+        let target = if down || self.pending { 1.0 } else { 0.0 };
+        let (stiffness, ratio) = if target > 0.0 { PRESS_SPRING } else { RELEASE_SPRING };
+        let damping = 2.0 * ratio * stiffness.sqrt();
+        let frame = dt.clamp(0.0, MAX_FRAME);
+        let steps = (frame / SPRING_STEP).ceil().max(1.0);
+        for _ in 0..steps as u32 {
+            let step = frame / steps;
+            self.velocity += (-stiffness * (self.value - target) - damping * self.velocity) * step;
+            self.value += self.velocity * step;
+        }
+        if self.value >= PRESS_REACHED {
+            self.pending = false;
+        }
+        let rest = !self.pending && (self.value - target).abs() < REST_VALUE && self.velocity.abs() < REST_VELOCITY;
+        if rest {
+            (self.value, self.velocity) = (target, 0.0);
+        }
+        !rest
+    }
 }
 
-/// Нажатие любого элемента: прямоугольник, сжатый на `PRESS_DEPTH` px по каждой оси. Клик по-прежнему ловится по
+/// Насколько элемент `id` сейчас вжат (0..1, при отскоке чуть меньше нуля).
+fn progress(ui: &Ui, id: Id, resp: &Response) -> f32 {
+    let key = id.with("press");
+    let input = (resp.is_pointer_button_down_on(), resp.clicked());
+    let stored = ui.ctx().data(|data| data.get_temp::<Spring>(key));
+    if stored.is_none() && input == (false, false) {
+        return 0.0; // в покое ничего не храним
+    }
+    let (now, dt) = ui.input(|i| (i.time, i.stable_dt));
+    if let Some(spring) = stored.filter(|spring| spring.time == now) {
+        return spring.value;
+    }
+    let mut spring = stored.unwrap_or_default();
+    spring.time = now;
+    let moving = spring.advance(input, dt);
+    if moving {
+        ui.ctx().request_repaint();
+    }
+    if !moving && spring.value == 0.0 {
+        ui.ctx().data_mut(|data| data.remove_temp::<Spring>(key));
+    } else {
+        ui.ctx().data_mut(|data| data.insert_temp(key, spring));
+    }
+    spring.value
+}
+
+/// Масштаб полного нажатия для элемента с наибольшей стороной `side`.
+fn pressed_scale(side: f32) -> f32 {
+    if side <= COMPACT_MAX_SIDE { COMPACT_SCALE } else { WIDE_SCALE }
+}
+
+/// Нажатие любого элемента: прямоугольник, уменьшенный вокруг центра. Клик по-прежнему ловится по
 /// исходному `rect`, поэтому края не дрожат под курсором.
 pub(in crate::ui) fn press_rect(ui: &Ui, id: Id, resp: &Response, rect: Rect) -> Rect {
-    let (w, h) = (rect.width().max(1.0), rect.height().max(1.0));
-    squish(ui, id, resp, rect, (press_extent(w) / w, press_extent(h) / h))
+    let scale = 1.0 - (1.0 - pressed_scale(rect.size().max_elem())) * progress(ui, id, resp);
+    Rect::from_center_size(rect.center(), Vec2::new(rect.width() * scale, rect.height() * scale))
 }
 
-/// Нажатие кнопки: сжатый прямоугольник и общий масштаб содержимого (1.0 в покое, у круга 40 px около 0.84 при полном
-/// нажатии). Масштабом умножают всё, что рисуется внутри: размер значка и текста, отступы, радиусы. Иначе подложка
-/// уменьшится, а содержимое нет. У вытянутой кнопки масштаб берётся по короткой стороне: по ней сжатие сильнее.
+/// Нажатие кнопки: сжатый прямоугольник и общий масштаб содержимого (1.0 в покое). Масштабом умножают всё, что
+/// рисуется внутри: размер значка и текста, отступы, радиусы. Иначе подложка уменьшится, а содержимое нет.
 pub(in crate::ui) fn press_button(ui: &Ui, id: Id, resp: &Response, rect: Rect) -> (Rect, f32) {
     let shown = press_rect(ui, id, resp, rect);
     (shown, press_scale(rect, shown))
 }
 
-/// Во сколько раз сжат `shown` относительно `rect`: по той оси, где он сжат сильнее.
+/// Во сколько раз сжат `shown` относительно `rect`.
 pub(in crate::ui) fn press_scale(rect: Rect, shown: Rect) -> f32 {
     (shown.width() / rect.width().max(1.0)).min(shown.height() / rect.height().max(1.0))
 }
 
-/// Насколько элемент диаметром или высотой `size` вдавлен (0..1) при масштабе `scale`: для теней и слоёв состояния,
-/// которые должны нарастать вместе с нажатием.
-pub(in crate::ui) fn press_progress(scale: f32, size: f32) -> f32 {
-    let full = press_extent(size);
-    if full <= 0.0 { 0.0 } else { ((1.0 - scale) * size / full).clamp(0.0, 1.0) }
+/// Насколько элемент с наибольшей стороной `side` вдавлен (0..1) при масштабе `scale`: для теней, формы углов и
+/// слоёв состояния, которые должны нарастать вместе с нажатием.
+pub(in crate::ui) fn press_progress(scale: f32, side: f32) -> f32 {
+    ((1.0 - scale) / (1.0 - pressed_scale(side))).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::pos2;
+
+    const FRAME: f32 = 1.0 / 60.0;
 
     #[test]
-    fn depth_is_the_same_for_small_and_large_elements() {
-        // Кнопка 40 px, строка 56 px и широкая плашка 700 px теряют по оси одинаково.
-        assert_eq!(press_extent(40.0), PRESS_DEPTH);
-        assert_eq!(press_extent(56.0), PRESS_DEPTH);
-        assert_eq!(press_extent(700.0), PRESS_DEPTH);
+    fn small_elements_shrink_more_than_wide_ones() {
+        assert_eq!(pressed_scale(40.0), COMPACT_SCALE);
+        assert_eq!(pressed_scale(700.0), WIDE_SCALE);
     }
 
     #[test]
-    fn tiny_elements_do_not_collapse() {
-        assert!((press_extent(10.0) - 3.0).abs() < 1e-5, "не больше {PRESS_MAX_SHARE} размера");
-        assert_eq!(press_extent(0.0), 0.0);
-        assert_eq!(press_extent(-5.0), 0.0, "отрицательный размер не даёт отрицательной глубины");
+    fn quick_click_still_reaches_the_pressed_state() {
+        let mut spring = Spring::default();
+        spring.advance((false, true), FRAME);
+        let peak = (0..60).map(|_| {
+            spring.advance((false, false), FRAME);
+            spring.value
+        });
+        assert!(peak.fold(0.0_f32, f32::max) >= PRESS_REACHED);
     }
 
     #[test]
-    fn arrow_button_keeps_its_old_look() {
-        // Круг 40 px при прежних 16 % терял 6,4 px: образец, под который выбрана глубина.
-        assert!((1.0 - PRESS_DEPTH / 40.0 - 0.84).abs() < 1e-5);
+    fn release_bounces_and_comes_to_rest() {
+        let mut spring = Spring { value: 1.0, ..Spring::default() };
+        let mut lowest = 0.0_f32;
+        let mut moving = true;
+        for _ in 0..120 {
+            moving = spring.advance((false, false), FRAME);
+            lowest = lowest.min(spring.value);
+        }
+        assert!(lowest < -0.05, "отскок должен быть виден: {lowest}");
+        assert!(!moving && spring.value == 0.0);
     }
 
     #[test]
     fn progress_runs_from_zero_to_one() {
         assert_eq!(press_progress(1.0, 40.0), 0.0);
-        let full = 1.0 - PRESS_DEPTH / 40.0;
-        assert!((press_progress(full, 40.0) - 1.0).abs() < 1e-5);
-        assert_eq!(press_progress(0.5, 40.0), 1.0, "больше полного нажатия не бывает");
-        assert_eq!(press_progress(0.9, 0.0), 0.0, "нулевой размер не делит на ноль");
-    }
-
-    #[test]
-    fn scale_is_taken_from_the_more_pressed_axis() {
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 56.0));
-        let shown = Rect::from_center_size(rect.center(), vec2(700.0 - PRESS_DEPTH, 56.0 - PRESS_DEPTH));
-        let scale = press_scale(rect, shown);
-        assert!((scale - (56.0 - PRESS_DEPTH) / 56.0).abs() < 1e-5, "по высоте сжатие сильнее");
-        assert_eq!(press_scale(rect, rect), 1.0);
+        assert!((press_progress(COMPACT_SCALE, 40.0) - 1.0).abs() < 1e-5);
+        assert_eq!(press_progress(1.02, 40.0), 0.0, "отскок не считается нажатием");
     }
 }

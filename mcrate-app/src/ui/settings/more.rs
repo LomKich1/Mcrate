@@ -207,15 +207,19 @@ impl McrateApp {
     pub(crate) fn settings_integrations_view(&mut self, ui: &mut Ui, theme: &Theme) {
         let dialog_id = egui::Id::unique("soundcloud_account_dialog");
         let yt_dialog_id = egui::Id::unique("youtube_account_dialog");
+        let client_id_dialog_id = egui::Id::unique("soundcloud_client_id_dialog");
         self.settings_page(ui, theme, "Интеграции", |app, ui| {
             group_label(ui, theme, "Источники музыки");
             let soundcloud_value = account_value(app.ctl.soundcloud_state());
             let youtube_value = account_value(app.ctl.youtube_state());
+            let client_id_value = (if app.ctl.soundcloud_has_own_client_id() { "Свой" } else { "Авто" }).to_string();
             let rows = vec![
                 Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
                 Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
                 Row::new(mi::ICON_LIBRARY_MUSIC, "VK Музыка", Trailing::Label("Скоро".into())),
                 Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value)),
+                // Строка последняя: номера строк выше (1 и 3) не сдвигаются.
+                Row::new(mi::ICON_LOCK, "Ключ SoundCloud (client_id)", Trailing::Value(client_id_value)),
             ];
             let clicked = settings_group(ui, theme, "integrations", rows);
             // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
@@ -226,7 +230,11 @@ impl McrateApp {
                     ui.ctx().data_mut(|d| d.insert_temp(id, mode));
                 }
             }
-            hint_text(ui, theme, "Музыка из SoundCloud и YouTube Music ищется на главной вместе со своими файлами. После входа лайки и плейлисты сервиса синхронизируются.");
+            if clicked == Some(4) {
+                let mode = if app.ctl.soundcloud_has_own_client_id() { AccountDialog::SignOut } else { AccountDialog::Token };
+                ui.ctx().data_mut(|d| d.insert_temp(client_id_dialog_id, mode));
+            }
+            hint_text(ui, theme, "Музыка из SoundCloud и YouTube Music ищется на главной вместе со своими файлами. После входа лайки и плейлисты сервиса синхронизируются. Свой client_id нужен, если встроенный ключ не открывает какие-то треки.");
             for service in [Service::SoundCloud, Service::YoutubeMusic] {
                 if let Some(notice) = app.account_notice(service) {
                     ui.add_space(8.0);
@@ -235,7 +243,57 @@ impl McrateApp {
             }
             app.account_dialog(ui.ctx(), theme, dialog_id, Service::SoundCloud);
             app.account_dialog(ui.ctx(), theme, yt_dialog_id, Service::YoutubeMusic);
+            app.client_id_dialog(ui.ctx(), theme, client_id_dialog_id);
         });
+    }
+
+    /// Окно своего client_id SoundCloud: ввод ключа (`Token`) или возврат к автоматическому (`SignOut`).
+    /// Ошибка последнего сохранения живёт во временной памяти egui рядом с введённым текстом.
+    fn client_id_dialog(&mut self, ctx: &egui::Context, theme: &Theme, dialog_id: egui::Id) {
+        let mode = ctx.data(|d| d.get_temp::<AccountDialog>(dialog_id)).unwrap_or(AccountDialog::Closed);
+        let (text_id, error_id) = (dialog_id.with("text"), dialog_id.with("error"));
+        let close = |ctx: &egui::Context| {
+            ctx.data_mut(|d| {
+                d.insert_temp(dialog_id, AccountDialog::Closed);
+                d.insert_temp(text_id, String::new()); // введённый ключ в памяти не оставляем
+                d.insert_temp(error_id, String::new());
+            });
+        };
+        match mode {
+            AccountDialog::Closed => {}
+            AccountDialog::Token => {
+                let mut text = ctx.data(|d| d.get_temp::<String>(text_id)).unwrap_or_default();
+                let error = ctx.data(|d| d.get_temp::<String>(error_id)).filter(|e| !e.is_empty());
+                let instructions = "Вставьте свой client_id SoundCloud: ровно 32 латинские буквы и цифры. Он хранится только в хранилище \
+                    паролей Windows и используется вместо ключа, который Mcrate берёт с сайта. Ключи, выданные другим приложениям, \
+                    вставлять не нужно: они не ваши.";
+                let spec = TokenDialog { key: "soundcloud_client_id", title: "Свой client_id", instructions, hint: "client_id", error: error.as_deref(), busy: false, confirm_label: "Сохранить" };
+                match token_dialog(ctx, theme, &spec, &mut text) {
+                    Some(DialogChoice::Confirm) => match self.ctl.soundcloud_set_client_id(&text) {
+                        Ok(()) => close(ctx),
+                        Err(e) => ctx.data_mut(|d| {
+                            d.insert_temp(text_id, text);
+                            d.insert_temp(error_id, e);
+                        }),
+                    },
+                    Some(DialogChoice::Cancel) => close(ctx),
+                    None => ctx.data_mut(|d| {
+                        d.insert_temp(text_id, text);
+                    }),
+                }
+            }
+            AccountDialog::SignOut => {
+                let spec = ConfirmDialog { key: "soundcloud_client_id_reset", title: "Вернуть автоматический ключ?", text: "Свой client_id будет удалён с этого компьютера, Mcrate снова станет брать ключ с сайта SoundCloud.", confirm_label: "Вернуть" };
+                match confirm_dialog(ctx, theme, &spec) {
+                    Some(DialogChoice::Confirm) => {
+                        let _ = self.ctl.soundcloud_clear_client_id();
+                        close(ctx);
+                    }
+                    Some(DialogChoice::Cancel) => close(ctx),
+                    None => {}
+                }
+            }
+        }
     }
 
     fn account_state(&self, service: Service) -> AccountState {

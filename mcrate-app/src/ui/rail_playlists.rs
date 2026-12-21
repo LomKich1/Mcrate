@@ -178,7 +178,7 @@ fn empty_hint(ui: &mut Ui, theme: &Theme) {
 /// Строка плейлиста. Возвращает true, если по ней кликнули.
 fn playlist_item(ui: &mut Ui, theme: &Theme, playlist: &Playlist, selected: bool) -> bool {
     let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    // Вдавливание при нажатии: те же px по ширине и высоте, что у остальных элементов (`widgets/press.rs`).
+    // Вдавливание при нажатии: общий для приложения вид (`widgets/press.rs`).
     let rect = press_rect(ui, resp.id, &resp, base);
     let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), HOVER_SECS);
     // Подложка только при наведении: выбранная строка фона не получает.

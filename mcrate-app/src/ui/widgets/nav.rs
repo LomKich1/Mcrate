@@ -60,7 +60,7 @@ pub(crate) fn nav_item(ui: &mut Ui, theme: &Theme, item: &NavItem, compact: bool
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (base, resp) = if compact { compact_hit(ui, label, size, sense) } else { ui.allocate_exact_size(size, sense) };
     let id = resp.id;
-    // Вдавливание равномерное: те же px по ширине и высоте, что у всех элементов (`widgets/press.rs`).
+    // Вдавливание при нажатии: общий для приложения вид (`widgets/press.rs`).
     let rect = if enabled { press_rect(ui, id, &resp, base) } else { base };
     // Скругление подсветки: у круга половина диаметра, у «таблетки» 24.
     let corner = if compact {
