@@ -1,31 +1,16 @@
-//! Шапки экранов: «назад + заголовок» и «заголовок + поиск + кнопки».
+//! Шапки экранов: «назад + заголовок» и «проявляющийся заголовок + кнопки».
 
 use crate::icons::Icon;
+use super::tab_strip::{TAB_HEIGHT, Tab, tabs_total_width};
 use crate::theme::{TextRole, Theme};
 use crate::ui::layout::Bleed;
-use crate::ui::widgets::{IconButton, SearchSpec, glass_icon_button, icon_button, search_bar};
-use egui::{Align, Layout, Rect, Response, RichText, Sense, Ui, UiBuilder, pos2, vec2};
+use crate::ui::widgets::{IconButton, glass_icon_button};
+use egui::{Align, FontId, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
 /// Шапка подэкрана: круглая кнопка «назад» и заголовок. Возвращает `true`, если нажали «назад».
 pub(in crate::ui) fn back_header(ui: &mut Ui, theme: &Theme, title: &str) -> bool {
     ui.horizontal(|ui| {
         let clicked = glass_icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад")).clicked();
-        ui.heading(title);
-        clicked
-    })
-    .inner
-}
-
-/// Кнопка «назад» без подложки: в Liquid Glass `glass_icon_button` рисует под стрелкой стеклянный круг,
-/// а шапке библиотечных экранов нужна только сама стрелка на прозрачном фоне.
-fn flat_back_button(ui: &mut Ui, theme: &Theme) -> Response {
-    icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад"))
-}
-
-/// Прозрачная шапка подэкрана: стрелка «назад» без подложки и заголовок. Возвращает `true`, если нажали «назад».
-pub(in crate::ui) fn flat_back_header(ui: &mut Ui, theme: &Theme, title: &str) -> bool {
-    ui.horizontal(|ui| {
-        let clicked = flat_back_button(ui, theme).clicked();
         ui.heading(title);
         clicked
     })
@@ -38,81 +23,73 @@ pub(in crate::ui) fn screen_title(ui: &mut Ui, theme: &Theme, title: &str) {
 }
 
 /// Высота строки шапки, px.
-pub(in crate::ui) const HEADER_ROW_H: f32 = 60.0;
+pub(in crate::ui) const HEADER_ROW_H: f32 = 48.0;
 const ROW_H: f32 = HEADER_ROW_H;
-/// Ширина места под кнопку «назад», px.
-const BACK_W: f32 = 48.0;
-/// Зазор между заголовком и полем поиска, px.
-const GAP: f32 = 16.0;
+/// Зазор между заголовком и блоком кнопок справа, px.
+const TRAILING_GAP: f32 = 12.0;
 
-/// Что показывает шапка `title_search_row`.
+/// Наименьший зазор между названием и вкладками в одной строке, px.
+const TITLE_TABS_GAP: f32 = 16.0;
+/// Зазор между строкой названия и вкладками, когда рядом они не помещаются, px.
+const TABS_BELOW_GAP: f32 = 6.0;
+
+/// Где стоят вкладки при строке названия `row`: в ней самой, а в узком окне, где рядом с названием `title` им не хватает
+/// места, строкой ниже. Возвращает область, по середине которой встанет полоса.
+pub(in crate::ui) fn header_tabs_rect(ui: &Ui, theme: &Theme, row: Rect, title: &str, tabs: &[Tab]) -> Rect {
+    let font = FontId::proportional(theme.text_size(TextRole::DisplaySmall));
+    let title_w = ui.painter().layout_no_wrap(title.to_owned(), font, theme.palette.on_surface).size().x;
+    match inline_tabs_offset(row.width(), title_w, tabs_total_width(ui, tabs)) {
+        Some(offset) => {
+            let top = row.center().y - TAB_HEIGHT / 2.0;
+            Rect::from_min_max(pos2(row.left() + offset, top), pos2(row.right(), top + TAB_HEIGHT))
+        }
+        None => Rect::from_min_size(pos2(row.left(), row.bottom() + TABS_BELOW_GAP), vec2(row.width(), TAB_HEIGHT)),
+    }
+}
+
+/// Отступ области вкладок от левого края строки шириной `width`. 0: полоса по центру всей строки не задевает название;
+/// больше 0: по центру она налезла бы, поэтому центрируется в остатке справа от него. `None`: не помещается.
+fn inline_tabs_offset(width: f32, title_w: f32, tabs_w: f32) -> Option<f32> {
+    let after_title = title_w + TITLE_TABS_GAP;
+    if (width - tabs_w) / 2.0 >= after_title {
+        Some(0.0)
+    } else if after_title + tabs_w <= width {
+        Some(after_title)
+    } else {
+        None
+    }
+}
+
+/// Что показывает шапка `title_row`.
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct TitleRow<'a> {
     pub title: &'a str,
-    /// Рисовать перед заголовком кнопку «назад».
-    pub back: bool,
-    /// Подсказка в пустом поле поиска и то, чей текст оно редактирует.
-    pub search: SearchSpec<'a>,
     /// Ширина блока кнопок справа; 0 = кнопок нет.
     pub trailing_w: f32,
-    /// Насколько показан заголовок: 1 = как обычно, 0 = его нет (поиск встаёт сразу за «назад»),
-    /// между ними заголовок выезжает слева и проявляется, а поиск плавно уступает ему место.
+    /// Насколько показан заголовок: 1 = как обычно, 0 = его нет, между ними он выезжает слева и проявляется.
     pub title_shown: f32,
-    /// Наибольшая ширина поля поиска, px (`f32::INFINITY`: на всё свободное место). Поле прижато к правому краю.
-    pub search_max_w: f32,
 }
 
-/// Общая шапка экранов: слева заголовок (при `back` перед ним кнопка «назад»),
-/// правее поиск, а справа (если `trailing_w` > 0) блок кнопок, который рисует `trailing`.
-/// Всё стоит в одной строке фиксированной высоты и центрируется по ней: так «назад», заголовок,
-/// поиск и кнопки лежат на одной линии. Возвращает ответ поля поиска и признак нажатия «назад».
-pub(in crate::ui) fn title_search_row(
-    ui: &mut Ui,
-    theme: &Theme,
-    row_spec: &TitleRow,
-    value: &mut String,
-    trailing: &mut dyn FnMut(&mut Ui),
-) -> (Response, bool) {
-    let TitleRow { title, back, search: search_spec, trailing_w, title_shown, search_max_w } = *row_spec;
+/// Шапка с прокручиваемым под ней содержимым: заголовок и (если `trailing_w` > 0) блок кнопок справа, который рисует
+/// `trailing`. Всё стоит в одной строке фиксированной высоты и центрируется по ней.
+pub(in crate::ui) fn title_row(ui: &mut Ui, theme: &Theme, spec: &TitleRow, trailing: &mut dyn FnMut(&mut Ui)) {
+    let TitleRow { title, trailing_w, title_shown } = *spec;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-    let right_edge = if trailing_w > 0.0 { row.right() - trailing_w - 12.0 } else { row.right() };
-    let centered = Layout::left_to_right(Align::Center);
-    let mut back_clicked = false;
+    let right_edge = if trailing_w > 0.0 { row.right() - trailing_w - TRAILING_GAP } else { row.right() };
 
-    let mut x = row.left();
-    if back {
-        back_clicked = back_button(ui, theme, row);
-        x += BACK_W;
-    }
-    let title_w = ((right_edge - x) * 0.45).clamp(80.0, 360.0);
     let shown = title_shown.clamp(0.0, 1.0);
     if shown > 0.0 {
-        let title_rect = Rect::from_min_size(pos2(x, row.top()), vec2(title_w, ROW_H));
+        let title_rect = Rect::from_min_size(row.min, vec2((right_edge - row.left()).max(0.0), ROW_H));
         reveal_title(ui, theme, title_rect, title, shown);
     }
-    x += (title_w + GAP) * shown;
-
-    let search_left = x.min(right_edge).max(right_edge - search_max_w);
-    let search_rect = Rect::from_min_max(pos2(search_left, row.top()), pos2(right_edge, row.bottom()));
-    let search =
-        ui.scope_builder(UiBuilder::new().max_rect(search_rect).layout(centered), |ui| search_bar(ui, theme, value, search_spec)).inner;
 
     if trailing_w > 0.0 {
         let r = Rect::from_min_max(pos2(row.right() - trailing_w, row.top()), row.max);
         ui.scope_builder(UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)), |ui| trailing(ui));
     }
-    (search, back_clicked)
 }
 
-/// Круглая кнопка «назад» в левом краю строки `row`. Возвращает `true`, если нажали.
-fn back_button(ui: &mut Ui, theme: &Theme, row: Rect) -> bool {
-    let r = Rect::from_min_max(pos2(row.left(), row.top()), pos2(row.left() + BACK_W, row.bottom()));
-    ui.scope_builder(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)), |ui| flat_back_button(ui, theme).clicked())
-        .inner
-}
-
-/// Заголовок в `title_rect`, по середине его высоты (на одной линии с «назад» и поиском). `shown` (0..1) < 1: заголовок выезжает и проявляется,
-/// его обрезает по ширине, которую уже уступило соседнее поле.
+/// Заголовок в `title_rect`, по середине его высоты (на одной линии с кнопками справа). `shown` (0..1) < 1: заголовок выезжает слева и проявляется.
 fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, title: &str, shown: f32) {
     ui.scope_builder(UiBuilder::new().max_rect(title_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
         if shown < 1.0 {
@@ -124,9 +101,6 @@ fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, title: &str, shown
         ui.add(egui::Label::new(text).truncate());
     });
 }
-
-/// Высота шапки «назад + заголовок» (стрелка 40 px и запас), px.
-pub(in crate::ui) const FLAT_HEADER_H: f32 = 44.0;
 
 /// Резервирует место под прозрачную шапку и возвращает его прямоугольник. Саму шапку рисуют ПОСЛЕ прокручиваемого
 /// содержимого (`draw_header_in`): содержимое уходит под неё до верха панели, а не обрезается жёсткой линией под шапкой.

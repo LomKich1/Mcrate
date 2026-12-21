@@ -7,9 +7,10 @@ use std::borrow::Cow;
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
 use super::components::{
-    EmptyText, HEADER_ROW_H, TAB_HEIGHT, Tab, TabsField, TitleRow, bleed_under_header, bottom_fade, columned_track_list, draw_header_in,
-    empty_state, empty_state_top_space, empty_state_with, floating_tab_strip, pinned_tab_strip, reserve_header, title_scroll_page,
-    title_search_row, title_shown_after, top_fade,
+    EmptyText, HEADER_ROW_H, Tab, TabsField, TitleRow, bleed_under_header, bottom_fade, columned_track_list, draw_header_in,
+    empty_state, empty_state_top_space, empty_state_with, floating_tab_strip, header_tabs_rect, pinned_tab_strip, reserve_header,
+    title_scroll_page,
+    title_row, title_shown_after, top_fade,
 };
 use super::format::{fmt_date, fmt_total_duration, tracks_word};
 use super::home::LIKED_SCOPE_TABS;
@@ -17,7 +18,7 @@ use super::layout::{Bleed, centered_column, rows_in_view};
 use super::like_reveal;
 use super::rounded_clip::rounded_clip;
 use super::widgets::{
-    BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, SearchField, SearchSpec, apply_list_gap,
+    BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, apply_list_gap,
     collage_sample, elided, error_banner, icon_button, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button,
     playlist_cover, track_columns_header,
 };
@@ -27,7 +28,7 @@ use crate::controller::Controller;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use mcrate_core::{AlbumKind, ProviderKind, Track};
-use mcrate_providers::{Problem, SearchScope};
+use mcrate_providers::Problem;
 
 /// Расширения для диалога выбора файлов. Список такой же, как в LocalProvider.
 const AUDIO_EXT: [&str; 6] = ["mp3", "flac", "ogg", "wav", "m4a", "aac"];
@@ -43,12 +44,10 @@ const ALBUM_SCROLL_KEY: &str = "album_page_scroll";
 const ALBUM_LOADING_GAP: f32 = 24.0;
 /// Размер индикатора загрузки альбома, px.
 const ALBUM_LOADING_SIZE: f32 = 36.0;
-/// Подсказка в пустом поле поиска коллекции.
-const SEARCH_HINT: &str = "Поиск по названию и исполнителю";
-/// Ширина блока кнопок «Файлы» и «Папка» справа от поиска у локальной коллекции, px.
+/// Что сказать, когда в непустой коллекции показывать нечего: такое бывает только на вкладке сервиса без лайков.
+const NO_SCOPE_LIKES_TEXT: &str = "Лайков с этого сервиса пока нет";
+/// Ширина блока кнопок «Файлы» и «Папка» в шапке локальной коллекции, px.
 const LOCAL_BUTTONS_W: f32 = 250.0;
-/// Зазор между строкой «назад + поиск» и закреплёнными вкладками сервисов в узкой раскладке, px.
-const NARROW_TABS_GAP: f32 = 6.0;
 /// Высота ряда кнопок воспроизведения в узкой шапке (кнопки Liquid Glass не ниже 44), px.
 const PLAYBACK_BUTTON_H: f32 = 44.0;
 /// С этой ширины колонки шапка коллекции крупная (обложка слева от названия), уже: компактная.
@@ -73,10 +72,10 @@ const HERO_ACTIONS_ITEM_GAP: f32 = 12.0;
 const HERO_TITLE_REVEAL_START: f32 = 120.0;
 /// То же для компактной шапки, где название стоит рядом с маленькой обложкой, px.
 const COMPACT_TITLE_REVEAL_START: f32 = 16.0;
-/// На сколько px ниже шапки затемнение растворяется, чтобы у шапки не было резкой границы.
+/// Высота полосы над нижним краем шапки, в которой затемнение растворяется, чтобы у шапки не было резкой границы.
 const HEADER_FADE: f32 = 20.0;
-/// Наибольшая ширина поля поиска в верхней строке, px: на широком окне поле не растягивается на всю колонку.
-const SEARCH_MAX_WIDTH: f32 = 440.0;
+/// Насколько ниже шапки кончается затемнение, px.
+const HEADER_FADE_DROP: f32 = 14.0;
 /// Сторона интерактивной области круглых кнопок под обложкой (массовая загрузка, синхронизация), px.
 const LIKED_DOWNLOAD_BUTTON_SIDE: f32 = 44.0;
 /// Зазор между круглыми кнопками под обложкой, px.
@@ -127,12 +126,12 @@ impl McrateApp {
         self.track_collection_view(ui, theme, TrackCollectionKind::Downloaded);
     }
 
-    /// «Понравившиеся»: та же страница, что у «Скачанных» (коллаж, кнопки, поиск, список), свежие лайки первыми.
+    /// «Понравившиеся»: та же страница, что у «Скачанных» (коллаж, кнопки, список), свежие лайки первыми.
     pub(crate) fn collection_liked_view(&mut self, ui: &mut Ui, theme: &Theme) {
         self.track_collection_view(ui, theme, TrackCollectionKind::Liked);
     }
 
-    /// Экран альбома или плейлиста сервиса: та же страница, что у «Скачанных» (коллаж, кнопки, поиск, список).
+    /// Экран альбома или плейлиста сервиса: та же страница, что у «Скачанных» (коллаж, кнопки, список).
     /// Какой альбом открыт, хранит `open_album`; без него показывать нечего, как и у экрана автора.
     pub(crate) fn album_view(&mut self, ui: &mut Ui, theme: &Theme) {
         if self.open_album.is_none() {
@@ -163,12 +162,12 @@ impl McrateApp {
         }
     }
 
-    /// Сколько треков в коллекции до поиска.
+    /// Сколько треков в коллекции (без учёта вкладки сервиса).
     fn collection_total(&self, kind: TrackCollectionKind) -> usize {
         self.collection_items(kind).len()
     }
 
-    /// Все треки коллекции до поиска (для обложки-коллажа и числа в карточке).
+    /// Все треки коллекции (для обложки-коллажа и числа в карточке).
     fn collection_items(&self, kind: TrackCollectionKind) -> &[Track] {
         match kind {
             TrackCollectionKind::Local => &self.ctl.library,
@@ -178,7 +177,7 @@ impl McrateApp {
         }
     }
 
-    /// Общий экран локальной и онлайн-коллекции: левая карточка, поиск и виртуализированный список.
+    /// Общий экран локальной и онлайн-коллекции: шапка коллекции и виртуализированный список.
     fn track_collection_view(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
         // У каждого альбома своя область id: иначе смещение прокрутки прошлого альбома переехало бы на следующий.
         let scope = self.open_album.as_ref().filter(|_| kind == TrackCollectionKind::Album);
@@ -195,15 +194,16 @@ impl McrateApp {
     /// Содержимое экрана коллекции. Возвращает `true`, если нажали «Повторить» у альбома: перезагрузку контроллер
     /// запускает после кадра (страница в нём занята отрисовкой).
     ///
-    /// Страница одна для всех окон: сверху «назад», поиск и (у «Понравившихся») вкладки сервисов, под ними прокручивается
-    /// шапка коллекции (обложка, название, число треков), ряд кнопок, заголовок таблицы и строки. Шапка с поиском
+    /// Страница одна для всех окон: сверху строка с названием и (у «Понравившихся») вкладками сервисов, под ней прокручивается
+    /// шапка коллекции (обложка, название, число треков), ряд кнопок, заголовок таблицы и строки. Верхняя строка
     /// прозрачная: место под неё занято, а рисуется она после списка, который уходит под неё до верха панели.
     fn track_collection_page(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) -> bool {
         centered_column(ui, f32::INFINITY, |ui| {
             let pane = ui.max_rect();
             let pane_x = (pane.left() - self.bleed.left, pane.right() + self.bleed.right);
-            let pinned_tabs = self.liked_tabs_pinned(kind);
-            let header = reserve_header(ui, HEADER_ROW_H + if pinned_tabs { NARROW_TABS_GAP + TAB_HEIGHT } else { 0.0 });
+            let tabs_rect = self.liked_tabs_rect(ui, theme, kind);
+            let height = tabs_rect.map_or(HEADER_ROW_H, |tabs| (tabs.bottom() - ui.cursor().top()).max(HEADER_ROW_H));
+            let header = reserve_header(ui, height);
             ui.add_space(10.0);
 
             let retry = self.collection_notices(ui, theme, kind);
@@ -215,21 +215,21 @@ impl McrateApp {
                 let current = self.ctl.now.as_ref().map(|track| (track.id.clone(), track.provider));
                 let playing = self.ctl.is_playing();
                 let bleed = bleed_under_header(ui, self.bleed, header);
-                clicked = self.track_collection_scroll_page(ui, theme, bleed, (count, current.as_ref(), playing), kind);
+                // Полоса прокрутки начинается ниже затемнения: под ним она бы тускнела и пряталась.
+                let bar_top = header.bottom() + HEADER_FADE_DROP;
+                clicked = self.track_collection_scroll_page(ui, theme, bleed, (count, current.as_ref(), playing), (kind, bar_top));
                 // Прокрутка идёт под шапку и под плеер: края плавно уходят в цвет панели.
-                // Под шапкой затемнение плотное, ниже неё `HEADER_FADE` px растворяется: строки не просвечивают под названием и поиском.
+                // Затемнение плотное, а последние `HEADER_FADE` px шапки растворяется по альфе и кончается на её нижнем крае.
                 let panel_top = header.top() - self.bleed.top;
-                let areas = edge_fade_areas(ui, pane_x, (panel_top, header.bottom() + HEADER_FADE), self.bottom_inset);
+                let areas = edge_fade_areas(ui, pane_x, (panel_top, header.bottom() + HEADER_FADE_DROP), self.bottom_inset);
                 // Затемнение доходит до краёв панели, а углы у неё скруглены: `rounded_clip` возвращает углам вид.
                 let panel = Rect::from_min_max(pos2(pane_x.0, panel_top), pos2(pane_x.1, pane_bottom(ui)));
                 rounded_clip(ui, theme, panel, f32::from(theme.pane_radius()), |ui| {
-                    paint_edge_fades(ui, theme, areas, header.bottom() - panel_top);
+                    paint_edge_fades(ui, theme, areas, header.bottom() + HEADER_FADE_DROP - HEADER_FADE - panel_top);
                 });
             }
             draw_header_in(ui, header, |ui| self.track_collection_header(ui, theme, kind));
-            if pinned_tabs {
-                let top = header.top() + HEADER_ROW_H + NARROW_TABS_GAP;
-                let tabs = Rect::from_min_size(pos2(header.left(), top), vec2(header.width(), TAB_HEIGHT));
+            if let Some(tabs) = tabs_rect {
                 draw_header_in(ui, tabs, |ui| self.liked_scope_pinned(ui, theme));
             }
             if let Some(index) = clicked {
@@ -247,18 +247,18 @@ impl McrateApp {
         theme: &Theme,
         bleed: Bleed,
         view: (usize, Option<&(String, ProviderKind)>, bool),
-        kind: TrackCollectionKind,
+        (kind, bar_top): (TrackCollectionKind, f32),
     ) -> Option<usize> {
         let (count, current, playing) = view;
         let mut clicked = None;
-        title_scroll_page(ui, bleed, self.bottom_inset, kind.scroll_key(), |ui| {
+        title_scroll_page(ui, bleed, (self.bottom_inset, bar_top), kind.scroll_key(), |ui| {
             let wide = hero_is_wide(ui.available_width());
             self.collection_hero(ui, theme, kind, wide);
             ui.add_space(if wide { HERO_ACTIONS_GAP } else { 10.0 });
             self.collection_actions(ui, theme, kind, (count, wide));
             ui.add_space(if wide { ACTIONS_TABLE_GAP } else { 18.0 });
             if count == 0 {
-                ui.label(RichText::new(self.nothing_found_text(kind)).color(theme.palette.on_surface_variant));
+                ui.label(RichText::new(NO_SCOPE_LIKES_TEXT).color(theme.palette.on_surface_variant));
                 return;
             }
             if wide {
@@ -275,10 +275,10 @@ impl McrateApp {
     }
 
     /// Шапка коллекции. Широкая: обложка слева, справа снизу вверх число треков с длительностью, название и подпись вида.
-    /// Узкая: маленькая обложка и название рядом. Число и длительность считаются по найденным трекам (без поиска это вся коллекция).
+    /// Узкая: маленькая обложка и название рядом. Число и длительность считаются по показанным трекам (у «Понравившихся» с учётом вкладки сервиса).
     fn collection_hero(&self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind, wide: bool) {
         let cover_key = self.collection_cover_key(kind);
-        // Обложка коллекции: коллаж из её треков (поиск по списку её не меняет). Пустая коллекция остаётся плиткой по ключу.
+        // Обложка коллекции: коллаж из её треков (вкладка сервиса её не меняет). Пустая коллекция остаётся плиткой по ключу.
         let sample = collage_sample(self.collection_items(kind));
         let title = self.collection_title(kind);
         if !wide {
@@ -321,7 +321,7 @@ impl McrateApp {
         }
     }
 
-    /// «262 трека · 15 ч 34 мин» по найденным трекам.
+    /// «262 трека · 15 ч 34 мин» по показанным трекам.
     fn collection_meta(&self) -> String {
         let count = self.filtered.len();
         let total_secs: u64 = self.filtered.iter().map(|track| track.duration_secs as u64).sum();
@@ -348,7 +348,7 @@ impl McrateApp {
     }
 
     /// Ряд кнопок под шапкой. Широкий: круглая «Слушать», «Перемешать» значком и круглые кнопки «Понравившихся».
-    /// Узкий: те же действия таблетками. `view`: сколько найдено (от этого зависят кнопки воспроизведения) и широкая ли шапка.
+    /// Узкий: те же действия таблетками. `view`: сколько показано (от этого зависят кнопки воспроизведения) и широкая ли шапка.
     fn collection_actions(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind, view: (usize, bool)) {
         let (filtered, wide) = view;
         let round = kind == TrackCollectionKind::Liked && !self.collection_items(kind).is_empty();
@@ -392,16 +392,7 @@ impl McrateApp {
         kind == TrackCollectionKind::Album && self.album_notice(ui, theme)
     }
 
-    /// «Назад» из коллекции: из альбома туда, откуда его открыли (автор, трек, «Сейчас играет»), а не в раздел.
-    fn collection_back(&mut self, kind: TrackCollectionKind) {
-        if kind == TrackCollectionKind::Album {
-            self.navigate_up();
-        } else {
-            self.view = View::Collection;
-        }
-    }
-
-    /// Верхняя строка: «назад», название (проявляется, когда название шапки коллекции уезжает за верх) и поиск.
+    /// Верхняя строка: название (проявляется, когда название шапки коллекции уезжает за верх).
     /// У локальной коллекции справа остаются кнопки выбора файлов и папки.
     fn track_collection_header(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
         let has_items = self.collection_total(kind) > 0;
@@ -411,16 +402,10 @@ impl McrateApp {
         let ctl = &mut self.ctl;
         let header = TitleRow {
             title: &title,
-            back: true,
-            search: SearchSpec::new(SEARCH_HINT, SearchField::Collection),
             trailing_w: if kind == TrackCollectionKind::Local { LOCAL_BUTTONS_W } else { 0.0 },
             title_shown,
-            search_max_w: SEARCH_MAX_WIDTH,
         };
-        let (_, back) = title_search_row(ui, theme, &header, &mut self.search, &mut |ui| local_file_buttons(ui, theme, ctl, kind));
-        if back {
-            self.collection_back(kind);
-        }
+        title_row(ui, theme, &header, &mut |ui| local_file_buttons(ui, theme, ctl, kind));
     }
 
     /// Узкая раскладка: все кнопки в одном ряду высотой `PLAYBACK_BUTTON_H`.
@@ -460,9 +445,19 @@ impl McrateApp {
         }
     }
 
-    /// Есть ли у экрана закреплённые под поиском вкладки сервисов: только у непустых «Понравившихся».
+    /// Есть ли у экрана закреплённые в шапке вкладки сервисов: только у непустых «Понравившихся».
     fn liked_tabs_pinned(&self, kind: TrackCollectionKind) -> bool {
         kind == TrackCollectionKind::Liked && self.collection_total(kind) > 0
+    }
+
+    /// Место вкладок сервисов в шапке (`None`: вкладок у экрана нет). Вызывать до `reserve_header`: по курсору `ui`.
+    fn liked_tabs_rect(&self, ui: &Ui, theme: &Theme, kind: TrackCollectionKind) -> Option<Rect> {
+        if !self.liked_tabs_pinned(kind) {
+            return None;
+        }
+        let tabs: Vec<Tab> = LIKED_SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+        let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HEADER_ROW_H));
+        Some(header_tabs_rect(ui, theme, row, &self.collection_title(kind), &tabs))
     }
 
     /// Закреплённая полоса вкладок. `ui` стоит на её месте поверх прокрутки (`draw_header_in`).
@@ -483,15 +478,6 @@ impl McrateApp {
         if let Some(index) = floating_tab_strip(ui, theme, "liked_scope_indicator", tabs, selected) {
             self.liked_scope_pick.set(Some(LIKED_SCOPE_TABS[index].1));
             ui.ctx().request_repaint(); // без запроса следующий кадр мог бы не прийти, пока мышь не двинется
-        }
-    }
-
-    /// Что сказать, когда список пуст: после выбора сервиса без лайков причина не в поиске, а в самом сервисе.
-    fn nothing_found_text(&self, kind: TrackCollectionKind) -> &'static str {
-        if kind == TrackCollectionKind::Liked && self.search.trim().is_empty() && self.liked_scope != SearchScope::All {
-            "Лайков с этого сервиса пока нет"
-        } else {
-            "Ничего не найдено"
         }
     }
 

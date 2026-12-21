@@ -77,7 +77,11 @@ impl McrateApp {
 
     fn create_dialog(&mut self, ctx: &Context, theme: &Theme, mut text: String, then_add: Option<Track>) -> Option<PlaylistDialog> {
         let spec = TextDialog {
-            key: "playlist_create", title: "Новый плейлист", hint: "Название плейлиста", confirm_label: "Создать", max_chars: NAME_MAX_CHARS
+            key: "playlist_create",
+            title: "Новый плейлист",
+            hint: "Название плейлиста",
+            confirm_label: "Создать",
+            max_chars: NAME_MAX_CHARS,
         };
         match text_dialog(ctx, theme, &spec, &mut text) {
             Some(DialogChoice::Confirm) => {
@@ -92,10 +96,13 @@ impl McrateApp {
     }
 
     fn rename_dialog(&mut self, ctx: &Context, theme: &Theme, id: u64, mut text: String) -> Option<PlaylistDialog> {
-        let spec =
-            TextDialog {
-                key: "playlist_rename", title: "Переименовать плейлист", hint: "Название плейлиста", confirm_label: "Сохранить", max_chars: NAME_MAX_CHARS
-            };
+        let spec = TextDialog {
+            key: "playlist_rename",
+            title: "Переименовать плейлист",
+            hint: "Название плейлиста",
+            confirm_label: "Сохранить",
+            max_chars: NAME_MAX_CHARS,
+        };
         match text_dialog(ctx, theme, &spec, &mut text) {
             Some(DialogChoice::Confirm) => {
                 self.ctl.playlists.rename(id, &text);
@@ -117,7 +124,7 @@ impl McrateApp {
                 self.ctl.playlists.delete(id);
                 if self.open_playlist == Some(id) {
                     self.open_playlist = None;
-                    self.view = View::CollectionPlaylists;
+                    self.view = View::Home;
                 }
                 None
             }
@@ -202,10 +209,7 @@ pub(crate) fn playlist_row(ui: &mut Ui, theme: &Theme, playlist: &Playlist, note
     // У сегмента крупные углы: содержимое отодвигаем, чтобы обложка не упиралась в скругление.
     let inset = PICKER_ROW_INSET + if segment.is_some() { SEGMENT_EXTRA_INSET } else { 0.0 };
     let faded = |c: egui::Color32| if already { with_alpha(c, 110) } else { c };
-    let cover = Rect::from_center_size(
-        Pos2::new(rect.left() + inset + ROW_COVER_SIZE / 2.0, rect.center().y),
-        Vec2::splat(ROW_COVER_SIZE),
-    );
+    let cover = Rect::from_center_size(Pos2::new(rect.left() + inset + ROW_COVER_SIZE / 2.0, rect.center().y), Vec2::splat(ROW_COVER_SIZE));
     playlist_cover(ui, theme, cover, (&playlist.name, &collage_sample(&playlist.tracks)), ROW_COVER_RADIUS);
     let text_left = cover.right() + 14.0;
     let clipped = ui

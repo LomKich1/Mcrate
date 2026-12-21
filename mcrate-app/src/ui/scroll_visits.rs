@@ -125,11 +125,11 @@ mod tests {
     #[test]
     fn returning_from_now_playing_keeps_scroll() {
         let mut v = ScrollVisits::default();
-        v.note(place(View::Collection), 0, false);
-        let before = v.epoch(View::Collection);
+        v.note(place(View::CollectionLiked), 0, false);
+        let before = v.epoch(View::CollectionLiked);
         v.note(place(View::NowPlaying), 0, false);
-        v.note(place(View::Collection), 0, true);
-        assert_eq!(v.epoch(View::Collection), before);
+        v.note(place(View::CollectionLiked), 0, true);
+        assert_eq!(v.epoch(View::CollectionLiked), before);
     }
 
     #[test]

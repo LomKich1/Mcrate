@@ -12,9 +12,6 @@ use mcrate_audio::{PlaybackSettings, Volume};
 use mcrate_core::Track;
 use mcrate_providers::SearchScope;
 
-use crate::ui::pager::Pager;
-use crate::ui::side_extra::NowKey;
-use crate::ui::side_panel::{SidePage, SideTab};
 use crate::controller::Controller;
 use crate::icons;
 use crate::media_keys::MediaKeys;
@@ -28,11 +25,14 @@ use crate::ui::column_resize;
 use crate::ui::layout::Bleed;
 use crate::ui::nav_history::{NavHistory, Place};
 use crate::ui::now_playing::NowPlayingState;
+use crate::ui::pager::Pager;
 use crate::ui::settings::SoonKind;
+use crate::ui::side_extra::NowKey;
+use crate::ui::side_panel::{SidePage, SideTab};
 use crate::ui::transition::ViewTransition;
 use crate::ui::tray_menu::OpenTrayMenu;
 use crate::ui::window_layout::{
-    EDGE, GLASS_PAGE_PAD, M3_CONTENT_INSET, PANE_HALF_GAP, RAIL_COMPACT_BELOW, bottom_inset, content_pane_rect, glass_page_rect,
+    EDGE, GLASS_PAGE_PAD, M3_CONTENT_INSET, PANE_HALF_GAP, RAIL_COMPACT_BELOW, TOP_BAR_H, bottom_inset, content_pane_rect, glass_page_rect,
     glass_rail_rect, mini_bar_rect, rail_target, side_panel_rect, side_panel_target,
 };
 use crate::{fonts, platform};
@@ -41,12 +41,8 @@ use crate::{fonts, platform};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Home,
-    /// Раздел «Библиотека»: главный экран и подэкраны.
-    Collection,
+    /// «Понравившиеся». Свои списки (этот, «Скачанные», плейлисты, «Локальная коллекция») открываются из левой панели.
     CollectionLiked,
-    /// Подписки на авторов (между «Понравившиеся» и «Плейлисты»).
-    CollectionSubscriptions,
-    CollectionPlaylists,
     /// Один плейлист (какой именно, хранит `McrateApp::open_playlist`).
     CollectionPlaylist,
     CollectionDownloaded,
@@ -100,32 +96,14 @@ impl View {
         )
     }
 
-    /// Относится ли экран к разделу «Библиотека» (для подсветки пункта в меню).
-    pub fn is_collection(self) -> bool {
-        matches!(
-            self,
-            View::Collection
-                | View::CollectionLiked
-                | View::CollectionSubscriptions
-                | View::CollectionPlaylists
-                | View::CollectionPlaylist
-                | View::CollectionDownloaded
-                | View::TrackCollection
-                | View::Library
-        )
-    }
-
     /// Порядок экранов в меню сверху вниз. От него зависит направление анимации перехода
     /// (см. ui/transition.rs): к большему номеру экран выезжает справа, к меньшему слева.
     /// Новые экраны вставляем сюда в том порядке, в каком они стоят в меню.
     pub fn order(self) -> u8 {
         match self {
             View::Home => 0,
-            View::Collection => 1,
-            // Подэкраны раздела идут сразу за его главным экраном: «внутрь» = вправо, «назад» = влево.
+            // Свои списки идут сразу за главной: «внутрь» = вправо, «назад» = влево.
             View::CollectionLiked => 2,
-            View::CollectionSubscriptions => 3,
-            View::CollectionPlaylists => 4,
             View::CollectionPlaylist => 5,
             View::CollectionDownloaded => 6,
             View::Library => 7,
@@ -174,7 +152,7 @@ pub struct McrateApp {
     glass: egui_glass::GlassContext, // стекло: обои + живой фон (преломляет то, что лежит под панелями)
     wallpaper_key: Option<(ThemePreset, [u8; 3], bool)>, // для какой темы уже загружены обои
     wallpaper_tex: Option<egui::TextureId>, // текстура обоев (нужна странице живого фона)
-    test_backdrop: bool,                    // вместо страницы показан тестовый фон (см. `glass::test_background`)
+    test_backdrop: bool,             // вместо страницы показан тестовый фон (см. `glass::test_background`)
     /// Сколько пикселей снизу закрыто плавающей панелью плеера (0 вне Liquid Glass).
     /// Экраны добавляют столько пустого места в конец прокручиваемого содержимого.
     pub bottom_inset: f32,
@@ -218,8 +196,8 @@ pub struct McrateApp {
     pub(crate) artist_swap: crate::ui::artist_swap::ArtistSwap,
     /// Номера посещений экранов: по ним прокрутка каждый раз начинается сверху (см. `ui/scroll_visits.rs`).
     pub(crate) scroll_visits: crate::ui::scroll_visits::ScrollVisits,
-    /// Поле фильтра на экранах «Локальная коллекция» и «Скачанные».
-    pub search: String,
+    /// Состояние левой панели «Моя медиатека»: плашка-фильтр, поиск, порядок списка.
+    pub(crate) library: crate::ui::library_entries::PanelState,
     /// Поле поиска главной: по своим файлам и сервисам сразу.
     pub home_query: String,
     pub filtered: Vec<Track>,
@@ -228,7 +206,7 @@ pub struct McrateApp {
     /// Вкладка, по которой щёлкнули в этом кадре. Отрисовка читает приложение через `&self`, поэтому клик кладётся сюда,
     /// а применяет его `refresh_filter` в начале следующего кадра.
     pub(crate) liked_scope_pick: Cell<Option<SearchScope>>,
-    filter_key: Option<(String, usize, View)>,
+    filter_key: Option<(usize, View)>,
     pub seek_drag: Option<f32>,
     /// Состояние экрана «Сейчас играет»: панель текста, её анимация, раскладка карточек.
     pub np: NowPlayingState,
@@ -340,7 +318,7 @@ impl McrateApp {
             search_swap: Default::default(),
             artist_swap: Default::default(),
             scroll_visits: Default::default(),
-            search: String::new(),
+            library: Default::default(),
             home_query: String::new(),
             filtered: Vec::new(),
             liked_scope: SearchScope::All,
@@ -379,10 +357,7 @@ impl McrateApp {
         crate::ui::scroll_visits::set_scope(ui.ctx(), self.scroll_visits.epoch(view));
         match view {
             View::Home => self.home_view(ui, theme),
-            View::Collection => self.collection_view(ui, theme),
             View::CollectionLiked => self.collection_liked_view(ui, theme),
-            View::CollectionSubscriptions => self.collection_subscriptions_view(ui, theme),
-            View::CollectionPlaylists => self.collection_playlists_view(ui, theme),
             View::CollectionPlaylist => self.collection_playlist_view(ui, theme),
             View::CollectionDownloaded => self.collection_downloaded_view(ui, theme),
             View::Library => self.library_view(ui, theme),
@@ -465,8 +440,8 @@ impl McrateApp {
     /// Плотная раскладка Material 3 (и Liquid Glass с выключенным стеклом). Контентная
     /// поверхность занимает центральную область, а мини-плеер рисуется поверх неё отдельной
     /// плавающей карточкой — с той же геометрией, что и в Liquid Glass.
-    fn panel_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, full: Rect, shell: ShellWidths) {
-        theme.paint_background(ui, full);
+    fn panel_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, (window, full): (Rect, Rect), shell: ShellWidths) {
+        theme.paint_background(ui, window);
         let ShellWidths { rail: rail_width, compact, side } = shell;
 
         // Центральная поверхность заканчивается на том же нижнем inset, что и в Liquid Glass;
@@ -479,7 +454,11 @@ impl McrateApp {
         // Так последний элемент можно прокрутить выше плеера, не обрывая область экрана на его верхней границе.
         self.bottom_inset = bottom_inset(content_pane, bar);
 
-        // Порядок важен: сначала боковая навигация, затем контентная поверхность.
+        // Порядок важен: сначала верхняя панель, затем боковая навигация и контентная поверхность.
+        egui::Panel::top("top_bar").frame(Frame::NONE).resizable(false).show_separator_line(false).exact_size(TOP_BAR_H).show(ui, |ui| {
+            let bar = ui.max_rect();
+            self.top_bar(ui, theme, bar);
+        });
         egui::Panel::left("rail")
             .frame(Frame::NONE.inner_margin(Margin { left: EDGE as i8, right: PANE_HALF_GAP as i8, top: EDGE as i8, bottom: EDGE as i8 }))
             .resizable(false)
@@ -492,7 +471,12 @@ impl McrateApp {
         // Правая колонка: пустая панель-распорка отодвигает центральную поверхность на ширину `side`. Отступ `Margin`
         // здесь не годится (он i8, до 127 px), а сама правая панель рисуется ниже в своём прямоугольнике, как стеклянная.
         if side > 0.0 {
-            egui::Panel::right("side_spacer").frame(Frame::NONE).resizable(false).show_separator_line(false).exact_size(side).show(ui, |_| {});
+            egui::Panel::right("side_spacer")
+                .frame(Frame::NONE)
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(side)
+                .show(ui, |_| {});
         }
 
         egui::CentralPanel::default()
@@ -522,7 +506,7 @@ impl McrateApp {
     /// LiveBackdrop рисует страницу (обои + контент) за кадром. Поверх неё отдельно
     /// размещаются стеклянные контролы. Между рейкой и контентом оставлен просвет,
     /// чтобы поверхности не сливались в одну большую плиту.
-    fn glass_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, full: Rect, shell: ShellWidths) {
+    fn glass_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, (window, full): (Rect, Rect), shell: ShellWidths) {
         // Стеклянные только рейка слева и правая панель; содержимое между ними лежит прямо на обоях, без подложки.
         // Плеер плавает только внутри центральной области: не заходит под рейку и по центру совпадает с центром контента.
         let ShellWidths { rail: rail_width, compact, side } = shell;
@@ -552,15 +536,19 @@ impl McrateApp {
         live.run_with_quality(ui, theme.palette.surface, quality, |page| {
             page.set_style(style.clone());
             if test_backdrop {
-                glass::paint_wallpaper(page.painter(), full, tex, theme.palette.surface, false);
+                glass::paint_wallpaper(page.painter(), window, tex, theme.palette.surface, false);
                 return;
             }
             // Фон панели ослаблен или убран: обои тоже не рисуем, иначе они заслонят материал окна.
             if theme.pane_fill() == PaneFill::Solid {
-                glass::paint_wallpaper(page.painter(), full, tex, theme.palette.surface, translucent);
+                glass::paint_wallpaper(page.painter(), window, tex, theme.palette.surface, translucent);
             }
             page.scope_builder(UiBuilder::new().max_rect(inner), |ui| self.screen(ui, theme));
         });
+
+        // Общая верхняя панель лежит над страницей; её поле поиска заказывает стеклянный слой ниже.
+        let top_bar = Rect::from_min_max(window.min, egui::pos2(window.right(), full.top()));
+        self.top_bar(ui, theme, top_bar);
 
         // Карточки «Сейчас играет» (трек и текст) тоже стеклянные: лежат над страницей, как рейка и плеер.
         // Рисуются до рейки и плеера, чтобы те оставались поверх.
@@ -627,7 +615,7 @@ impl McrateApp {
         self.ctl.find.set_query(&self.home_query, Instant::now());
     }
 
-    /// Пересчитываем список только при изменении запроса, источника или числа треков.
+    /// Пересчитываем список только при изменении источника, вкладки сервиса или числа треков.
     fn refresh_filter(&mut self) {
         // Клик по вкладке сервиса на «Понравившихся» из прошлого кадра: меняем область и пересчитываем список.
         if let Some(scope) = self.liked_scope_pick.take()
@@ -637,7 +625,7 @@ impl McrateApp {
             self.filter_key = None;
         }
         if self.view == View::CollectionDownloaded
-            && !self.filter_key.as_ref().is_some_and(|(_, _, view)| *view == View::CollectionDownloaded)
+            && !self.filter_key.as_ref().is_some_and(|(_, view)| *view == View::CollectionDownloaded)
         {
             self.ctl.refresh_downloads();
         }
@@ -659,15 +647,15 @@ impl McrateApp {
                 return;
             }
         };
-        let key = (self.search.clone(), count, self.view);
+        let key = (count, self.view);
         if self.filter_key.as_ref() == Some(&key) {
             return;
         }
         self.filtered = match self.view {
-            View::Library => self.ctl.search(&self.search),
-            View::CollectionDownloaded => filter_tracks(&self.ctl.downloaded, &self.search),
-            View::CollectionLiked => filter_tracks(&scoped_likes(self.ctl.likes.items(), self.liked_scope), &self.search),
-            View::TrackCollection => filter_tracks(self.ctl.album_tracks(), &self.search),
+            View::Library => self.ctl.library.clone(),
+            View::CollectionDownloaded => self.ctl.downloaded.clone(),
+            View::CollectionLiked => scoped_likes(self.ctl.likes.items(), self.liked_scope),
+            View::TrackCollection => self.ctl.album_tracks().to_vec(),
             _ => Vec::new(),
         };
         self.filter_key = Some(key);
@@ -694,22 +682,6 @@ impl McrateApp {
 /// Лайки одного сервиса или все (`SearchScope::All`); порядок сохраняется (самый свежий первым).
 fn scoped_likes(items: &[Track], scope: SearchScope) -> Vec<Track> {
     items.iter().filter(|track| scope.includes(track.provider)).cloned().collect()
-}
-
-/// Поиск по названию и исполнителю в готовом списке (загрузки, лайки). Загрузки движок уже отдал
-/// только с существующими файлами.
-fn filter_tracks(items: &[Track], query: &str) -> Vec<Track> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
-        return items.to_vec();
-    }
-    items
-        .iter()
-        .filter(|track| {
-            track.title.to_lowercase().contains(&query) || track.artists.iter().any(|artist| artist.to_lowercase().contains(&query))
-        })
-        .cloned()
-        .collect()
 }
 
 impl eframe::App for McrateApp {
@@ -750,7 +722,9 @@ impl eframe::App for McrateApp {
         // не даст держать &self.theme и &mut self одновременно).
         let theme = self.theme.clone();
 
-        let full = ui.max_rect();
+        // Окно целиком и его часть под верхней панелью: панели, содержимое и плеер лежат в `full`.
+        let window = ui.max_rect();
+        let full = Rect::from_min_max(egui::pos2(window.left(), window.top() + TOP_BAR_H), window.max);
         // Размерный класс окна определяет целевую ширину. Сам переход между ширинами
         // анимируется, чтобы навигация не сдвигала весь контент скачком при resize.
         // Без выбора пользователя ширину рейки задаёт размерный класс окна; иначе её тянут ручкой (`column_resize`).
@@ -763,11 +737,11 @@ impl eframe::App for McrateApp {
         let shell = ShellWidths { rail: rail_width, compact, side };
 
         if theme.glass_active() {
-            self.glass_layout(ui, &theme, full, shell);
+            self.glass_layout(ui, &theme, (window, full), shell);
         } else {
             // Рамка Surface::Content (material3.rs) даёт 20 px со всех сторон.
             self.bleed = Bleed::same(M3_CONTENT_INSET);
-            self.panel_layout(ui, &theme, full, shell);
+            self.panel_layout(ui, &theme, (window, full), shell);
         }
 
         self.show_track_menu(&ctx, &theme);
@@ -821,33 +795,5 @@ impl eframe::App for McrateApp {
     /// Фон окна полностью прозрачный: всё закрашиваем сами, а при Mica/Acrylic виден материал ОС.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mcrate_core::ProviderKind;
-
-    fn track(title: &str, artist: &str) -> Track {
-        Track {
-            id: title.into(),
-            provider: ProviderKind::SoundCloud,
-            title: title.into(),
-            artists: vec![artist.into()],
-            duration_secs: 1,
-            cover_url: None,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn filter_tracks_matches_title_or_artist_ignoring_case_and_keeps_order() {
-        let items = [track("Урод", "CUPSIZE"), track("Кислота", "Cupsize"), track("Автостопом", "цветы цветочки")];
-        let names = |q: &str| filter_tracks(&items, q).into_iter().map(|t| t.title).collect::<Vec<_>>();
-        assert_eq!(names("cupsize"), ["Урод", "Кислота"], "по исполнителю, порядок сохраняется");
-        assert_eq!(names("  АВТО "), ["Автостопом"], "по названию, пробелы по краям не мешают");
-        assert_eq!(names("").len(), 3, "пустой запрос не отсеивает");
-        assert!(names("нет такого").is_empty());
     }
 }

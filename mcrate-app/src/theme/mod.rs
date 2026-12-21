@@ -212,17 +212,6 @@ impl Theme {
         }
     }
 
-    /// Фон выбранного пункта навигации.
-    pub fn selected_fill(&self) -> Color32 {
-        let p = &self.palette;
-        match self.settings.design {
-            Design::Material3 => p.secondary_container,
-            // Выбранный пункт остаётся частью стеклянной поверхности: акцент
-            // полупрозрачный, без второй стеклянной подложки.
-            Design::LiquidGlass => with_alpha(p.primary, if p.dark { 76 } else { 64 }),
-        }
-    }
-
     /// Применить визуальный стиль к egui (цвета виджетов, шрифты, отступы).
     pub fn apply(&self, ctx: &Context) {
         ctx.set_visuals(self.visuals());

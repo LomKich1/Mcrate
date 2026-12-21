@@ -3,7 +3,6 @@
 use super::press::press_button;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, Theme, with_alpha};
-use crate::ui::layout::Breakpoint;
 use crate::ui::ripple;
 use egui::{Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, pos2, vec2};
 
@@ -41,104 +40,42 @@ pub(super) fn press_focus(ui: &Ui, area: &Response, edit_id: egui::Id) {
 
 /// Высота поля поиска Material 3, px.
 const M3_SEARCH_HEIGHT: f32 = 56.0;
-/// Размытие тени вокруг поиска, px.
-const SEARCH_SHADOW_BLUR: u8 = 22;
-/// Сдвиг тени вниз, px: свет падает сверху, поэтому снизу тень гуще.
-const SEARCH_SHADOW_DROP: i8 = 4;
-
-/// Мягкая тень вокруг поиска Material 3. В Liquid Glass тени нет: поле прозрачное, и сквозь него виден уходящий под него список.
-pub(crate) fn paint_search_shadow(ui: &Ui, theme: &Theme, slot: Rect) {
-    if theme.glass_active() {
-        return;
-    }
-    let rect = Rect::from_center_size(slot.center(), vec2(slot.width(), M3_SEARCH_HEIGHT));
-    let alpha = if theme.palette.dark { 120 } else { 56 };
-    let shadow = egui::Shadow { offset: [0, SEARCH_SHADOW_DROP], blur: SEARCH_SHADOW_BLUR, spread: 0, color: egui::Color32::from_black_alpha(alpha) };
-    ui.painter().add(shadow.as_shape(rect, egui::CornerRadius::from(theme.shape_radius(ShapeRole::Full))));
-}
-
-/// Максимальная ширина поиска Material 3 в зависимости от размера окна.
-const M3_SEARCH_MAX_WIDTH: f32 = 760.0;
-
-/// Какое поле ввода держит текст поиска. Стеклянное поле рисуется не на странице, а поверх неё (см. `search_glass`),
-/// поэтому страница не может отдать ему `&mut String`: оно находит свой текст в `McrateApp` по этому признаку.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SearchField {
-    /// Поиск главной (`McrateApp::home_query`).
-    Home,
-    /// Поиск в коллекциях треков (`McrateApp::search`).
-    Collection,
-}
-
-/// Подсказка в пустом поле и то, чей текст оно редактирует.
-#[derive(Clone, Copy)]
-pub(crate) struct SearchSpec<'a> {
-    pub hint: &'a str,
-    pub field: SearchField,
-}
-
-impl<'a> SearchSpec<'a> {
-    pub(crate) const fn new(hint: &'a str, field: SearchField) -> Self {
-        Self { hint, field }
-    }
-}
-
 /// Высота стеклянного поля поиска, px.
 const GLASS_SEARCH_HEIGHT: f32 = 52.0;
 
-/// Поисковая строка с заголовком в одной шапке (узкое окно): на всю свободную ширину. Геометрия общая, экран задаёт
-/// подсказку и обработку Enter. В Liquid Glass это стекло без фона поверх страницы (см. `search_glass`).
-pub(crate) fn search_bar(ui: &mut Ui, theme: &Theme, value: &mut String, spec: SearchSpec) -> Response {
-    let max_width = match Breakpoint::from_width(ui.ctx().viewport_rect().width()) {
-        Breakpoint::Compact => 560.0,
-        Breakpoint::Medium => M3_SEARCH_MAX_WIDTH,
-        Breakpoint::Expanded => 1120.0,
-    };
-    if theme.glass_active() {
-        let width = ui.available_width();
-        search_bar_glass(ui, spec, width)
-    } else {
-        search_bar_m3(ui, theme, value, spec.hint, (max_width, false))
-    }
+/// Высота поля поиска в текущей теме: по ней же берут размер круглые элементы, стоящие с полем в одном ряду.
+pub(crate) fn search_height(theme: &Theme) -> f32 {
+    if theme.glass_active() { GLASS_SEARCH_HEIGHT } else { M3_SEARCH_HEIGHT }
 }
 
-/// Поле поиска ровно заданной ширины, прижатое к левому краю свободного места (а не растянутое до правого).
-/// Так шапки ставят его в одну колонку со списком треков под ним.
-pub(crate) fn search_bar_fixed(ui: &mut Ui, theme: &Theme, value: &mut String, spec: SearchSpec, width: f32) -> Response {
+/// Поле поиска ровно заданной ширины (или уже, если места меньше), прижатое к левому краю свободного места.
+pub(crate) fn search_bar_fixed(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, width: f32) -> Response {
     if theme.glass_active() {
         let width = width.min(ui.available_width());
-        search_bar_glass(ui, spec, width)
+        search_bar_glass(ui, hint, width)
     } else {
-        search_bar_m3(ui, theme, value, spec.hint, (width, true))
+        search_bar_m3(ui, theme, value, hint, width)
     }
 }
 
 /// Liquid Glass: страница только резервирует место и запоминает прямоугольник поля. Рисует его `search_glass` ПОСЛЕ страницы:
 /// страница не может преломлять саму себя, а стекло должно преломлять уходящие под него треки.
 /// Ответ здесь пустой (нажатий и фокуса у него нет): настоящий ответ поля получает тот, кто рисует его поверх страницы.
-fn search_bar_glass(ui: &mut Ui, spec: SearchSpec, width: f32) -> Response {
+fn search_bar_glass(ui: &mut Ui, hint: &str, width: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, GLASS_SEARCH_HEIGHT), Sense::hover());
-    super::search_glass::register(ui, spec, rect);
+    super::search_glass::register(ui, hint, rect);
     response
 }
 
 /// Material 3: SearchBar собственной геометрии (поле 56 px, общая ось у лупы и редактора).
-/// `(max_width, exact)`: `exact = false` растягивает поле на всё свободное место и центрирует; `true` кладёт ровно `max_width` слева.
-fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, (max_width, exact): (f32, bool)) -> Response {
+fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, max_width: f32) -> Response {
     let p = &theme.palette;
 
     // Поле фиксированной высоты 56 px, общая ось у лупы и редактора, заметная обводка при фокусе
     // и кнопка очистки.
-    let available_width = ui.available_width();
-    let width = available_width.min(max_width);
-    let (layout_rect, _) = ui.allocate_exact_size(vec2(if exact { width } else { available_width }, 56.0), Sense::hover());
-    let rect = Rect::from_center_size(layout_rect.center(), vec2(width, 56.0));
+    let width = ui.available_width().min(max_width);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, M3_SEARCH_HEIGHT), Sense::hover());
     let radius = theme.shape_radius(ShapeRole::Full);
-    if !exact {
-        // Шапка «заголовок + поиск» (узкое окно) лежит поверх уходящего под неё списка, как и остальные шапки с
-        // `search_bar_fixed`, тень которых рисует вызывающий. Здесь реальную ширину знает только само поле.
-        paint_search_shadow(ui, theme, rect);
-    }
     let edit_id = ui.make_persistent_id(("mcrate_search_field", hint));
     let focused_before = ui.memory(|memory| memory.has_focus(edit_id));
     // Не `Response::hovered`: редактор и крестик лежат поверх поля и забирали бы наведение себе.
@@ -234,8 +171,8 @@ fn paint_m3_search_border(ui: &Ui, theme: &Theme, (rect, radius): (Rect, u8), (f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widgets::search_glass::{self, GlassSearchSlot};
     use crate::settings::{Design, GraphicsSettings};
+    use crate::ui::widgets::search_glass::{self, GlassSearchSlot};
     use egui::{Event, PointerButton, RawInput};
 
     /// Нажатие мыши по лупе (вне редактора) ставит фокус в поле, а не снимает его, в обоих оформлениях.
@@ -246,7 +183,6 @@ mod tests {
             let ctx = egui::Context::default();
             let theme = Theme::new(&GraphicsSettings { design, ..GraphicsSettings::default() });
             let mut text = String::new();
-            let spec = SearchSpec::new("Поиск", SearchField::Home);
             let mut frame = |events: Vec<Event>| {
                 let input = RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))),
@@ -255,10 +191,10 @@ mod tests {
                 };
                 let mut output = ctx.run_ui(input, |ui| {
                     if matches!(design, Design::LiquidGlass) {
-                        let slot = GlassSearchSlot::new(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 52.0)), spec);
+                        let slot = GlassSearchSlot::new(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 52.0)), "Поиск");
                         search_glass::paint_glass_search(ui, &theme, &slot, &mut text);
                     } else {
-                        search_bar_fixed(ui, &theme, &mut text, spec, 600.0);
+                        search_bar_fixed(ui, &theme, &mut text, "Поиск", 600.0);
                     }
                 });
                 output.textures_delta.clear(); // egui требует явно отбросить текстуры шрифта

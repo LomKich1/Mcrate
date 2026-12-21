@@ -94,7 +94,7 @@ fn centered_strip_rect(ui: &Ui, area: Rect, tabs: &[Tab]) -> Rect {
 }
 
 /// Полная ширина полосы с учётом промежутков между вкладками.
-fn tabs_total_width(ui: &Ui, tabs: &[Tab]) -> f32 {
+pub(in crate::ui) fn tabs_total_width(ui: &Ui, tabs: &[Tab]) -> f32 {
     let widths: f32 = tabs.iter().map(|tab| tab.width).sum();
     widths + tabs.len().saturating_sub(1) as f32 * (TAB_GAP + ui.spacing().item_spacing.x)
 }

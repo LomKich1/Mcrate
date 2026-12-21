@@ -13,7 +13,6 @@ pub(crate) use sync_button::paint_sync_button;
 mod feedback;
 mod glide;
 mod loading_indicator;
-mod nav;
 mod press;
 mod press_content;
 mod search;
@@ -33,9 +32,8 @@ pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outlin
 pub(crate) use cover_images::{install as install_cover_hub, paint_image};
 pub(crate) use feedback::{error_banner, loading_indicator};
 pub(crate) use glide::{glide_begin, glide_end};
-pub(crate) use nav::{COMPACT_ITEM_DIAMETER, NavItem, nav_item};
 pub(super) use press::{press_button, press_progress, press_rect};
-pub(crate) use search::{SearchField, SearchSpec, paint_search_shadow, search_bar, search_bar_fixed};
+pub(crate) use search::{search_bar_fixed, search_height};
 pub(crate) use search_glass::{clear_slots as clear_glass_search_slots, paint_glass_search, take_slots as take_glass_search_slots};
 pub(crate) use segment::{SegmentPos, apply_list_gap, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use selectable::{SelectableText, selectable_galley};

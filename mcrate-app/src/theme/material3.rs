@@ -21,7 +21,8 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
 
     let (fill, margin, stroke) = match role {
         // Навигация сливается с фоном (как в проводнике Windows 11); правая панель стоит на таком же фоне.
-        Surface::Rail => (Color32::TRANSPARENT, Margin::symmetric(12, 14), Stroke::NONE),
+        // Поля по бокам тонкие: левая панель «Моя медиатека» занимает всю ширину рейки, отступ от края окна даёт `EDGE`.
+        Surface::Rail => (Color32::TRANSPARENT, Margin::symmetric(2, 8), Stroke::NONE),
         // Без нижнего поля: у панели нет своей подложки, и поле выглядело бы так, будто она кончается выше контентной.
         Surface::SidePanel => (Color32::TRANSPARENT, Margin { left: 12, right: 12, top: 14, bottom: 0 }, Stroke::NONE),
         Surface::Content => {
@@ -40,12 +41,9 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
     let shadow = match role {
         // Тень выходит за плеер примерно на 12 px в стороны и 14 px вниз. Это меньше отступов (16 px) до краёв
         // контентной панели, поэтому на край панели она не ложится.
-        Surface::PlayerBar if !theme.glass_active() => Some(egui::Shadow {
-            offset: [0, 2],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(if p.dark { 90 } else { 36 }),
-        }),
+        Surface::PlayerBar if !theme.glass_active() => {
+            Some(egui::Shadow { offset: [0, 2], blur: 24, spread: 0, color: Color32::from_black_alpha(if p.dark { 90 } else { 36 }) })
+        }
         _ => None,
     };
     if let Some(shadow) = shadow {

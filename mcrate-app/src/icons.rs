@@ -38,6 +38,8 @@ pub enum Icon {
     Plus,
     Folder,
     Home,
+    /// Контурный дом: кнопка «Главная», когда открыт другой экран.
+    HomeOutline,
     Search,
     Library,
     ChevronBack,
@@ -61,7 +63,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const COUNT: usize = 29;
+    const COUNT: usize = 30;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -79,6 +81,7 @@ impl Icon {
         Self::Plus,
         Self::Folder,
         Self::Home,
+        Self::HomeOutline,
         Self::Search,
         Self::Library,
         Self::ChevronBack,
@@ -111,7 +114,8 @@ impl Icon {
             Self::Settings => mi::ICON_SETTINGS,
             Self::Plus => mi::ICON_ADD,
             Self::Folder => mi::ICON_FOLDER,
-            Self::Home => mi::ICON_HOME,
+            Self::Home => mi::ICON_HOME.filled(),
+            Self::HomeOutline => mi::ICON_HOME.outlined(),
             Self::Search => mi::ICON_SEARCH,
             Self::Library => mi::ICON_LIBRARY_MUSIC,
             Self::ChevronBack => mi::ICON_ARROW_BACK,
@@ -130,7 +134,7 @@ impl Icon {
     }
 
     /// Имя глифа Fluent и его стиль. Всё залито: на стекле заливка читается лучше тонкого контура.
-    /// Исключения: «повтор» (его состояние показывает цвет) и пустое сердце (нет лайка).
+    /// Исключения: «повтор» (его состояние показывает цвет), пустое сердце (нет лайка) и контурный дом (не на главной).
     fn fluent_spec(self) -> (&'static str, Style) {
         match self {
             Self::Play => ("play", Style::Filled),
@@ -148,6 +152,7 @@ impl Icon {
             Self::Plus => ("add", Style::Filled),
             Self::Folder => ("folder", Style::Filled),
             Self::Home => ("home", Style::Filled),
+            Self::HomeOutline => ("home", Style::Regular),
             Self::Search => ("search", Style::Filled),
             Self::Library => ("library", Style::Filled),
             Self::ChevronBack => ("arrow-left", Style::Filled),
@@ -170,7 +175,7 @@ impl Icon {
         match self {
             Self::Queue => 0.042,
             Self::VolumeMute => 0.029,
-            Self::Home => 0.010,
+            Self::Home | Self::HomeOutline => 0.010,
             _ => 0.0,
         }
     }

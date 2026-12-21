@@ -1,7 +1,7 @@
 //! Главная. Сверху поиск и «Моя волна» с анимированной волной из точек.
 //! Пока в поле поиска есть текст, вместо волны и полок показаны результаты (`search_results.rs`); смену слоёв и сброс поиска
-//! при уходе с главной ведёт `search_host.rs`, закреплённую шапку с поиском рисует `header.rs`, а закреплённые под ней
-//! вкладки сервисов — `search_results.rs`.
+//! при уходе с главной ведёт `search_host.rs`, закреплённую шапку с поиском рисует `header.rs`, а вкладки
+//! сервисов в ней — `search_results.rs`.
 //! Material 3: сверху горизонтальная полка исполнителей, ниже «Быстрый выбор» слева и «Мои треки» справа.
 //! Liquid Glass сохраняет прежние горизонтальные полки со стрелками и список ниже.
 //!
@@ -29,7 +29,7 @@ use crate::theme::{TextRole, Theme};
 use crate::ui::components::{bleed_under_header, draw_header_in, reserve_header};
 use crate::ui::layout::{pane_scroll, scroll_end_padding};
 use crate::ui::widgets::{ButtonKind, pill_button};
-use egui::{RichText, ScrollArea, Ui};
+use egui::{Rect, RichText, ScrollArea, Ui, vec2};
 
 use header::{HEADER_GAP, HOME_HEADER_H};
 
@@ -48,12 +48,16 @@ impl McrateApp {
         }
         // Заголовок и поиск закреплены: место под них занято, сами они рисуются ПОСЛЕ прокрутки, чтобы лежать поверх неё.
         // Содержимое уходит под них до верха панели (фона у шапки нет, у поля поиска тень).
-        let header = reserve_header(ui, HOME_HEADER_H);
+        // Вкладки поиска стоят в строке заголовка; в узком окне строкой ниже, тогда шапка выше.
+        let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HOME_HEADER_H));
+        let tabs = self.home_tabs_rect(ui, theme, row);
+        let searching = !self.ctl.find.query().is_empty();
+        let height = if searching { (tabs.bottom() - row.top()).max(HOME_HEADER_H) } else { HOME_HEADER_H };
+        let header = reserve_header(ui, height);
         ui.add_space(HEADER_GAP);
         // Прокрутка растянута до краёв панели: полоса прокрутки лежит на самом краю, а карточки
         // и заголовки уходят под край, а не режутся в отступе от него (см. `pane_scroll`).
         let scroll_bleed = bleed_under_header(ui, bleed, header);
-        let body_top = ui.available_rect_before_wrap();
         // Один шаг на кадр до прокрутки: тело и закреплённые вкладки берут одно и то же положение смены.
         let swap = self.home_swap_step(theme);
         pane_scroll(ui, scroll_bleed, ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
@@ -62,8 +66,8 @@ impl McrateApp {
                 scroll_end_padding(ui, self.bottom_inset);
             })
         });
-        draw_header_in(ui, header, |ui| self.home_header(ui, theme));
-        self.home_scope_pinned(ui, theme, body_top, swap.search_alpha());
+        draw_header_in(ui, row, |ui| self.home_header(ui, theme));
+        self.home_scope_pinned(ui, theme, tabs, swap.search_alpha());
     }
 
     /// Обычное содержимое главной: волна и полки.

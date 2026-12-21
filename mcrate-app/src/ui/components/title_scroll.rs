@@ -6,15 +6,23 @@
 
 use egui::{Context, Id, ScrollArea, Ui};
 
-use crate::ui::layout::{Bleed, pane_scroll, scroll_end_padding, top_margin_overflow};
+use crate::ui::layout::{Bleed, pane_scroll_below, scroll_end_padding, top_margin_overflow};
 
 /// Сколько пикселей прокрутки название проявляется от 0 до 1.
 const TITLE_REVEAL_RANGE: f32 = 40.0;
 
 /// Узкая страница: одна область прокрутки на всё содержимое `add`. `key`: уникальный ключ экрана (он же
-/// `id_salt` прокрутки); по нему верхняя строка читает смещение через `title_shown_after`.
-pub(in crate::ui) fn title_scroll_page(ui: &mut Ui, bleed: Bleed, bottom_inset: f32, key: &'static str, add: impl FnOnce(&mut Ui)) {
-    let scroll = pane_scroll(ui, bleed, ScrollArea::vertical().id_salt(key).auto_shrink([false, false]), |area, ui| {
+/// `id_salt` прокрутки); по нему верхняя строка читает смещение через `title_shown_after`. `bar_top`: ниже какой координаты
+/// экрана начинается полоса прокрутки (верх области закрыт шапкой и затемнением, полоса идёт под ними).
+pub(in crate::ui) fn title_scroll_page(
+    ui: &mut Ui,
+    bleed: Bleed,
+    (bottom_inset, bar_top): (f32, f32),
+    key: &'static str,
+    add: impl FnOnce(&mut Ui),
+) {
+    let area = ScrollArea::vertical().id_salt(key).auto_shrink([false, false]);
+    let scroll = pane_scroll_below(ui, bleed, Some(bar_top), area, |area, ui| {
         area.show(ui, |ui| {
             ui.add_space(top_margin_overflow(bleed));
             add(ui);

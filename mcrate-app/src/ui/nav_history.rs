@@ -69,15 +69,14 @@ impl Place {
     /// Подэкран настроек поднимается в настройки, подэкран библиотеки в «Библиотеку», плейлист в «Плейлисты»,
     /// раздел верхнего уровня на главный. Автор, альбом и «Сейчас играет» открываются откуда угодно, поэтому
     /// возвращают туда, откуда пришли (`NavHistory::go_up`), а при пустой истории: автор на главный, альбом в
-    /// «Библиотеку» (там он и живёт), «Сейчас играет» на главный.
+    /// главный, «Сейчас играет» на главный.
     pub(crate) fn up(&self) -> Up {
         let view = match self.view {
             View::Home => return Up::Nowhere,
             View::NowPlaying | View::Artist => return Up::CameFrom(Place::at(View::Home)),
-            View::TrackCollection => return Up::CameFrom(Place::at(View::Collection)),
-            View::Collection | View::Settings => View::Home,
-            View::CollectionLiked | View::CollectionSubscriptions | View::CollectionPlaylists | View::CollectionDownloaded | View::Library => View::Collection,
-            View::CollectionPlaylist => View::CollectionPlaylists,
+            View::TrackCollection => return Up::CameFrom(Place::at(View::Home)),
+            // Экрана «Библиотека» нет: свои списки открываются из левой панели и ведут «назад» на главную.
+            View::Settings | View::CollectionLiked | View::CollectionDownloaded | View::Library | View::CollectionPlaylist => View::Home,
             View::SettingsAppearance
             | View::SettingsWindow
             | View::SettingsAbout
@@ -194,7 +193,8 @@ mod tests {
     }
 
     fn album(id: &str) -> Place {
-        let album = AlbumRef { provider: ProviderKind::SoundCloud, id: id.into(), title: "Название".into(), kind: AlbumKind::Album };
+        let album =
+            AlbumRef { provider: ProviderKind::SoundCloud, id: id.into(), title: "Название".into(), kind: AlbumKind::Album };
         Place::new(View::TrackCollection, Detail::Album(album))
     }
 
@@ -245,22 +245,20 @@ mod tests {
     }
 
     #[test]
-    fn library_subscreens_go_up_to_collection() {
-        for view in [View::CollectionLiked, View::CollectionSubscriptions, View::CollectionPlaylists, View::CollectionDownloaded, View::Library] {
-            assert!(at(view).parent() == Some(at(View::Collection)));
+    fn own_lists_go_up_to_home() {
+        for view in [View::CollectionLiked, View::CollectionDownloaded, View::Library, View::CollectionPlaylist] {
+            assert!(at(view).parent() == Some(at(View::Home)));
         }
-        assert!(at(View::Collection).parent() == Some(at(View::Home)));
+        assert!(at(View::Settings).parent() == Some(at(View::Home)));
     }
 
     #[test]
-    fn playlist_goes_up_to_playlists_then_collection_then_home() {
+    fn playlist_goes_up_to_home() {
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Collection));
-        h.observe(at(View::CollectionPlaylists));
+        h.observe(at(View::CollectionLiked));
         h.observe(playlist(3));
-        assert!(h.go_up(alive) == Some(at(View::CollectionPlaylists)), "номер плейлиста не тянется выше");
-        assert!(h.go_up(alive) == Some(at(View::Collection)));
-        assert!(h.go_up(alive) == Some(at(View::Home)));
+        assert!(h.go_up(alive) == Some(at(View::Home)), "номер плейлиста не тянется выше");
+        assert!(h.go_up(alive).is_none(), "выше главной идти некуда");
     }
 
     #[test]
@@ -269,7 +267,7 @@ mod tests {
         let mut h = NavHistory::new(at(View::SettingsPerformance));
         assert!(h.go_up(alive) == Some(at(View::Settings)));
         let mut h = NavHistory::new(at(View::Library));
-        assert!(h.go_up(alive) == Some(at(View::Collection)));
+        assert!(h.go_up(alive) == Some(at(View::Home)));
     }
 
     #[test]
@@ -308,7 +306,7 @@ mod tests {
     #[test]
     fn new_navigation_clears_forward() {
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Collection));
+        h.observe(at(View::CollectionLiked));
         h.go_up(alive);
         h.observe(at(View::Settings));
         assert!(h.forward(alive).is_none());
@@ -352,15 +350,9 @@ mod tests {
     #[test]
     fn dead_places_are_skipped_on_forward() {
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Collection));
-        h.observe(at(View::CollectionPlaylists));
         h.observe(playlist(7));
         h.go_up(alive);
-        h.go_up(alive);
-        h.go_up(alive);
         let not_seven = |p: &Place| p.detail != Detail::Playlist(7);
-        assert!(h.forward(not_seven).is_some(), "живые места остаются доступны");
-        assert!(h.forward(not_seven).is_some());
         assert!(h.forward(not_seven).is_none(), "удалённый плейлист пропущен, а не открыт пустым");
     }
 
@@ -397,11 +389,11 @@ mod tests {
     }
 
     #[test]
-    fn artist_without_history_goes_home_and_album_goes_to_collection() {
+    fn artist_and_album_without_history_go_home() {
         let mut h = NavHistory::new(artist("1"));
         assert!(h.go_up(alive) == Some(at(View::Home)));
         let mut h = NavHistory::new(album("a"));
-        assert!(h.go_up(alive) == Some(at(View::Collection)));
+        assert!(h.go_up(alive) == Some(at(View::Home)));
     }
 
     #[test]
@@ -415,7 +407,7 @@ mod tests {
 
     #[test]
     fn dead_origin_falls_back() {
-        let mut h = NavHistory::new(at(View::Collection));
+        let mut h = NavHistory::new(at(View::Home));
         h.observe(playlist(5));
         h.observe(artist("1"));
         let no_playlists = |p: &Place| p.view != View::CollectionPlaylist;

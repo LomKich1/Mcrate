@@ -40,7 +40,7 @@ If a request conflicts with this architecture, explain the conflict before writi
 ## UI Architecture
 
 - "Local Collection", "Downloaded", and "Liked" must share the page implemented in `ui/library.rs`, using `TrackCollectionKind`.
-- Track filtering must use the list produced by `McrateApp::filtered` after searching. See `refresh_filter`.
+- Track collection lists must use the list produced by `McrateApp::filtered`. See `refresh_filter`.
 - Add new track collections as variants of `TrackCollectionKind`, not as separate screens.
 - Use `widgets::track_cover(ui, theme, rect, &track, radius)` for track covers. It handles missing or loading covers.
 - Use `playlist_cover(.., (name, &collage_sample(&tracks)), radius)` for playlist and collection collages.

@@ -16,11 +16,11 @@ pub(super) use confirm_dialog::{ConfirmDialog, DialogChoice, confirm_dialog, fad
 pub(super) use empty_state::{EmptyText, empty_state, empty_state_top_space, empty_state_with};
 pub(super) use nav_list::nav_list;
 pub(super) use screen_header::{
-    FLAT_HEADER_H, HEADER_ROW_H, TitleRow, back_header, bleed_under_header, draw_header_in, flat_back_header, reserve_header, screen_title,
-    title_search_row,
+    HEADER_ROW_H, TitleRow, back_header, bleed_under_header, draw_header_in, header_tabs_rect, reserve_header,
+    screen_title, title_row,
 };
 pub(super) use tab_strip::{
-    TAB_HEIGHT, Tab, TabsField, clear_tab_slots, ease_in_out, floating_tab_strip, paint_glass_tab_strip, pinned_tab_strip, tab_strip,
+    Tab, TabsField, clear_tab_slots, ease_in_out, floating_tab_strip, paint_glass_tab_strip, pinned_tab_strip, tab_strip,
     take_tab_slots,
 };
 pub(super) use text_dialog::{NAME_MAX_CHARS, TextDialog, text_dialog};

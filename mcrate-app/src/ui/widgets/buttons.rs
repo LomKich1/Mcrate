@@ -27,12 +27,14 @@ pub(crate) struct IconButton<'a> {
     pub tint_only: bool,
     /// Подсказка при наведении.
     pub tip: &'a str,
+    /// Заливка выключенной кнопки вместо положенной по `kind` (только `icon_button`).
+    pub idle_fill: Option<Color32>,
 }
 
 impl<'a> IconButton<'a> {
     /// Простая (`Plain`) неактивная кнопка.
     pub(crate) fn new(icon: Icon, diameter: f32, tip: &'a str) -> Self {
-        Self { icon, diameter, kind: ButtonKind::Plain, active: false, tint_only: false, tip }
+        Self { icon, diameter, kind: ButtonKind::Plain, active: false, tint_only: false, tip, idle_fill: None }
     }
 
     pub(crate) fn kind(mut self, kind: ButtonKind) -> Self {
@@ -42,6 +44,12 @@ impl<'a> IconButton<'a> {
 
     pub(crate) fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Своя заливка, пока кнопка выключена: чтобы она совпадала с соседним элементом.
+    pub(crate) fn idle_fill(mut self, fill: Color32) -> Self {
+        self.idle_fill = Some(fill);
         self
     }
 
@@ -123,16 +131,18 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
 /// Круглая кнопка с иконкой. Внутри уже стеклянного PlayerBar используется плоский контрол,
 /// чтобы не создавать второй оптический слой поверх стекла.
 pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Response {
-    let IconButton { icon, diameter, kind, active, tint_only, tip } = spec;
+    let IconButton { icon, diameter, kind, active, tint_only, tip, idle_fill } = spec;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     let glass = theme.glass_active();
     let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
-    let fg = icon_button_foreground(theme, kind, active, glass);
+    let idle_fill = idle_fill.filter(|_| !active);
+    // На чужой заливке цвет тональной пары не годится: берём обычный цвет текста.
+    let fg = if idle_fill.is_some() { theme.palette.on_surface } else { icon_button_foreground(theme, kind, active, glass) };
     if glass {
         // Подложка только у «настоящего» включённого состояния; `tint_only` оставляет лишь цвет значка.
-        icon_button_glass(ui, theme, &resp, visual_rect, kind, active && !tint_only);
+        icon_button_glass(ui, theme, &resp, visual_rect, (kind, active && !tint_only, idle_fill));
     } else {
-        icon_button_m3(ui, theme, &resp, visual_rect, kind, active);
+        icon_button_m3(ui, theme, &resp, visual_rect, (kind, active, idle_fill));
     }
 
     let mut glyph_center = visual_rect.center();
@@ -170,7 +180,13 @@ fn icon_button_foreground(theme: &Theme, kind: ButtonKind, active: bool, glass: 
 
 /// Круглая кнопка в Liquid Glass: заливка только у главной и включённой, без обводок и нарисованных
 /// бликов (на стекле элементы плоские). Наведение и нажатие светлят кнопку; кольцо фокуса с клавиатуры остаётся.
-fn icon_button_glass(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect, kind: ButtonKind, active: bool) {
+fn icon_button_glass(
+    ui: &Ui,
+    theme: &Theme,
+    resp: &Response,
+    visual_rect: Rect,
+    (kind, active, idle_fill): (ButtonKind, bool, Option<Color32>),
+) {
     let p = &theme.palette;
     let painter = ui.painter();
     let center = visual_rect.center();
@@ -185,7 +201,7 @@ fn icon_button_glass(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect,
     if kind == ButtonKind::Filled {
         painter.circle_filled(center + vec2(0.0, 1.2), r, Color32::from_black_alpha(if p.dark { 46 } else { 26 }));
     }
-    if let Some(fill) = fill {
+    if let Some(fill) = idle_fill.or(fill) {
         painter.circle_filled(center, r, fill);
     }
     if hover_t > 0.0 {
@@ -197,7 +213,13 @@ fn icon_button_glass(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect,
 }
 
 /// Круглая кнопка в Material 3: заливка по виду, слой состояния и контур.
-fn icon_button_m3(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect, kind: ButtonKind, active: bool) {
+fn icon_button_m3(
+    ui: &Ui,
+    theme: &Theme,
+    resp: &Response,
+    visual_rect: Rect,
+    (kind, active, idle_fill): (ButtonKind, bool, Option<Color32>),
+) {
     let p = &theme.palette;
     let painter = ui.painter();
     let r = visual_rect.width() / 2.0;
@@ -207,7 +229,7 @@ fn icon_button_m3(ui: &Ui, theme: &Theme, resp: &Response, visual_rect: Rect, ki
         ButtonKind::Outlined => (None, p.primary),
         ButtonKind::Plain => (if active { Some(with_alpha(p.primary, if p.dark { 42 } else { 34 })) } else { None }, p.on_surface),
     };
-    if let Some(bg) = bg {
+    if let Some(bg) = idle_fill.or(bg) {
         painter.circle_filled(visual_rect.center(), r, bg);
     }
     // Слой состояния: кружок от курсора (ripple.rs). Для круглой кнопки форма обрезки это сам круг.

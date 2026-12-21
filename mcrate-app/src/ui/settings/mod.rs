@@ -11,6 +11,7 @@
 
 mod glass;
 mod main;
+pub(in crate::ui) use main::local_user_name;
 mod more;
 mod profile;
 mod reset;

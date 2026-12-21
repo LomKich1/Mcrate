@@ -1,7 +1,7 @@
 //! Результаты поиска главной: что происходит с источниками и общий список треков.
 //! Сам поиск, порядок результатов и состояния источников ведёт `mcrate_providers::UnifiedSearch`.
 
-use egui::{Align, Context, Layout, Rect, RichText, Ui, vec2};
+use egui::{Align, Context, Layout, Rect, RichText, Ui};
 use mcrate_core::ProviderKind;
 use mcrate_providers::{SearchScope, SourceStatus};
 
@@ -10,7 +10,8 @@ use crate::controller::provider_label;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::components::{
-    TAB_HEIGHT, Tab, TabsField, badged_track_list, draw_header_in, empty_state, floating_tab_strip, pinned_tab_strip, same_track_as,
+    Tab, TabsField, badged_track_list, draw_header_in, empty_state, floating_tab_strip, header_tabs_rect, pinned_tab_strip,
+    same_track_as,
 };
 use crate::ui::format::tracks_word;
 use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view};
@@ -23,8 +24,6 @@ const EMPTY_TOP_SPACE: f32 = 24.0;
 /// Отступ после строки состояния, px.
 const NOTE_GAP: f32 = 8.0;
 
-/// Отступ между вкладками сервисов и строками под ними, px.
-const SCOPE_TABS_GAP: f32 = 6.0;
 /// Вкладки выбора сервиса: подпись и область поиска, в порядке показа.
 pub(crate) const SCOPE_TABS: [(&str, SearchScope); 5] = [
     ("Все", SearchScope::All),
@@ -52,15 +51,6 @@ fn scope_tabs<'a>(ui: &Ui, theme: &Theme, scopes: &[(&'a str, SearchScope)], cur
     (tabs, selected)
 }
 
-/// Оставляет в прокрутке пустое место под закреплёнными вкладками, чтобы первая строка результатов лежала под ними.
-/// Высота повторяет ту, что занимала бы строка вкладок (`ui.horizontal`): она не ниже `interact_size.y` (минимальная
-/// высота строки egui), а после неё идёт обычный промежуток `item_spacing.y`. `add_space` сам его не добавляет.
-fn reserve_scope_tabs(ui: &mut Ui) {
-    let row = TAB_HEIGHT.max(ui.spacing().interact_size.y);
-    ui.add_space(row + ui.spacing().item_spacing.y);
-    ui.add_space(SCOPE_TABS_GAP);
-}
-
 /// Строка над списком про один источник.
 #[derive(Debug, PartialEq)]
 enum Note {
@@ -70,10 +60,9 @@ enum Note {
 }
 
 impl McrateApp {
-    /// Всё под шапкой главной, пока идёт или показан поиск: место под вкладки сервисов, состояние источников и список.
+    /// Всё под шапкой главной, пока идёт или показан поиск: состояние источников и список.
     pub(super) fn home_search_results(&mut self, ui: &mut Ui, theme: &Theme) {
         centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
-            reserve_scope_tabs(ui);
             // У сервиса без источника искать нечем: говорим об этом прямо, а не «ничего не найдено».
             if let SearchScope::Only(kind) = self.ctl.find.scope()
                 && !self.ctl.find.has_source(kind)
@@ -93,15 +82,20 @@ impl McrateApp {
         });
     }
 
-    /// Закреплённые вкладки сервисов: «Все» и по одному сервису. `top` = верх тела главной под шапкой, `alpha` = прозрачность
+    /// Место вкладок сервисов при строке заголовка `row` (см. `header_tabs_rect`).
+    pub(super) fn home_tabs_rect(&self, ui: &Ui, theme: &Theme, row: Rect) -> Rect {
+        let (tabs, _) = scope_tabs(ui, theme, &SCOPE_TABS, self.ctl.find.scope());
+        header_tabs_rect(ui, theme, row, self.home_title(), &tabs)
+    }
+
+    /// Закреплённые вкладки сервисов: «Все» и по одному сервису. `strip` = их место в шапке, `alpha` = прозрачность
     /// слоя результатов при смене с главной. Рисуются ПОСЛЕ прокрутки и вне слоёв `home_body`: полоса не едет вместе с телом,
     /// а только проявляется и растворяется.
-    pub(super) fn home_scope_pinned(&mut self, ui: &mut Ui, theme: &Theme, top: Rect, alpha: f32) {
+    pub(super) fn home_scope_pinned(&mut self, ui: &mut Ui, theme: &Theme, strip: Rect, alpha: f32) {
         // Прозрачнее одного шага 8-битного канала не видно: не рисуем и не перехватываем клики.
         if alpha < 1.0 / 255.0 {
             return;
         }
-        let strip = Rect::from_min_size(top.min, vec2(top.width(), TAB_HEIGHT));
         draw_header_in(ui, strip, |ui| {
             ui.multiply_opacity(alpha);
             if theme.glass_active() {

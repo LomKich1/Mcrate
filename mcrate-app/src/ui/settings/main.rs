@@ -19,7 +19,7 @@ use crate::ui::widgets::ButtonKind;
 /// Имя профиля по умолчанию: имя пользователя операционной системы. Показывается только на экране,
 /// никуда не сохраняется и не отправляется (учётных записей в приложении нет). Без имени: «Гость».
 /// Пока владелец не задал свой никнейм (`mcrate_core::Profile`), показывается это имя.
-pub(super) fn local_user_name() -> &'static str {
+pub(in crate::ui) fn local_user_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         std::env::var("USERNAME") // Windows

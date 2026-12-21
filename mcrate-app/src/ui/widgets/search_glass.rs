@@ -6,7 +6,7 @@
 //! как рейку и плеер: стекло берёт картинку страницы за собой и преломляет уходящие под него треки.
 
 use super::press::press_button;
-use super::search::{SearchField, SearchSpec, press_area, press_focus, text_lift};
+use super::search::{press_area, press_focus, text_lift};
 use crate::icons::{self, Icon};
 use crate::theme::glass::clear_glass;
 use crate::theme::{ShapeRole, Theme, with_alpha};
@@ -19,25 +19,23 @@ pub(crate) struct GlassSearchSlot {
     /// Где поле стоит на экране (с учётом сдвига слоя при смене экрана).
     pub rect: Rect,
     pub hint: String,
-    /// Чей текст редактирует поле.
-    pub field: SearchField,
     /// Прозрачность слоя страницы: при смене экрана слой проявляется или растворяется, поле идёт вместе с ним.
     pub opacity: f32,
 }
 
 impl GlassSearchSlot {
-    pub(crate) fn new(rect: Rect, spec: SearchSpec) -> Self {
-        Self { rect, hint: spec.hint.to_owned(), field: spec.field, opacity: 1.0 }
+    pub(crate) fn new(rect: Rect, hint: &str) -> Self {
+        Self { rect, hint: hint.to_owned(), opacity: 1.0 }
     }
 }
 
 /// Запоминает поле, нарисованное страницей. Вызывается из страницы, то есть дважды за кадр (на экран и в закадровом
 /// контексте): у каждого контекста свои данные, поэтому записи основного контекста не двоятся.
-pub(super) fn register(ui: &Ui, spec: SearchSpec, rect: Rect) {
-    let slot = GlassSearchSlot { opacity: ui.opacity(), ..GlassSearchSlot::new(rect, spec) };
+pub(super) fn register(ui: &Ui, hint: &str, rect: Rect) {
+    let slot = GlassSearchSlot { opacity: ui.opacity(), ..GlassSearchSlot::new(rect, hint) };
     ui.ctx().data_mut(|d| {
         let slots = d.get_temp_mut_or_default::<Vec<GlassSearchSlot>>(Id::NULL);
-        // Во время перехода два слоя могут заказать поле с одной подсказкой (две коллекции подряд): у них один Id поля,
+        // Во время перехода два слоя могут заказать поле с одной подсказкой: у них один Id поля,
         // и два редактора в кадре столкнулись бы. Побеждает заказанный позже, то есть приходящий экран.
         slots.retain(|s| s.hint != slot.hint);
         slots.push(slot);

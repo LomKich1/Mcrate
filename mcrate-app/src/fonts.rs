@@ -69,21 +69,41 @@ pub fn definitions(design: Design) -> egui::FontDefinitions {
 /// Open Sans первым в «Proportional» (встроенные шрифты egui остаются запасными для символов,
 /// которых нет в Open Sans), Open Sans Medium: в полужирном семействе.
 fn add_opensans(fonts: &mut egui::FontDefinitions) {
-    fonts.font_data.insert("opensans".to_owned(), Arc::new(font_from_static(OPENSANS_REGULAR)));
-    fonts.font_data.insert("opensans-medium".to_owned(), Arc::new(font_from_static(OPENSANS_MEDIUM)));
-    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        list.insert(0, "opensans".to_owned());
+    add_opensans_from(fonts, OPENSANS_REGULAR, OPENSANS_MEDIUM);
+}
+
+/// `add_opensans` для заданных файлов шрифта. Повреждённый файл (не TTF/OTF) пропускается: egui при первом же тексте
+/// с таким шрифтом аварийно завершает программу, а без Medium полужирный текст просто рисуется обычным начертанием.
+fn add_opensans_from(fonts: &mut egui::FontDefinitions, regular: &'static [u8], medium_bytes: &'static [u8]) {
+    if is_font_file(regular) {
+        fonts.font_data.insert("opensans".to_owned(), Arc::new(font_from_static(regular)));
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            list.insert(0, "opensans".to_owned());
+        }
+    } else {
+        eprintln!("Шрифт Open Sans Regular повреждён (assets/fonts/OpenSans-Regular.ttf), используется встроенный шрифт egui");
     }
-    let mut medium = vec!["opensans-medium".to_owned()];
+    let mut medium = Vec::new();
+    if is_font_file(medium_bytes) {
+        fonts.font_data.insert("opensans-medium".to_owned(), Arc::new(font_from_static(medium_bytes)));
+        medium.push("opensans-medium".to_owned());
+    } else {
+        eprintln!("Шрифт Open Sans Medium повреждён (assets/fonts/OpenSans-Medium.ttf), полужирный текст рисуется обычным начертанием");
+    }
     if let Some(base) = fonts.families.get(&egui::FontFamily::Proportional) {
         medium.extend(base.iter().cloned());
     }
     fonts.families.insert(semibold(), medium);
 }
 
+/// Похож ли набор байтов на файл шрифта: у TrueType, OpenType (CFF) и коллекций первые четыре байта задают тип.
+fn is_font_file(bytes: &[u8]) -> bool {
+    matches!(bytes.get(..4), Some([0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf"))
+}
+
 fn add_segoe(fonts: &mut egui::FontDefinitions) {
     for path in [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\SegoeUI.ttf"] {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Some(bytes) = std::fs::read(path).ok().filter(|bytes| is_font_file(bytes)) {
             fonts.font_data.insert("segoe-ui".to_owned(), Arc::new(font_from_owned(bytes)));
             // insert(0, ..) = ставим первым в списке «Proportional», остальные остаются запасными
             if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
@@ -100,7 +120,7 @@ fn add_segoe(fonts: &mut egui::FontDefinitions) {
 fn add_semibold(fonts: &mut egui::FontDefinitions) {
     let mut list = Vec::new();
     for path in [r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeuib.ttf"] {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Some(bytes) = std::fs::read(path).ok().filter(|bytes| is_font_file(bytes)) {
             fonts.font_data.insert("segoe-ui-semibold".to_owned(), Arc::new(font_from_owned(bytes)));
             list.push("segoe-ui-semibold".to_owned());
             break;
@@ -116,12 +136,42 @@ fn add_semibold(fonts: &mut egui::FontDefinitions) {
 mod tests {
     use super::*;
 
+    const FAKE_TTF: &[u8] = &[0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0];
+    const NEWLINES: &[u8] = &[0x0A; 64];
+
     /// В Material 3 первым стоит Open Sans, а полужирное семейство определено (иначе egui падает).
     #[test]
     fn material3_uses_opensans_first() {
-        let defs = definitions(Design::Material3);
+        let mut defs = egui::FontDefinitions::default();
+        add_opensans_from(&mut defs, FAKE_TTF, FAKE_TTF);
         assert_eq!(defs.families[&egui::FontFamily::Proportional][0], "opensans");
         assert_eq!(defs.families[&semibold()][0], "opensans-medium");
+    }
+
+    /// Повреждённый Medium не роняет программу: полужирное семейство остаётся, но без этого файла.
+    #[test]
+    fn corrupt_medium_is_skipped_and_semibold_falls_back_to_regular() {
+        let mut defs = egui::FontDefinitions::default();
+        add_opensans_from(&mut defs, FAKE_TTF, NEWLINES);
+        assert!(!defs.font_data.contains_key("opensans-medium"));
+        assert_eq!(defs.families[&semibold()][0], "opensans");
+    }
+
+    /// Оба файла повреждены: остаются встроенные шрифты egui, семейства определены.
+    #[test]
+    fn corrupt_regular_keeps_builtin_fonts() {
+        let mut defs = egui::FontDefinitions::default();
+        add_opensans_from(&mut defs, NEWLINES, NEWLINES);
+        assert!(!defs.font_data.contains_key("opensans"));
+        assert!(!defs.families[&semibold()].is_empty());
+    }
+
+    #[test]
+    fn font_signature_is_recognised() {
+        assert!(is_font_file(FAKE_TTF) && is_font_file(b"OTTO....") && is_font_file(b"ttcf...."));
+        assert!(!is_font_file(NEWLINES) && !is_font_file(&[]) && !is_font_file(b"<htm"));
+        // Вшитый Regular обязан быть настоящим шрифтом: иначе Material 3 останется без Open Sans.
+        assert!(is_font_file(OPENSANS_REGULAR));
     }
 
     /// Liquid Glass не получает Open Sans, но полужирное семейство есть и там.

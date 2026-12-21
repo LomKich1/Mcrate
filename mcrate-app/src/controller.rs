@@ -436,11 +436,6 @@ impl Controller {
         });
     }
 
-    /// Фильтр экрана «Локальная коллекция»: только свои файлы. Поиск главной по всем источникам: поле `find`.
-    pub fn search(&self, query: &str) -> Vec<Track> {
-        self.rt().block_on(self.local.search(query)).unwrap_or_default()
-    }
-
     // ---------- воспроизведение ----------
 
     /// Заменить очередь списком `items` и начать с элемента `start`.

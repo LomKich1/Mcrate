@@ -3,9 +3,7 @@
 //! Рейка плавает над обоями; плеер — над содержимым страницы. Раскладка собрана в
 //! `app.rs` (glass_layout), здесь только материал и кирпичики фоновых поверхностей.
 
-use egui::{
-    Color32, ColorImage, Margin, Painter, Rect, Shape, Stroke, StrokeKind, TextureId, Ui, epaint::Shadow, layers::ShapeIdx, pos2, vec2,
-};
+use egui::{Color32, ColorImage, Margin, Painter, Rect, Shape, TextureId, Ui, layers::ShapeIdx, pos2, vec2};
 use egui_glass::{Glass, GlassStyle, LiveBackdropQuality};
 
 use super::{Palette, Surface, Theme, material3, with_alpha};
@@ -27,11 +25,6 @@ pub(crate) const MENU_RADIUS: f32 = 20.0;
 pub(crate) const DIALOG_RADIUS: f32 = 46.0;
 /// Непрозрачность плёнки у меню и окон: под ними чужой текст, он не должен спорить с их текстом.
 const FLOATING_ALPHA: u8 = 224;
-
-/// Толщина тонкого контура: кромка плитки иконки.
-const OUTLINE_WIDTH: f32 = 1.0;
-/// Размытие тени плитки иконки в рейке, точки.
-const TILE_SHADOW_BLUR: u8 = 8;
 
 /// Размытие середины стекла относительно настройки «Радиус блюра».
 const BLUR_SCALE: f32 = 0.8;
@@ -91,27 +84,6 @@ pub(crate) fn paint_floating(ui: &Ui, theme: &Theme, slot: ShapeIdx, rect: Rect,
 pub(crate) fn clear_glass(ui: &Ui, theme: &Theme, rect: Rect, corner_radius: f32) -> Shape {
     let style = GlassStyle { tint: Color32::TRANSPARENT, shadow: 0.0, ..material(theme, corner_radius) };
     egui_glass::glass_shape(ui, rect, &style)
-}
-
-/// Мягкая тень под небольшой плиткой (обложка плейлиста в рейке, плитка иконки). Рисуется до самой плитки. В Material 3
-/// у рейки плоский вид, там тени нет.
-pub(crate) fn paint_tile_shadow(theme: &Theme, painter: &Painter, rect: Rect, corner_radius: f32) {
-    if !theme.glass_active() {
-        return;
-    }
-    let alpha = if theme.palette.dark { 90 } else { 40 };
-    let shadow = Shadow { offset: [0, 2], blur: TILE_SHADOW_BLUR, spread: 0, color: Color32::from_black_alpha(alpha) };
-    painter.add(shadow.as_shape(rect, corner_radius));
-}
-
-/// Плитка под иконкой пункта рейки: тень, плотная скруглённая подложка и тонкая светлая кромка. Пункт стоит на стекле,
-/// поэтому плитка рисуется обычными фигурами, без второго слоя стекла.
-pub(crate) fn paint_icon_tile(theme: &Theme, painter: &Painter, rect: Rect, corner_radius: f32) {
-    let p = &theme.palette;
-    paint_tile_shadow(theme, painter, rect, corner_radius);
-    painter.rect_filled(rect, corner_radius, with_alpha(p.surface_container_highest, 235));
-    let rim = with_alpha(Color32::WHITE, if p.dark { 26 } else { 110 });
-    painter.rect_stroke(rect, corner_radius, Stroke::new(OUTLINE_WIDTH, rim), StrokeKind::Inside);
 }
 
 /// Наши настройки качества -> перечисление библиотеки.

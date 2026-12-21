@@ -6,6 +6,8 @@ use egui::{Rect, pos2};
 
 use crate::ui::layout::Breakpoint;
 
+/// Высота общей верхней панели окна (`ui/top_bar.rs`), px. Панели и плеер лежат под ней.
+pub(crate) const TOP_BAR_H: f32 = 64.0;
 /// Внешний отступ плавающих панелей от края окна, px.
 pub(crate) const EDGE: f32 = 12.0;
 /// Половина зазора между рейкой и контентной панелью, px: каждая отступает от общей границы на столько.
@@ -94,7 +96,8 @@ pub(crate) fn clamp_side_panel_wish(raw: f32) -> f32 {
 /// место для самой узкой панели есть всегда. `rail_width`: ширина рейки (её цель, а не анимированное значение).
 /// `wish`: ширина панели, выбранная пользователем; без неё её задаёт окно.
 pub(crate) fn side_panel_target(window_width: f32, rail_width: f32, wish: Option<f32>) -> f32 {
-    let preferred = wish.map_or_else(|| (window_width * SIDE_PANEL_WINDOW_SHARE).clamp(SIDE_PANEL_MIN_WIDTH, SIDE_PANEL_MAX_WIDTH), clamp_side_panel_wish);
+    let preferred = wish
+        .map_or_else(|| (window_width * SIDE_PANEL_WINDOW_SHARE).clamp(SIDE_PANEL_MIN_WIDTH, SIDE_PANEL_MAX_WIDTH), clamp_side_panel_wish);
     let room = window_width - rail_width - PANE_HALF_GAP - EDGE - MIN_CONTENT_WIDTH - 2.0 * PANE_HALF_GAP;
     preferred.min(room).max(SIDE_PANEL_MIN_WIDTH) + 2.0 * PANE_HALF_GAP
 }

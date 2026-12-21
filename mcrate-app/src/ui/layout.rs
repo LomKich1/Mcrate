@@ -157,11 +157,12 @@ pub(crate) fn top_margin_overflow(bleed: Bleed) -> f32 {
 const SCROLLBAR_END_INSET: f32 = 24.0;
 
 /// Прямоугольник полосы прокрутки: вся область по ширине, но короче на `SCROLLBAR_END_INSET` сверху и снизу.
-fn scroll_bar_rect(scroll_rect: Rect) -> Rect {
-    Rect::from_min_max(
-        pos2(scroll_rect.left(), scroll_rect.top() + SCROLLBAR_END_INSET),
-        pos2(scroll_rect.right(), scroll_rect.bottom() - SCROLLBAR_END_INSET),
-    )
+/// `bar_top`: ещё ниже (экран закрывает верх области шапкой или затемнением; полоса начинается под ними). Выше обычного
+/// края и ниже нижнего он не поднимает и не опускает: слишком большое значение даёт пустую полосу у нижнего края.
+fn scroll_bar_rect(scroll_rect: Rect, bar_top: Option<f32>) -> Rect {
+    let bottom = scroll_rect.bottom() - SCROLLBAR_END_INSET;
+    let top = (scroll_rect.top() + SCROLLBAR_END_INSET).max(bar_top.unwrap_or(f32::MIN)).min(bottom);
+    Rect::from_min_max(pos2(scroll_rect.left(), top), pos2(scroll_rect.right(), bottom))
 }
 
 /// Состояние прокрутки колесом одной области (хранится в памяти egui).
@@ -291,6 +292,18 @@ pub(crate) fn pane_scroll<T>(
     area: ScrollArea,
     show: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<T>,
 ) -> ScrollAreaOutput<T> {
+    pane_scroll_below(ui, bleed, None, area, show)
+}
+
+/// `pane_scroll`, у которого полоса прокрутки начинается не выше `bar_top` (координата экрана): для страниц, где верх
+/// области закрыт шапкой и затемнением. Содержимое и прокрутка те же, смещается только дорожка полосы.
+pub(crate) fn pane_scroll_below<T>(
+    ui: &mut Ui,
+    bleed: Bleed,
+    bar_top: Option<f32>,
+    area: ScrollArea,
+    show: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<T>,
+) -> ScrollAreaOutput<T> {
     let (scroll_rect, margin) = pane_scroll_geometry(ui.available_rect_before_wrap(), bleed);
     ui.scope_builder(UiBuilder::new().max_rect(scroll_rect).layout(Layout::top_down(Align::Min)), |ui| {
         let state_id = ui.make_persistent_id("pane_wheel_scroll");
@@ -305,7 +318,7 @@ pub(crate) fn pane_scroll<T>(
         let mut area = area
             .scroll_source(ScrollSource { mouse_wheel: false, ..ScrollSource::default() })
             .content_margin(margin)
-            .scroll_bar_rect(scroll_bar_rect(scroll_rect));
+            .scroll_bar_rect(scroll_bar_rect(scroll_rect, bar_top));
         if let Some(offset) = forced {
             area = area.vertical_scroll_offset(offset);
         }
@@ -354,7 +367,11 @@ pub(crate) fn wheel_scroll_area<T>(
 /// Обычная область прокрутки egui без колеса `wheel_step` (списки разделов настроек Liquid Glass): при новом посещении
 /// экрана встаёт наверх. `key` отличает области одного экрана.
 pub(crate) fn scroll_from_top_on_visit(ui: &Ui, key: &str, area: ScrollArea) -> ScrollArea {
-    if scroll_visits::needs_reset(ui.ctx(), ui.make_persistent_id(("scroll_visit_area", key))) { area.vertical_scroll_offset(0.0) } else { area }
+    if scroll_visits::needs_reset(ui.ctx(), ui.make_persistent_id(("scroll_visit_area", key))) {
+        area.vertical_scroll_offset(0.0)
+    } else {
+        area
+    }
 }
 
 /// Единый запас в конце прокручиваемых страниц. В Material 3 это небольшой край,
@@ -405,6 +422,18 @@ pub(crate) fn rows_in_view<R>(ui: &mut Ui, count: usize, row_h: f32, draw: impl 
 
 #[cfg(test)]
 mod tests {
+    use egui::vec2;
+
+    #[test]
+    fn scroll_bar_starts_lower_on_request_but_never_higher_or_past_the_end() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 500.0));
+        let usual = scroll_bar_rect(area, None);
+        assert_eq!((usual.top(), usual.bottom()), (SCROLLBAR_END_INSET, 500.0 - SCROLLBAR_END_INSET));
+        assert_eq!(scroll_bar_rect(area, Some(120.0)).top(), 120.0);
+        assert_eq!(scroll_bar_rect(area, Some(-50.0)).top(), usual.top(), "выше обычного не поднимается");
+        assert_eq!(scroll_bar_rect(area, Some(9999.0)).top(), usual.bottom(), "не уходит ниже нижнего края");
+    }
+
     use super::*;
 
     #[test]
