@@ -76,6 +76,26 @@ pub(crate) fn fading_modal_card<R>(
     add: impl FnOnce(&mut Ui) -> Option<R>,
 ) -> ModalOutcome<R> {
     let frame = if theme.glass_active() { glass_frame() } else { m3_frame(theme) };
+    fading_modal_frame(ctx, (key, fade), (frame, SCRIM_ALPHA), |ui| {
+        let slot = ui.painter().add(Shape::Noop);
+        ui.set_width(width);
+        let chosen = add(ui);
+        if theme.glass_active() {
+            let rect = ui.min_rect().expand(f32::from(DIALOG_PADDING));
+            glass::paint_floating(ui, theme, slot, rect, glass::DIALOG_RADIUS);
+        }
+        chosen
+    })
+}
+
+/// Основа `fading_modal_card` со своей рамкой и затемнением `scrim` (0..=255): для окон, которым не подходит карточка по
+/// теме (меню настроек со своим размером и видом). Правила те же: `fade` ведёт вызывающий, звать, пока он больше нуля.
+pub(crate) fn fading_modal_frame<R>(
+    ctx: &Context,
+    (key, fade): (&str, f32),
+    (frame, scrim): (Frame, u8),
+    add: impl FnOnce(&mut Ui) -> Option<R>,
+) -> ModalOutcome<R> {
     let area = Modal::default_area(egui::Id::unique(("fading_modal_card", key))).fade_in(false);
     let layer = area.layer();
     let is_top = ctx.memory_mut(|mem| {
@@ -88,25 +108,10 @@ pub(crate) fn fading_modal_card<R>(
         let bg_rect = ui.ctx().content_rect();
         let mut backdrop = ui.new_child(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG).max_rect(bg_rect));
         backdrop.set_min_size(bg_rect.size());
-        ui.painter().rect_filled(bg_rect, 0.0, Color32::from_black_alpha(SCRIM_ALPHA));
+        ui.painter().rect_filled(bg_rect, 0.0, Color32::from_black_alpha(scrim));
         let backdrop_response = backdrop.response();
         // Рамка сама нажатия не ловит: без этой области щелчок по карточке уходил бы в затемнение и закрывал окно.
-        let chosen = ui
-            .scope_builder(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG), |ui| {
-                frame
-                    .show(ui, |ui| {
-                        let slot = ui.painter().add(Shape::Noop);
-                        ui.set_width(width);
-                        let chosen = add(ui);
-                        if theme.glass_active() {
-                            let rect = ui.min_rect().expand(f32::from(DIALOG_PADDING));
-                            glass::paint_floating(ui, theme, slot, rect, glass::DIALOG_RADIUS);
-                        }
-                        chosen
-                    })
-                    .inner
-            })
-            .inner;
+        let chosen = ui.scope_builder(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG), |ui| frame.show(ui, add).inner).inner;
         (chosen, backdrop_response)
     });
     let (inner, backdrop) = shown.inner;

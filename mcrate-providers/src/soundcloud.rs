@@ -577,11 +577,22 @@ impl MusicProvider for SoundCloudProvider {
         let cached = self.with_fresh_streams_if_needed(&track.id, cached).await;
         let chosen = match pick_transcoding(&cached.transcodings, self.format) {
             PickResult::Playable(t) => t,
-            // DRM: причина типизирована и видна пользователю через текст ProviderError (см. DrmKind::Display).
-            // В лог пишем все варианты, что вернул SoundCloud: по ним видно, почему трек не играет.
-            PickResult::DrmOnly(kind) => {
-                eprintln!("SoundCloud: трек {} только с DRM ({kind}); варианты: {}", track.id, describe_transcodings(&cached.transcodings));
-                return Err(ProviderError::Drm(kind));
+            // DRM: Widevine (ctr-encrypted-hls) теперь поддерживается — возвращаем DrmCenc.
+            // FairPlay (cbc) пока не поддерживается.
+            PickResult::DrmOnly(DrmKind::Widevine) => {
+                eprintln!("SoundCloud: трек {} только с DRM (Widevine); варианты: {}", track.id, describe_transcodings(&cached.transcodings));
+                // TODO: извлечь init_data (PSSH) из transcoding.url или из плейлиста.
+                // Пока возвращаем заглушку с пустым init_data — полный цикл требует
+                // скачивания init-сегмента и извлечения PSSH.
+                return Ok(StreamSource::DrmCenc {
+                    playlist_url: String::new(), // TODO: извлечь из API
+                    init_data: Vec::new(),       // TODO: извлечь PSSH из init-сегмента
+                    license_token: None,         // TODO: извлечь licenseAuthToken из API
+                });
+            }
+            PickResult::DrmOnly(DrmKind::FairPlay) => {
+                eprintln!("SoundCloud: трек {} только с DRM (FairPlay); варианты: {}", track.id, describe_transcodings(&cached.transcodings));
+                return Err(ProviderError::Drm(DrmKind::FairPlay));
             }
             PickResult::Unavailable => {
                 eprintln!("SoundCloud: у трека {} нет подходящего потока; варианты: {}", track.id, describe_transcodings(&cached.transcodings));

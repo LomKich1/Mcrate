@@ -6,7 +6,7 @@
 use egui::{Align, Color32, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::settings::controls::paint_avatar;
-use super::settings::local_user_name;
+use super::settings::{SettingsSection, local_user_name};
 use super::widgets::{ButtonKind, IconButton, PressShift, icon_button, press_content, press_rect, search_bar_fixed, search_height};
 use super::window_layout::EDGE;
 use crate::app::{McrateApp, View};
@@ -49,20 +49,21 @@ impl McrateApp {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, theme: &Theme, bar: Rect) {
         // «Сейчас играет» не раздел: пока он открыт, подсвечен экран, с которого его открыли.
         let nav_view = if self.view == View::NowPlaying { self.view_before_np } else { self.view };
-        self.top_bar_left(ui, theme, bar, nav_view);
+        self.top_bar_left(ui, theme, bar);
         // Диаметр «Главной» и аватара равен высоте поля поиска, а она у тем разная.
         let round = search_height(theme);
         self.top_bar_center(ui, theme, center_cluster(bar, round), nav_view);
         self.top_bar_profile(ui, theme, bar);
     }
 
-    /// Меню (настройки).
-    fn top_bar_left(&mut self, ui: &mut Ui, theme: &Theme, bar: Rect, nav_view: View) {
+    /// Кнопка меню настроек.
+    fn top_bar_left(&mut self, ui: &mut Ui, theme: &Theme, bar: Rect) {
+        // Пока меню открыто, кнопка подсвечена.
+        let menu_open = self.settings_menu.is_some();
         let area = Rect::from_min_size(pos2(bar.left() + EDGE, bar.top()), vec2(LEFT_CLUSTER_WIDTH - EDGE, bar.height()));
         ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
-            if icon_button(ui, theme, IconButton::new(Icon::Settings, NAV_BUTTON, "Настройки").active(nav_view.is_settings())).clicked()
-            {
-                self.view = View::Settings; // из подэкрана вернёт на список разделов
+            if icon_button(ui, theme, IconButton::new(Icon::Settings, NAV_BUTTON, "Настройки").active(menu_open)).clicked() {
+                self.open_settings(SettingsSection::General);
             }
         });
     }
@@ -107,7 +108,7 @@ impl McrateApp {
             }
         });
         if response.on_hover_text("Профиль").clicked() {
-            self.view = View::SettingsProfile;
+            self.open_settings(SettingsSection::Profile);
         }
     }
 }

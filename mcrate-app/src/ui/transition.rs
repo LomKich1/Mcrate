@@ -289,9 +289,9 @@ mod tests {
     #[test]
     fn long_frame_does_not_skip_the_animation() {
         let (mut tr, mut shown) = (None, View::Library);
-        sync(&mut tr, &mut shown, View::Settings, 10.0);
+        sync(&mut tr, &mut shown, View::TrackCollection, 10.0);
         // Подвисание на полсекунды: анимация сдвигается не больше, чем на MAX_DT.
-        sync(&mut tr, &mut shown, View::Settings, 10.5);
+        sync(&mut tr, &mut shown, View::TrackCollection, 10.5);
         let t = tr.expect("переход ещё идёт");
         assert!(t.elapsed <= MAX_DT + 1e-9, "elapsed = {}", t.elapsed);
     }
@@ -299,10 +299,10 @@ mod tests {
     #[test]
     fn second_sync_in_the_same_frame_does_not_advance_time() {
         let (mut tr, mut shown) = (None, View::Library);
-        sync(&mut tr, &mut shown, View::Settings, 1.0);
-        sync(&mut tr, &mut shown, View::Settings, 1.016);
+        sync(&mut tr, &mut shown, View::TrackCollection, 1.0);
+        sync(&mut tr, &mut shown, View::TrackCollection, 1.016);
         let once = tr.unwrap().elapsed;
-        sync(&mut tr, &mut shown, View::Settings, 1.016);
+        sync(&mut tr, &mut shown, View::TrackCollection, 1.016);
         assert_eq!(tr.unwrap().elapsed, once);
     }
 
@@ -335,7 +335,7 @@ mod tests {
 
         frame(&ctx, 0.1, vec![], |ui| {
             sync(&mut tr, &mut shown, view, 0.1); // update_transition в начале кадра
-            view = View::Settings; // клик по рейке
+            view = View::TrackCollection; // клик по рейке
             sync(&mut tr, &mut shown, view, 0.1); // начало view_host
             host(ui, tr, view, Bleed::default(), &mut |_, v| drawn.borrow_mut().push(v));
         });
@@ -354,7 +354,7 @@ mod tests {
         }
         assert!(both, "во время перехода рисуются два экрана");
         assert!(tr.is_none());
-        assert_eq!(orders(&drawn), vec![View::Settings.order()]);
+        assert_eq!(orders(&drawn), vec![View::TrackCollection.order()]);
     }
 
     /// Кнопки уходящего экрана не должны нажиматься, кнопки нового работают.
@@ -374,7 +374,7 @@ mod tests {
             for warm in 1..=30_usize {
                 let ctx = Context::default();
                 let (mut tr, mut shown) = (None, View::Library);
-                let view = View::Settings;
+                let view = View::TrackCollection;
                 let clicked: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
                 let centers: RefCell<[egui::Pos2; 2]> = RefCell::new([pos2(0.0, 0.0); 2]);
                 let mut t = 0.0;

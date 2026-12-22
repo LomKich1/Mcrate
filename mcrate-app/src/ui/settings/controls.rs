@@ -1,20 +1,18 @@
-//! Общие виджеты новых экранов настроек (только Material 3; Liquid Glass оставляет прежний экран).
+//! Общие виджеты меню настроек в Material 3. Блоки строк, подписи, пояснения и плашки при Liquid Glass уходят в
+//! `apple.rs` (обычный «яблочный» вид без стекла), поэтому содержимое разделов пишется один раз.
 //!
 //! Что здесь есть:
 //! - `group_label` + `settings_group`: подпись раздела и тональный блок со строками без разделителей
 //!   (иконка в плитке, название, справа значение/шеврон/переключатель);
 //! - `m3_switch`: переключатель Material 3 (дорожка 52x32, бегунок растёт и получает галочку);
-//! - `settings_tiles`: плитки 2x2 с крупным бледным значком и градиентом;
-//! - `profile_card`: карточка профиля.
 //!
 //! Всё рисуется самим кодом по ролям палитры, поэтому подстраивается под любую из 12 тем.
 
 use std::sync::Arc;
 
-use egui::epaint::Mesh;
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Galley, Id, Margin, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Id, Painter, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2, pos2, vec2,
 };
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
@@ -34,6 +32,9 @@ pub(crate) fn paint_symbol(painter: &Painter, icon: MaterialIcon, center: Pos2, 
 
 /// Подпись раздела над блоком строк: «ОФОРМЛЕНИЕ», «ПОДКЛЮЧЕНИЯ»... Мелкие заглавные с разрядкой.
 pub(crate) fn group_label(ui: &mut Ui, theme: &Theme, text: &str) {
+    if theme.glass_active() {
+        return super::apple::group_label(ui, theme, text);
+    }
     ui.add_space(22.0);
     ui.horizontal(|ui| {
         ui.add_space(18.0);
@@ -133,6 +134,9 @@ const CHIPS_GROUP_MAX_WIDTH: f32 = 560.0;
 /// сами меняют своё значение и сюда не попадают). `id` отличает блоки друг от друга.
 /// Подсветки при наведении нет; при нажатии вся плашка строки вдавливается, а от места нажатия расходятся крапинки (`ripple::press_sparkles`).
 pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row<'_>>) -> Option<usize> {
+    if theme.glass_active() {
+        return super::apple::apple_group(ui, theme, id, rows);
+    }
     let mut clicked = None;
     let count = rows.len();
 
@@ -161,21 +165,11 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
     clicked
 }
 
-/// Одиночный тональный блок под произвольное содержимое (например, ряд цветов акцента).
-pub(crate) fn settings_card<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
-        .fill(theme.palette.surface_container_high)
-        .corner_radius(theme.shape_radius(ShapeRole::ExtraLarge))
-        .inner_margin(Margin::same(18))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
-}
-
 /// Серая поясняющая строка под блоком.
 pub(crate) fn hint_text(ui: &mut Ui, theme: &Theme, text: &str) {
+    if theme.glass_active() {
+        return super::apple::hint_text(ui, theme, text);
+    }
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.add_space(18.0);
@@ -430,46 +424,6 @@ fn paint_chip(ui: &Ui, theme: &Theme, rect: Rect, resp: &Response, chip: &Chip<'
     }
 }
 
-/// Ряд цветных кружков для выбора акцента. Возвращает номер кружка, на который нажали.
-/// `selected` = номер выбранного (если ни один не подходит, `None`). Выбранный получает кольцо и галочку.
-pub(crate) fn accent_picker(ui: &mut Ui, theme: &Theme, id: &str, swatches: &[Color32], selected: Option<usize>) -> Option<usize> {
-    const D: f32 = 48.0;
-    const GAP: f32 = 18.0;
-    let p = &theme.palette;
-    let avail = ui.available_width();
-    let per_row = (((avail + GAP) / (D + GAP)).floor() as usize).max(1);
-    let rows = swatches.len().div_ceil(per_row);
-    let (area, _) = ui.allocate_exact_size(vec2(avail, rows as f32 * D + rows.saturating_sub(1) as f32 * GAP + 8.0), Sense::hover());
-
-    let mut clicked = None;
-    for (i, &color) in swatches.iter().enumerate() {
-        let (col, row) = (i % per_row, i / per_row);
-        let center = pos2(area.left() + 4.0 + D * 0.5 + col as f32 * (D + GAP), area.top() + 4.0 + D * 0.5 + row as f32 * (D + GAP));
-        let rect = Rect::from_center_size(center, vec2(D + 8.0, D + 8.0));
-        let resp = ui.interact(rect, ui.scope_id().with(("accent", id, i)), Sense::click());
-        let is_selected = selected == Some(i);
-        let t = ui.ctx().animate_bool_with_time(resp.id.with("sel"), is_selected, if theme.settings.reduce_motion { 0.0 } else { 0.14 });
-        let painter = ui.painter();
-        let grow = if resp.hovered() { 1.0 } else { 0.0 };
-        painter.circle_filled(center, D * 0.5 - 2.0 * t + grow, color);
-        let ripple_rect = Rect::from_center_size(center, Vec2::splat(D));
-        state_layer(ui, theme, painter, &resp, ripple_rect, D * 0.5);
-        if t > 0.01 {
-            painter.circle_stroke(center, D * 0.5 + 3.0, Stroke::new(3.0 * t, with_alpha(p.on_surface, (t * 255.0) as u8)));
-            // Галочка тёмная на светлом кружке и светлая на тёмном.
-            let lum = 0.299 * color.r() as f32 + 0.587 * color.g() as f32 + 0.114 * color.b() as f32;
-            let tick = if lum > 150.0 { Color32::from_gray(20) } else { Color32::WHITE };
-            paint_symbol(painter, mi::ICON_CHECK, center, 22.0, with_alpha(tick, (t * 255.0) as u8));
-        }
-        let label = format!("Акцент {}", i + 1);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, is_selected, label.clone()));
-        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            clicked = Some(i);
-        }
-    }
-    clicked
-}
-
 /// Рисует переключатель Material 3 (52x32) с плавным переходом. `center` это центр дорожки.
 /// Выкл: контурная дорожка и маленький бегунок; вкл: дорожка цвета primary и крупный бегунок с галочкой.
 fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: Pos2, on: bool) {
@@ -495,165 +449,6 @@ fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: Pos2, on: bool) {
     }
 }
 
-/// Что рисовать крупным бледным значком на плитке.
-pub(crate) enum Glyph {
-    Symbol(MaterialIcon),
-    /// Крупная надпись (например код языка «RU»).
-    Text(&'static str),
-}
-
-/// Одна плитка 2x2.
-pub(crate) struct Tile {
-    pub icon: MaterialIcon,
-    pub title: &'static str,
-    pub subtitle: Option<String>,
-    pub glyph: Glyph,
-}
-
-const TILE_H: f32 = 116.0;
-const TILE_GAP: f32 = 12.0;
-
-/// Адаптивная сетка плиток. Возвращает номер плитки, на которую нажали.
-pub(crate) fn settings_tiles(ui: &mut Ui, theme: &Theme, tiles: &[Tile]) -> Option<usize> {
-    let total_w = ui.available_width();
-    // На узком окне оставляем одну колонку, затем постепенно добавляем ещё колонки,
-    // чтобы плитки не становились чрезмерно растянутыми.
-    let columns = if total_w < 620.0 {
-        1
-    } else if total_w < 1000.0 {
-        2
-    } else if total_w < 1400.0 {
-        3
-    } else {
-        4
-    };
-    let rows = tiles.len().div_ceil(columns);
-    let tile_w = (total_w - TILE_GAP * (columns as f32 - 1.0)) / columns as f32;
-    let total_h = rows as f32 * TILE_H + rows.saturating_sub(1) as f32 * TILE_GAP;
-    let (area, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
-
-    let mut clicked = None;
-    for (i, tile) in tiles.iter().enumerate() {
-        let (col, row) = (i % columns, i / columns);
-        let rect = Rect::from_min_size(
-            pos2(area.left() + col as f32 * (tile_w + TILE_GAP), area.top() + row as f32 * (TILE_H + TILE_GAP)),
-            vec2(tile_w, TILE_H),
-        );
-        let resp = ui.interact(rect, ui.scope_id().with(("settings_tile", i)), Sense::click());
-        paint_tile(ui, theme, rect, &resp, tile);
-        let label = tile.title;
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            clicked = Some(i);
-        }
-    }
-    clicked
-}
-
-/// Крупный бледный значок или текст у правого края плитки.
-fn paint_tile_glyph(painter: &Painter, theme: &Theme, rect: Rect, glyph: &Glyph) {
-    let p = &theme.palette;
-    let glyph_center = pos2(rect.right() - 64.0, rect.center().y);
-    let glyph_color = with_alpha(p.on_primary_container, 64);
-    match glyph {
-        Glyph::Symbol(icon) => paint_symbol(painter, *icon, glyph_center, 92.0, glyph_color),
-        Glyph::Text(text) => {
-            painter.text(glyph_center, Align2::CENTER_CENTER, *text, FontId::new(68.0, FontFamily::Proportional), glyph_color);
-        }
-    }
-}
-
-fn paint_tile(ui: &Ui, theme: &Theme, base: Rect, resp: &Response, tile: &Tile) {
-    let p = &theme.palette;
-    let rect = press_rect(ui, resp.id, resp, base);
-    let radius = theme.shape_radius(ShapeRole::ExtraLarge) as f32;
-    let painter = ui.painter();
-
-    painter.rect_filled(rect, radius, p.surface_container_high);
-    // Градиент: слева чистая поверхность, к правому краю подмешивается primary_container.
-    paint_gradient_x(painter, rect.shrink(0.5), radius - 0.5, |t| {
-        let k = ((t - 0.30) / 0.70).clamp(0.0, 1.0);
-        let k = k * k * (3.0 - 2.0 * k); // smoothstep: плавный вход и выход
-        with_alpha(p.primary_container, (k * 190.0).round() as u8)
-    });
-
-    paint_tile_glyph(painter, theme, rect, &tile.glyph);
-
-    // Маленькая иконка слева сверху.
-    let icon_tile = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(40.0, 40.0));
-    painter.rect_filled(icon_tile, theme.shape_radius(ShapeRole::Medium), p.surface_container_highest);
-    paint_symbol(painter, tile.icon, icon_tile.center(), 22.0, p.on_surface);
-
-    // Подписи слева снизу.
-    let x = rect.left() + 18.0;
-    match &tile.subtitle {
-        Some(subtitle) => {
-            painter.text(
-                pos2(x, rect.bottom() - 36.0),
-                Align2::LEFT_CENTER,
-                tile.title,
-                FontId::proportional(theme.text_size(TextRole::BodyLarge)),
-                p.on_surface,
-            );
-            painter.text(
-                pos2(x, rect.bottom() - 17.0),
-                Align2::LEFT_CENTER,
-                subtitle,
-                FontId::proportional(theme.text_size(TextRole::BodySmall)),
-                p.on_surface_variant,
-            );
-        }
-        None => {
-            painter.text(
-                pos2(x, rect.bottom() - 24.0),
-                Align2::LEFT_CENTER,
-                tile.title,
-                FontId::proportional(theme.text_size(TextRole::BodyLarge)),
-                p.on_surface,
-            );
-        }
-    }
-
-    // Контур и слой состояния (наведение 8%, нажатие 12%).
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, with_alpha(p.outline_variant, 110)), StrokeKind::Inside);
-    state_layer(ui, theme, painter, resp, rect, radius);
-}
-
-/// Горизонтальный градиент внутри скруглённого прямоугольника. `color_at(t)` даёт цвет в точке
-/// `t` (0 = левый край, 1 = правый). egui умеет заливать скруглённые прямоугольники только одним
-/// цветом, поэтому собираем сетку из узких вертикальных полос: верх и низ каждой полосы
-/// повторяют скругление углов. Полосы гуще у краёв, где кривая круче.
-fn paint_gradient_x(painter: &Painter, rect: Rect, radius: f32, color_at: impl Fn(f32) -> Color32) {
-    const STEPS: usize = 48;
-    let radius = radius.clamp(0.0, rect.height().min(rect.width()) * 0.5);
-    // Насколько нижняя/верхняя граница отступает внутрь на расстоянии `x` от левого края.
-    let inset = |x: f32| -> f32 {
-        let d = x.min(rect.width() - x);
-        if d >= radius {
-            0.0
-        } else {
-            let dy = radius - d;
-            radius - (radius * radius - dy * dy).max(0.0).sqrt()
-        }
-    };
-    let mut mesh = Mesh::default();
-    for i in 0..=STEPS {
-        // Косинусное распределение: узкие полосы у обоих краёв, широкие посередине.
-        let u = 0.5 - 0.5 * (std::f32::consts::PI * i as f32 / STEPS as f32).cos();
-        let x = rect.width() * u;
-        let color = color_at(u);
-        let inset = inset(x);
-        mesh.colored_vertex(pos2(rect.left() + x, rect.top() + inset), color);
-        mesh.colored_vertex(pos2(rect.left() + x, rect.bottom() - inset), color);
-        if i > 0 {
-            let base = (i as u32 - 1) * 2;
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base + 1, base + 3, base + 2);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
 /// Круглая аватарка с центром `center`: картинка владельца, а без неё буква имени на цветном круге.
 /// `initial_size` это размер буквы (подбирается под радиус, у карточки и экрана профиля он свой).
 pub(crate) fn paint_avatar(
@@ -675,46 +470,4 @@ pub(crate) fn paint_avatar(
     ui.painter().circle_filled(center, radius, p.primary_container);
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     ui.painter().text(center, Align2::CENTER_CENTER, initial, FontId::proportional(initial_size), p.on_primary_container);
-}
-
-/// Карточка профиля: аватарка (или кружок с инициалом), имя, подпись и шеврон.
-pub(crate) fn profile_card(ui: &mut Ui, theme: &Theme, name: &str, subtitle: &str, avatar_image: Option<&Arc<CoverImage>>) -> Response {
-    let p = &theme.palette;
-    let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::click());
-    let rect = press_rect(ui, resp.id, &resp, base);
-    let radius = theme.shape_radius(ShapeRole::ExtraLarge) as f32;
-    let painter = ui.painter();
-
-    painter.rect_filled(rect, radius, p.surface_container_high);
-    painter.rect_stroke(rect, radius, Stroke::new(1.0, with_alpha(p.outline_variant, 110)), StrokeKind::Inside);
-
-    // Аватар и подписи подстраиваются под ширину; длинные имена не заходят на стрелку.
-    let compact = rect.width() < 560.0;
-    let avatar_radius = if compact { 24.0 } else { 28.0 };
-    let avatar_left = if compact { 16.0 } else { 20.0 };
-    let avatar = pos2(rect.left() + avatar_left + avatar_radius, rect.center().y);
-    paint_avatar(ui, theme, avatar, avatar_radius, if compact { 21.0 } else { 24.0 }, name, avatar_image);
-
-    let text_gap = if compact { 12.0 } else { 16.0 };
-    let x = avatar.x + avatar_radius + text_gap;
-    let text_clip = Rect::from_min_max(pos2(x, rect.top()), pos2((rect.right() - 56.0).max(x), rect.bottom()));
-    let text_painter = painter.with_clip_rect(text_clip);
-    text_painter.text(
-        pos2(x, rect.center().y - 11.0),
-        Align2::LEFT_CENTER,
-        name,
-        FontId::proportional(theme.text_size(TextRole::TitleMedium) + 1.0),
-        p.on_surface,
-    );
-    text_painter.text(
-        pos2(x, rect.center().y + 12.0),
-        Align2::LEFT_CENTER,
-        subtitle,
-        FontId::proportional(theme.text_size(TextRole::BodySmall) + 0.5),
-        p.on_surface_variant,
-    );
-    paint_symbol(painter, mi::ICON_CHEVRON_RIGHT, pos2(rect.right() - 26.0, rect.center().y), 24.0, p.on_surface_variant);
-
-    state_layer(ui, theme, painter, &resp, rect, radius);
-    resp.on_hover_cursor(CursorIcon::PointingHand)
 }

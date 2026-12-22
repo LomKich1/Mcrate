@@ -11,6 +11,7 @@ rustc-ice-*.txt
 # Редакторы и ОС
 .vscode/
 .idea/
+.pi/
 .DS_Store
 Thumbs.db
 
@@ -30,3 +31,7 @@ config.local.*
 
 # Граф Graphify (строится в песочнице Claude, в репозиторий не кладём)
 graphify-out/
+
+# Временные файлы планирования (не для репозитория)
+WIDEVINE_PLAN.md
+NUL

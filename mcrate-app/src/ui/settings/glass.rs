@@ -1,218 +1,20 @@
-//! Настройки в Liquid Glass: главный список разделов и подэкраны «Оформление», «Окно», «О приложении».
-//! Здесь же общие для обеих тем блоки выбора оформления: `design_cards`, `glass_options`, `theme_menu`.
+//! Блоки выбора оформления, общие для обеих тем: карточки дизайна, параметры стекла, меню цветовых тем и
+//! предпросмотр палитры. Сами экраны настроек теперь живут в меню (`menu.rs` и `sections.rs`).
 
 use egui::collapsing_header::CollapsingState;
 use egui::{Color32, CornerRadius, CursorIcon, FontId, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
-use crate::app::{McrateApp, View};
 use crate::icons::{self, Icon};
-use crate::platform;
-use crate::settings::{Design, GlassQuality, GraphicsSettings, HomeVisual, PaneFill, ThemePreset, WindowBackdrop};
+use crate::settings::{Design, GlassQuality, GraphicsSettings, ThemePreset};
 use crate::theme::Palette;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
-use crate::ui::components::{back_header, nav_list};
-use crate::ui::layout::{GLASS_SETTINGS_MAX_WIDTH, SETTINGS_CONTENT_MAX_WIDTH, bleed_clip, centered_column, scroll_end_padding};
+use crate::ui::layout::SETTINGS_CONTENT_MAX_WIDTH;
 use crate::ui::metrics::MENU_CORNER;
 use crate::ui::ripple::state_layer;
-use crate::ui::widgets::{ButtonKind, error_banner, pill_button, press_rect};
-
-impl McrateApp {
-    /// Прежний главный экран настроек (Liquid Glass): список разделов. Каждый раздел это отдельный экран
-    /// (`View::Settings*`), переход между ними анимируется так же, как между вкладками меню (ui/transition.rs).
-    pub(super) fn settings_view_glass(&mut self, ui: &mut Ui, theme: &Theme) {
-        centered_column(ui, GLASS_SETTINGS_MAX_WIDTH, |ui| {
-            ui.heading("Настройки");
-            ui.add_space(8.0);
-
-            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_0", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
-                crate::ui::autoscroll::apply_to_area(ui);
-                bleed_clip(ui, self.bleed.below_header());
-                let design = match self.settings.design {
-                    Design::Material3 => "Material 3",
-                    Design::LiquidGlass => "Liquid Glass",
-                };
-                let backdrop = match self.settings.window_backdrop {
-                    WindowBackdrop::Off => "выкл",
-                    WindowBackdrop::Mica => "Mica",
-                    WindowBackdrop::Acrylic => "Acrylic",
-                };
-                let rows = [
-                    (View::SettingsAppearance, "Оформление", format!("{design}, тема «{}»", self.settings.theme.label())),
-                    (View::SettingsWindow, "Окно", format!("Материал окна: {backdrop}")),
-                    (View::SettingsAbout, "О приложении", format!("Версия {}", env!("CARGO_PKG_VERSION"))),
-                ];
-                if let Some(view) = nav_list(ui, theme, &rows, SETTINGS_CONTENT_MAX_WIDTH, true) {
-                    self.view = view;
-                }
-
-                ui.add_space(12.0);
-                let reset_kind = if theme.glass_active() { ButtonKind::Tonal } else { ButtonKind::Outlined };
-                self.reset_all_row(ui, theme, reset_kind);
-                scroll_end_padding(ui, self.bottom_inset);
-            });
-        });
-    }
-
-    /// Подэкран «Оформление» для Liquid Glass (прежний вид): дизайн, параметры стекла, цветовая тема.
-    /// Для Material 3 вместо него работает «Персонализация» (ui/settings/screens.rs).
-    pub(super) fn settings_appearance_glass(&mut self, ui: &mut Ui, theme: &Theme) {
-        let p = &theme.palette;
-        centered_column(ui, GLASS_SETTINGS_MAX_WIDTH, |ui| {
-            if back_header(ui, theme, "Оформление") {
-                self.view = View::Settings;
-            }
-            ui.add_space(4.0);
-
-            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_1", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
-                crate::ui::autoscroll::apply_to_area(ui);
-                bleed_clip(ui, self.bleed.below_header());
-                group_title(ui, theme, "Дизайн");
-                design_cards(ui, theme, &mut self.settings.design);
-
-                ui.add_space(10.0);
-                if self.settings.design == Design::LiquidGlass {
-                    glass_options(ui, theme, &mut self.settings);
-                } else {
-                    ui.label(
-                        RichText::new(
-                            "Блюр и стекло включаются вместе с дизайном Liquid Glass. Material 3 использует плотные поверхности.",
-                        )
-                        .size(12.5)
-                        .color(p.on_surface_variant),
-                    );
-                }
-
-                group_title(ui, theme, "Цветовая тема");
-                theme_menu(ui, theme, &mut self.settings);
-                if self.settings.theme == ThemePreset::Custom {
-                    ui.add_space(10.0);
-                    custom_theme_row(ui, theme, &mut self.settings);
-                }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Готовые темы совпадают с приложением расписания. «Свой цвет» строит палитру из одного цвета.")
-                        .size(12.5)
-                        .color(p.on_surface_variant),
-                );
-
-                group_title(ui, theme, "Главный экран");
-                ui.horizontal(|ui| {
-                    for visual in HomeVisual::ALL {
-                        ui.selectable_value(&mut self.settings.home_visual, visual, visual.label());
-                    }
-                });
-                ui.label(
-                    RichText::new("«Звуковая топография» убирает волну: линии высот в цветах темы занимают весь фон главной и движутся под музыку.")
-                        .size(12.0)
-                        .color(p.on_surface_variant),
-                );
-
-                group_title(ui, theme, "Движение и анимация");
-                ui.checkbox(&mut self.settings.reduce_motion, "Уменьшить анимацию");
-                ui.label(
-                    RichText::new("Отключает непрерывное движение волны и визуализатора, оставляя спокойное статичное состояние.")
-                        .size(12.0)
-                        .color(p.on_surface_variant),
-                );
-
-                group_title(ui, theme, "Предпросмотр палитры");
-                let preview = Palette::from_settings(&self.settings, self.settings.design);
-                palette_preview(ui, theme, &preview);
-                scroll_end_padding(ui, self.bottom_inset);
-            });
-        });
-    }
-
-    /// Подэкран «Окно»: материал окна Windows 11 и диагностика графического API.
-    pub(crate) fn settings_window_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        let p = &theme.palette;
-        centered_column(ui, GLASS_SETTINGS_MAX_WIDTH, |ui| {
-            if back_header(ui, theme, "Окно") {
-                self.view = View::Settings;
-            }
-            ui.add_space(4.0);
-
-            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_2", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
-                crate::ui::autoscroll::apply_to_area(ui);
-                bleed_clip(ui, self.bleed.below_header());
-                group_title(ui, theme, "Материал окна (Windows 11)");
-                ui.add_enabled_ui(platform::BACKDROP_SUPPORTED, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.settings.window_backdrop, WindowBackdrop::Off, "Выкл");
-                        ui.selectable_value(&mut self.settings.window_backdrop, WindowBackdrop::Mica, "Mica");
-                        ui.selectable_value(&mut self.settings.window_backdrop, WindowBackdrop::Acrylic, "Acrylic");
-                    });
-                });
-                group_title(ui, theme, "Фон панели");
-                let material = platform::BACKDROP_SUPPORTED && self.settings.window_backdrop != WindowBackdrop::Off;
-                ui.add_enabled_ui(material, |ui| {
-                    ui.horizontal(|ui| {
-                        for fill in PaneFill::ALL {
-                            ui.selectable_value(&mut self.settings.pane_fill, fill, fill.label());
-                        }
-                    });
-                });
-                let note = if platform::BACKDROP_SUPPORTED {
-                    "Нужна Windows 11 сборки 22621+. Без материала фон панели всегда обычный."
-                } else {
-                    "Недоступно на этой ОС."
-                };
-                ui.label(RichText::new(note).size(12.5).color(p.on_surface_variant));
-                if let Some(err) = &self.backdrop_error {
-                    error_banner(ui, theme, err);
-                }
-                let (diag, ok) = if self.gpu_backend == "Dx12" {
-                    ("Графический API: DX12 (прозрачность окна доступна).".to_string(), true)
-                } else {
-                    (
-                        format!("Графический API: {}. Для Mica/Acrylic нужен DX12 (см. MCRATE_NO_DCOMP в CLAUDE.md).", self.gpu_backend),
-                        !platform::BACKDROP_SUPPORTED,
-                    )
-                };
-                if ok {
-                    ui.label(RichText::new(diag).size(12.5).color(p.on_surface_variant));
-                } else {
-                    error_banner(ui, theme, &diag);
-                }
-                scroll_end_padding(ui, self.bottom_inset);
-            });
-        });
-    }
-
-    /// Подэкран «О приложении»: версия и сведения об окружении.
-    pub(super) fn settings_about_glass(&mut self, ui: &mut Ui, theme: &Theme) {
-        let p = &theme.palette;
-        centered_column(ui, GLASS_SETTINGS_MAX_WIDTH, |ui| {
-            if back_header(ui, theme, "О приложении") {
-                self.view = View::Settings;
-            }
-            ui.add_space(4.0);
-
-            crate::ui::layout::scroll_from_top_on_visit(ui, "settings_glass_3", egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
-                crate::ui::autoscroll::apply_to_area(ui);
-                bleed_clip(ui, self.bleed.below_header());
-                group_title(ui, theme, "Mcrate");
-                ui.label(RichText::new("Музыкальный плеер на Rust и egui.").color(p.on_surface_variant));
-                ui.add_space(12.0);
-                egui::Grid::new("about_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    for (key, value) in [
-                        ("Версия", env!("CARGO_PKG_VERSION").to_string()),
-                        ("Графический API", self.gpu_backend.clone()),
-                        ("Система", std::env::consts::OS.to_string()),
-                    ] {
-                        ui.label(RichText::new(key).color(p.on_surface_variant));
-                        ui.label(value);
-                        ui.end_row();
-                    }
-                });
-                scroll_end_padding(ui, self.bottom_inset);
-            });
-        });
-    }
-}
+use crate::ui::widgets::{ButtonKind, pill_button, press_rect};
 
 /// Компактная M3-проба основных семантических ролей выбранной палитры.
-fn palette_preview(ui: &mut Ui, theme: &Theme, palette: &Palette) {
+pub(super) fn palette_preview(ui: &mut Ui, theme: &Theme, palette: &Palette) {
     let samples = [
         ("Primary", palette.primary, palette.on_primary),
         ("Secondary", palette.secondary_container, palette.on_secondary_container),
@@ -336,7 +138,6 @@ fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, open
 
 const MENU_ROW_H: f32 = 48.0;
 const MENU_BUTTON_H: f32 = 48.0;
-const MENU_MAX_H: f32 = 288.0; // выше этого список прокручивается
 const MENU_MAX_W: f32 = 460.0;
 /// Выбор цветовой темы: кнопка на всю ширину блока с названием текущей темы и «приклеенным»
 /// к ней списком (по образцу ThemeMenuButton из sheduleappreload/SettingsScreen.kt).
@@ -371,15 +172,17 @@ pub(super) fn theme_menu(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
                     .corner_radius(CornerRadius { nw: 0, ne: 0, sw: MENU_CORNER, se: MENU_CORNER })
                     .inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 8 })
             };
+            // Цвета точек берём из кэша: собирать палитру каждой темы на каждом кадре раскрытия было причиной лагов.
+            let swatches = theme_swatches(ui, theme, s);
             menu_frame.show(ui, |ui| {
                 ui.set_width(width - 16.0);
-                egui::ScrollArea::vertical().max_height(MENU_MAX_H).auto_shrink([false, true]).show(ui, |ui| {
-                    for &preset in ThemePreset::ALL.iter() {
-                        if theme_menu_row(ui, theme, s, preset, s.theme == preset) {
-                            picked = Some(preset);
-                        }
+                // Своей прокрутки у списка нет: он раскрывается в потоке страницы, а колесом ведёт страница
+                // (две вложенные области прокрутки двигались бы от одного колеса вместе).
+                for (&preset, &swatch) in ThemePreset::ALL.iter().zip(&swatches) {
+                    if theme_menu_row(ui, theme, swatch, preset, s.theme == preset) {
+                        picked = Some(preset);
                     }
-                });
+                }
             });
         });
         // Выбор применяем после показа списка (внутри замыкания `state` занят) и сворачиваем список.
@@ -417,8 +220,32 @@ fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, wid
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Главные цвета всех тем для точек в списке, по порядку `ThemePreset::ALL`. Собрать палитру дорого, а список
+/// перерисовывается каждый кадр, поэтому результат лежит в памяти egui и пересчитывается только при смене того, от чего
+/// цвета зависят: дизайна, схемы и исходного цвета темы «Свой цвет».
+fn theme_swatches(ui: &Ui, theme: &Theme, s: &GraphicsSettings) -> Vec<Color32> {
+    #[derive(Clone)]
+    struct Cache {
+        key: (Design, bool, [u8; 3]),
+        colors: Vec<Color32>,
+    }
+    let key = (theme.design(), s.dark, s.accent);
+    let id = ui.make_persistent_id("theme_swatches");
+    if let Some(cached) = ui.ctx().data_mut(|d| d.get_temp::<Cache>(id)) {
+        if cached.key == key {
+            return cached.colors;
+        }
+    }
+    let colors: Vec<Color32> = ThemePreset::ALL
+        .iter()
+        .map(|&preset| Palette::from_settings(&GraphicsSettings { theme: preset, ..s.clone() }, key.0).primary)
+        .collect();
+    ui.ctx().data_mut(|d| d.insert_temp(id, Cache { key, colors: colors.clone() }));
+    colors
+}
+
 /// Строка списка: цветная точка темы, название, галочка у выбранной. Возвращает `true` по клику.
-fn theme_menu_row(ui: &mut Ui, theme: &Theme, s: &GraphicsSettings, preset: ThemePreset, selected: bool) -> bool {
+fn theme_menu_row(ui: &mut Ui, theme: &Theme, swatch: Color32, preset: ThemePreset, selected: bool) -> bool {
     let (base_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), MENU_ROW_H), Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
@@ -436,8 +263,6 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, s: &GraphicsSettings, preset: Them
         state_layer(ui, theme, painter, &resp, rect, row_radius);
     }
     // Точка показывает главный цвет самой темы (а не текущей), так темы легко различать.
-    let swatch_settings = GraphicsSettings { theme: preset, ..s.clone() };
-    let swatch = Palette::from_settings(&swatch_settings, theme.design()).primary;
     let dot = pos2(rect.left() + 20.0, rect.center().y);
     painter.circle_filled(dot, 8.0, swatch);
     if !theme.glass_active() {
@@ -457,15 +282,8 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, s: &GraphicsSettings, preset: Them
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-pub(super) fn group_title(ui: &mut Ui, theme: &Theme, text: &str) {
-    ui.add_space(14.0);
-    let size = if theme.glass_active() { 18.0 } else { theme.text_size(TextRole::TitleLarge) };
-    ui.label(RichText::new(text).size(size).strong());
-    ui.add_space(4.0);
-}
-
 /// Ряд «Светлая / Тёмная / Цвет» для темы «Свой цвет».
-fn custom_theme_row(ui: &mut Ui, theme: &Theme, settings: &mut GraphicsSettings) {
+pub(super) fn custom_theme_row(ui: &mut Ui, theme: &Theme, settings: &mut GraphicsSettings) {
     ui.horizontal(|ui| {
         let dark = settings.dark;
         let kind = |on: bool| {

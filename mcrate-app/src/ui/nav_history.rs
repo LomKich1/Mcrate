@@ -66,8 +66,7 @@ impl Place {
     }
 
     /// Куда ведёт стрелка «назад» в шапке этого экрана и кнопка мыши «назад».
-    /// Подэкран настроек поднимается в настройки, подэкран библиотеки в «Библиотеку», плейлист в «Плейлисты»,
-    /// раздел верхнего уровня на главный. Автор, альбом и «Сейчас играет» открываются откуда угодно, поэтому
+    /// Свои списки и плейлист поднимаются на главный. Автор, альбом и «Сейчас играет» открываются откуда угодно, поэтому
     /// возвращают туда, откуда пришли (`NavHistory::go_up`), а при пустой истории: автор на главный, альбом в
     /// главный, «Сейчас играет» на главный.
     pub(crate) fn up(&self) -> Up {
@@ -76,22 +75,7 @@ impl Place {
             View::NowPlaying | View::Artist => return Up::CameFrom(Place::at(View::Home)),
             View::TrackCollection => return Up::CameFrom(Place::at(View::Home)),
             // Экрана «Библиотека» нет: свои списки открываются из левой панели и ведут «назад» на главную.
-            View::Settings | View::CollectionLiked | View::CollectionDownloaded | View::Library | View::CollectionPlaylist => View::Home,
-            View::SettingsAppearance
-            | View::SettingsWindow
-            | View::SettingsAbout
-            | View::SettingsProfile
-            | View::SettingsLanguage
-            | View::SettingsPlayback
-            | View::SettingsPrivacy
-            | View::SettingsIntegrations
-            | View::SettingsStorage
-            | View::SettingsAiMemory
-            | View::SettingsSessions
-            | View::SettingsSubscription
-            | View::SettingsFamily
-            | View::SettingsSupport
-            | View::SettingsPerformance => View::Settings,
+            View::CollectionLiked | View::CollectionDownloaded | View::Library | View::CollectionPlaylist => View::Home,
         };
         Up::To(Place::at(view))
     }
@@ -211,45 +195,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_subpage_goes_up_to_settings_then_home() {
-        // Заход «Настройки → Производительность»: «назад» возвращает в настройки, а не на главную.
-        let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Settings));
-        h.observe(at(View::SettingsPerformance));
-        assert!(h.go_up(alive) == Some(at(View::Settings)));
-        assert!(h.go_up(alive) == Some(at(View::Home)));
-        assert!(h.go_up(alive).is_none(), "с главного идти некуда");
-    }
-
-    #[test]
-    fn every_settings_subpage_goes_to_settings() {
-        for view in [
-            View::SettingsAppearance,
-            View::SettingsWindow,
-            View::SettingsAbout,
-            View::SettingsProfile,
-            View::SettingsLanguage,
-            View::SettingsPlayback,
-            View::SettingsPrivacy,
-            View::SettingsIntegrations,
-            View::SettingsStorage,
-            View::SettingsAiMemory,
-            View::SettingsSessions,
-            View::SettingsSubscription,
-            View::SettingsFamily,
-            View::SettingsSupport,
-            View::SettingsPerformance,
-        ] {
-            assert!(at(view).parent() == Some(at(View::Settings)), "родитель подэкрана настроек");
-        }
-    }
-
-    #[test]
     fn own_lists_go_up_to_home() {
         for view in [View::CollectionLiked, View::CollectionDownloaded, View::Library, View::CollectionPlaylist] {
             assert!(at(view).parent() == Some(at(View::Home)));
         }
-        assert!(at(View::Settings).parent() == Some(at(View::Home)));
     }
 
     #[test]
@@ -264,8 +213,6 @@ mod tests {
     #[test]
     fn up_works_even_if_the_parent_is_not_in_history() {
         // Приложение могло стартовать не с главной, а подэкран мог открыться «с потолка» (перетаскивание файлов).
-        let mut h = NavHistory::new(at(View::SettingsPerformance));
-        assert!(h.go_up(alive) == Some(at(View::Settings)));
         let mut h = NavHistory::new(at(View::Library));
         assert!(h.go_up(alive) == Some(at(View::Home)));
     }
@@ -273,24 +220,24 @@ mod tests {
     #[test]
     fn forward_returns_to_where_we_left() {
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Settings));
-        h.observe(at(View::SettingsPerformance));
+        h.observe(at(View::Library));
+        h.observe(at(View::NowPlaying));
         h.go_up(alive);
-        assert!(h.forward(alive) == Some(at(View::SettingsPerformance)));
+        assert!(h.forward(alive) == Some(at(View::NowPlaying)));
         assert!(h.forward(alive).is_none());
         // После «вперёд» настройки снова позади: «назад» вернёт в них.
-        assert!(h.go_up(alive) == Some(at(View::Settings)));
+        assert!(h.go_up(alive) == Some(at(View::Library)));
     }
 
     #[test]
     fn forward_walks_back_down_the_whole_way() {
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Settings));
-        h.observe(at(View::SettingsPerformance));
+        h.observe(at(View::Library));
+        h.observe(at(View::NowPlaying));
         h.go_up(alive);
         h.go_up(alive);
-        assert!(h.forward(alive) == Some(at(View::Settings)));
-        assert!(h.forward(alive) == Some(at(View::SettingsPerformance)));
+        assert!(h.forward(alive) == Some(at(View::Library)));
+        assert!(h.forward(alive) == Some(at(View::NowPlaying)));
         assert!(h.forward(alive).is_none());
     }
 
@@ -308,7 +255,7 @@ mod tests {
         let mut h = NavHistory::new(at(View::Home));
         h.observe(at(View::CollectionLiked));
         h.go_up(alive);
-        h.observe(at(View::Settings));
+        h.observe(at(View::Library));
         assert!(h.forward(alive).is_none());
     }
 
@@ -316,19 +263,19 @@ mod tests {
     fn going_up_is_not_recorded_as_new_navigation() {
         // После `go_up` приложение ставит `view` на родителя, и следующий `observe` видит то же место.
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Settings));
-        h.observe(at(View::SettingsPerformance));
+        h.observe(at(View::Library));
+        h.observe(at(View::NowPlaying));
         let target = h.go_up(alive).unwrap();
         h.observe(target);
-        assert!(h.forward(alive) == Some(at(View::SettingsPerformance)), "«вперёд» не должен пропасть");
+        assert!(h.forward(alive) == Some(at(View::NowPlaying)), "«вперёд» не должен пропасть");
     }
 
     #[test]
     fn now_playing_closes_to_the_screen_under_it() {
         let mut h = NavHistory::new(at(View::Home));
-        h.observe(at(View::Settings));
+        h.observe(at(View::Library));
         h.observe(at(View::NowPlaying));
-        assert!(h.go_up(alive) == Some(at(View::Settings)));
+        assert!(h.go_up(alive) == Some(at(View::Library)));
         assert!(h.forward(alive) == Some(at(View::NowPlaying)), "«вперёд» открывает его снова");
     }
 

@@ -1,4 +1,4 @@
-//! Экран «Профиль» (Material 3): крупная аватарка, имя, три кнопки действий и карточка со сведениями.
+//! Раздел «Профиль» меню настроек: крупная аватарка, имя, три кнопки действий и карточка со сведениями.
 //!
 //! Профиль только локальный: учётных записей в приложении нет, всё хранится на этом компьютере (`mcrate_core::Profile`,
 //! аватарка обрабатывается в `mcrate_providers::avatar`). Здесь только вид и выбор файла, логики данных нет.
@@ -14,8 +14,8 @@ use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use mcrate_core::NICKNAME_MAX_CHARS;
 
-use super::controls::{paint_avatar, paint_symbol};
-use super::main::local_user_name;
+use super::controls::{Row, Trailing, paint_avatar, paint_symbol, settings_group};
+use super::local_user_name;
 use crate::account::AccountState;
 use crate::app::McrateApp;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -72,52 +72,66 @@ fn format_date((year, month, day): (i32, u32, u32)) -> String {
 }
 
 impl McrateApp {
-    /// «Профиль»: аватарка и имя, кнопки действий, карточка сведений.
-    pub(crate) fn settings_profile_view(&mut self, ui: &mut Ui, theme: &Theme) {
+    /// «Профиль»: аватарка и имя, кнопки действий, карточка сведений. В Liquid Glass кнопки и сведения это
+    /// обычные списки строк, в Material 3 плашки с крупными значками.
+    pub(super) fn settings_profile_content(&mut self, ui: &mut Ui, theme: &Theme) {
         // Пока строка есть в памяти egui, окно ввода никнейма открыто; в ней же лежит текст поля.
         let dialog_id = egui::Id::unique("profile_nickname_dialog");
-        self.settings_page(ui, theme, "Профиль", |app, ui| {
-            let name = app.ctl.profile.display_name(local_user_name()).to_string();
-            let has_nickname = app.ctl.profile.nickname().is_some();
-            let has_avatar = app.ctl.avatar().is_some();
-            let busy = app.ctl.avatar_busy();
+        let app = self;
+        let apple = theme.glass_active();
+        let name = app.ctl.profile.display_name(local_user_name()).to_string();
+        let has_nickname = app.ctl.profile.nickname().is_some();
+        let has_avatar = app.ctl.avatar().is_some();
+        let busy = app.ctl.avatar_busy();
 
-            profile_hero(ui, theme, &name, app);
+        profile_hero(ui, theme, &name, app);
 
-            if let Some(err) = app.ctl.avatar_error().map(str::to_owned) {
-                ui.add_space(8.0);
-                error_banner(ui, theme, &err);
-            }
+        if let Some(err) = app.ctl.avatar_error().map(str::to_owned) {
+            ui.add_space(8.0);
+            error_banner(ui, theme, &err);
+        }
 
-            // Пока картинка обрабатывается, выбрать другую нельзя: две обработки сразу не нужны.
-            let buttons = [
-                ActionButton {
-                    icon: mi::ICON_ADD_A_PHOTO, label: if busy { "Обработка…" } else { "Выбрать фото" }, enabled: !busy
-                },
-                ActionButton { icon: mi::ICON_EDIT, label: "Изменить", enabled: true },
-                ActionButton { icon: mi::ICON_DELETE, label: "Убрать фото", enabled: has_avatar && !busy },
-            ];
-            ui.add_space(20.0);
-            let mut chosen = action_row(ui, theme, &buttons).map(|i| [Action::PickAvatar, Action::Nickname, Action::RemoveAvatar][i]);
+        // Пока картинка обрабатывается, выбрать другую нельзя: две обработки сразу не нужны.
+        let buttons = [
+            ActionButton {
+                icon: mi::ICON_ADD_A_PHOTO, label: if busy { "Обработка…" } else { "Выбрать фото" }, enabled: !busy
+            },
+            ActionButton { icon: mi::ICON_EDIT, label: "Изменить", enabled: true },
+            ActionButton { icon: mi::ICON_DELETE, label: "Убрать фото", enabled: has_avatar && !busy },
+        ];
+        let actions = [Action::PickAvatar, Action::Nickname, Action::RemoveAvatar];
+        ui.add_space(20.0);
+        let pressed = if apple { action_list(ui, theme, &buttons) } else { action_row(ui, theme, &buttons) };
+        let mut chosen = pressed.map(|i| actions[i]);
 
-            ui.add_space(16.0);
-            let created = format_date(app.ctl.profile.created_date());
+        ui.add_space(16.0);
+        let created = format_date(app.ctl.profile.created_date());
+        if apple {
+            let rows =
+                vec![Row::plain("Никнейм", Trailing::Label(name.clone())), Row::plain("Профиль создан", Trailing::Label(created.clone()))];
+            settings_group(ui, theme, "profile_info", rows);
+        } else {
             info_rows(ui, theme, &[(&name, "Никнейм"), (&created, "Профиль создан")]);
+        }
 
-            if has_nickname {
-                ui.add_space(10.0);
-                let reset =
-                    ActionButton { icon: mi::ICON_RESTART_ALT, label: "Вернуть имя по умолчанию", enabled: true };
-                if wide_action(ui, theme, "profile_reset_name", &reset) {
-                    chosen = Some(Action::ResetNickname);
-                }
+        if has_nickname {
+            ui.add_space(10.0);
+            let reset = ActionButton { icon: mi::ICON_RESTART_ALT, label: "Вернуть имя по умолчанию", enabled: true };
+            let clicked = if apple {
+                let rows = vec![Row::new(reset.icon, reset.label, Trailing::Action)];
+                settings_group(ui, theme, "profile_reset_name", rows).is_some()
+            } else {
+                wide_action(ui, theme, "profile_reset_name", &reset)
+            };
+            if clicked {
+                chosen = Some(Action::ResetNickname);
             }
+        }
 
-            if let Some(action) = chosen {
-                app.run_profile_action(ui.ctx(), action, dialog_id);
-            }
-            app.nickname_dialog(ui.ctx(), theme, dialog_id);
-        });
+        if let Some(action) = chosen {
+            app.run_profile_action(ui.ctx(), action, dialog_id);
+        }
+        app.nickname_dialog(ui.ctx(), theme, dialog_id);
     }
 
     /// Выполняет действие нажатой кнопки.
@@ -205,6 +219,16 @@ fn action_row(ui: &mut Ui, theme: &Theme, buttons: &[ActionButton]) -> Option<us
     clicked
 }
 
+/// Те же кнопки списком строк (Liquid Glass). Недоступная кнопка показана со знаком «—» и не нажимается.
+/// Возвращает номер нажатой.
+fn action_list(ui: &mut Ui, theme: &Theme, buttons: &[ActionButton]) -> Option<usize> {
+    let rows = buttons
+        .iter()
+        .map(|b| Row::new(b.icon, b.label, if b.enabled { Trailing::Chevron } else { Trailing::Label("—".into()) }))
+        .collect();
+    settings_group(ui, theme, "profile_actions", rows).filter(|&i| buttons[i].enabled)
+}
+
 /// Кнопка на всю ширину: значок слева, подпись рядом. Возвращает `true`, если нажали.
 fn wide_action(ui: &mut Ui, theme: &Theme, id: &str, button: &ActionButton) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), WIDE_ACTION_H), Sense::hover());
@@ -282,7 +306,12 @@ fn info_rows(ui: &mut Ui, theme: &Theme, rows: &[(&str, &str)]) {
             let top = rect.center().y - (value_galley.size().y + INFO_TEXT_GAP + label_galley.size().y) * 0.5;
             let label_y = top + value_galley.size().y + INFO_TEXT_GAP;
             // Сведения можно выделять и копировать мышью (`widgets/selectable.rs`).
-            let value = SelectableText { id: Id::unique(("profile_info_value", index)), pos: pos2(rect.left() + INFO_PAD_X, top), color: p.on_surface, clip };
+            let value = SelectableText {
+                id: Id::unique(("profile_info_value", index)),
+                pos: pos2(rect.left() + INFO_PAD_X, top),
+                color: p.on_surface,
+                clip,
+            };
             selectable_galley(ui, value, value_galley);
             let label = SelectableText {
                 id: Id::unique(("profile_info_label", index)),

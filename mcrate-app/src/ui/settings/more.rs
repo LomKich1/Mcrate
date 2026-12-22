@@ -1,21 +1,19 @@
-//! Остальные подэкраны настроек в Material 3: «Язык», «Производительность», «Интеграции»,
-//! «Хранилище и кеш», «О приложении», «Поддержка» и экраны-«скоро» (профиль, сессии, подписка,
-//! семья, AI-память: им нужен сервер, а проект «только клиент», поэтому это только вид).
-//! Экран «Профиль» теперь настоящий, он в `profile.rs`.
+//! Разделы меню настроек: «Общее» (язык, уведомления, сброс), «Производительность», «Интеграции»,
+//! «Хранилище и кеш», «Аккаунт» (сессии, подписка, семья и AI-память: им нужен сервер, а проект «только клиент»,
+//! поэтому это только место под них) и «О приложении» вместе с «Поддержкой». Раздел «Профиль» в `profile.rs`.
 
-use egui::{ScrollArea, Ui, vec2};
+use egui::Ui;
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 
-use super::controls::{Chip, Choice, Row, Trailing, group_label, hint_text, paint_symbol, settings_card, settings_group};
-use crate::app::{McrateApp, View};
+use super::controls::{Chip, Choice, Row, Trailing, group_label, hint_text, settings_group};
+use crate::account::{AccountState, Service};
+use crate::app::McrateApp;
 use crate::platform;
 use crate::settings::{GlassQuality, GraphicsSettings, Language, PaneFill, WindowBackdrop};
-use crate::theme::{TextRole, Theme};
-use crate::account::{AccountState, Service};
-use crate::ui::components::{ConfirmDialog, DialogChoice, TokenDialog, back_header, confirm_dialog, token_dialog};
-use crate::ui::layout::{centered_column, pane_scroll, responsive_column, scroll_end_padding};
-use crate::ui::widgets::error_banner;
+use crate::theme::Theme;
+use crate::ui::components::{ConfirmDialog, DialogChoice, TokenDialog, confirm_dialog, token_dialog};
+use crate::ui::widgets::{ButtonKind, error_banner};
 
 /// Строка «Фон панели»: варианты кроме обычного доступны только с включённым материалом окна.
 fn pane_fill_group(ui: &mut Ui, theme: &Theme, settings: &mut GraphicsSettings) {
@@ -69,9 +67,9 @@ enum AccountDialog {
     SignOut,
 }
 
-/// Какой экран-«скоро» показать.
+/// Какая строка-«скоро» показана в разделе «Аккаунт».
 #[derive(Clone, Copy)]
-pub(crate) enum SoonKind {
+pub(super) enum SoonKind {
     AiMemory,
     Sessions,
     Subscription,
@@ -79,21 +77,24 @@ pub(crate) enum SoonKind {
 }
 
 impl SoonKind {
+    /// Разделы в том порядке, в каком они стоят в «Аккаунте».
+    pub(super) const ALL: [SoonKind; 4] = [Self::AiMemory, Self::Sessions, Self::Subscription, Self::Family];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::AiMemory => "Музыкальная AI-память",
+            Self::Sessions => "Сессии",
+            Self::Subscription => "Подписка",
+            Self::Family => "Управление семьёй",
+        }
+    }
+
     fn icon(self) -> MaterialIcon {
         match self {
             Self::AiMemory => mi::ICON_AUTO_AWESOME,
             Self::Sessions => mi::ICON_SHIELD,
             Self::Subscription => mi::ICON_WORKSPACE_PREMIUM,
             Self::Family => mi::ICON_GROUP,
-        }
-    }
-
-    fn text(self) -> &'static str {
-        match self {
-            Self::AiMemory => "Музыкальная память запоминает вкусы и подбирает музыку. Ей нужен сервер, которого у Mcrate пока нет.",
-            Self::Sessions => "Здесь будут устройства, на которых выполнен вход. Входа в аккаунт пока нет.",
-            Self::Subscription => "Подписка не нужна: Mcrate бесплатный клиент без сервера.",
-            Self::Family => "Семейный доступ появится вместе с аккаунтами.",
         }
     }
 }
@@ -112,139 +113,116 @@ fn format_size(bytes: u64) -> String {
 }
 
 impl McrateApp {
-    /// Общий каркас подэкрана: шапка «назад», прокрутка, ограничение ширины.
-    pub(super) fn settings_page(&mut self, ui: &mut Ui, theme: &Theme, title: &str, body: impl FnOnce(&mut Self, &mut Ui)) {
-        centered_column(ui, f32::INFINITY, |ui| {
-            responsive_column(ui, |ui| {
-                if back_header(ui, theme, title) {
-                    self.view = View::Settings;
-                }
-            });
-            pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
-                area.show(ui, |ui| {
-                    responsive_column(ui, |ui| {
-                        body(self, ui);
-                        scroll_end_padding(ui, self.bottom_inset);
-                    });
-                })
-            });
-        });
-    }
+    /// «Общее»: язык, уведомления, обновления и полный сброс.
+    pub(super) fn settings_general_content(&mut self, ui: &mut Ui, theme: &Theme) {
+        group_label(ui, theme, "Язык интерфейса");
+        let langs = [Language::Russian, Language::English];
+        let mut idx = langs.iter().position(|l| *l == self.prefs.language).unwrap_or(0);
+        let chips = langs.iter().map(|l| Chip::new(l.label())).collect();
+        settings_group(ui, theme, "language", vec![Row::plain("", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }))]);
+        self.prefs.language = langs[idx];
 
-    /// «Язык»: выбор сохраняется, но переводов строк в приложении нет.
-    pub(crate) fn settings_language_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        self.settings_page(ui, theme, "Язык", |app, ui| {
-            group_label(ui, theme, "Язык интерфейса");
-            let langs = [Language::Russian, Language::English];
-            let mut idx = langs.iter().position(|l| *l == app.prefs.language).unwrap_or(0);
-            let chips = langs.iter().map(|l| Chip::new(l.label())).collect();
-            settings_group(
-                ui,
-                theme,
-                "language",
-                vec![Row::plain("", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }))],
-            );
-            app.prefs.language = langs[idx];
-            hint_text(ui, theme, "Переводов строк в приложении пока нет: выбор сохраняется, а тексты экранов остаются русскими.");
-        });
+        group_label(ui, theme, "Уведомления и обновления");
+        let rows = vec![
+            Row::new(mi::ICON_NOTIFICATIONS, "Уведомления", Trailing::Switch(&mut self.prefs.notifications)),
+            Row::new(mi::ICON_DOWNLOAD, "Автоматически скачивать обновления", Trailing::Switch(&mut self.prefs.auto_update)),
+        ];
+        settings_group(ui, theme, "general_switches", rows);
+
+        ui.add_space(24.0);
+        let reset_kind = if theme.glass_active() { ButtonKind::Tonal } else { ButtonKind::Outlined };
+        self.reset_all_row(ui, theme, reset_kind);
     }
 
     /// «Производительность»: материал окна, качество стекла, графический API.
-    pub(crate) fn settings_performance_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        self.settings_page(ui, theme, "Производительность", |app, ui| {
-            group_label(ui, theme, "Окно");
-            let backdrops = [(WindowBackdrop::Off, "Выкл"), (WindowBackdrop::Mica, "Mica"), (WindowBackdrop::Acrylic, "Acrylic")];
-            let mut idx = backdrops.iter().position(|(b, _)| *b == app.settings.window_backdrop).unwrap_or(0);
-            let supported = platform::BACKDROP_SUPPORTED;
-            let chips = backdrops.iter().enumerate().map(|(i, (_, l))| if i == 0 || supported { Chip::new(l) } else { Chip::locked(l) }).collect();
-            settings_group(
-                ui,
-                theme,
-                "backdrop",
-                vec![Row::new(mi::ICON_WINDOW, "Материал окна", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }))],
-            );
-            app.settings.window_backdrop = backdrops[idx].0;
-            pane_fill_group(ui, theme, &mut app.settings);
+    pub(super) fn settings_performance_content(&mut self, ui: &mut Ui, theme: &Theme) {
+        let app = self;
+        group_label(ui, theme, "Окно");
+        let backdrops = [(WindowBackdrop::Off, "Выкл"), (WindowBackdrop::Mica, "Mica"), (WindowBackdrop::Acrylic, "Acrylic")];
+        let mut idx = backdrops.iter().position(|(b, _)| *b == app.settings.window_backdrop).unwrap_or(0);
+        let supported = platform::BACKDROP_SUPPORTED;
+        let chips =
+            backdrops.iter().enumerate().map(|(i, (_, l))| if i == 0 || supported { Chip::new(l) } else { Chip::locked(l) }).collect();
+        settings_group(
+            ui,
+            theme,
+            "backdrop",
+            vec![Row::new(mi::ICON_WINDOW, "Материал окна", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }))],
+        );
+        app.settings.window_backdrop = backdrops[idx].0;
+        pane_fill_group(ui, theme, &mut app.settings);
+        if !supported {
+            hint_text(ui, theme, "Материал окна доступен только в Windows 11.");
+        }
+        if let Some(err) = &app.backdrop_error {
+            ui.add_space(8.0);
+            error_banner(ui, theme, err);
+        }
+
+        group_label(ui, theme, "Графика");
+        let qualities = GlassQuality::ALL;
+        let mut q_idx = qualities.iter().position(|q| *q == app.settings.glass_quality).unwrap_or(1);
+        let chips = qualities.iter().map(|q| Chip::new(q.label())).collect();
+        settings_group(
+            ui,
+            theme,
+            "glass_quality",
+            vec![
+                Row::new(mi::ICON_SPEED, "Качество стекла", Trailing::Choice(Choice { chips, selected: &mut q_idx, stretch: true })),
+                Row::new(mi::ICON_MEMORY, "Графический API", Trailing::Label(app.gpu_backend.clone())),
+            ],
+        );
+        app.settings.glass_quality = qualities[q_idx];
+        if app.gpu_backend != "Dx12" {
             hint_text(
                 ui,
                 theme,
-                if supported {
-                    "Нужна Windows 11 сборки 22621+. Без материала фон панели всегда обычный."
-                } else {
-                    "Материал окна доступен только в Windows 11."
-                },
+                &format!("Графический API: {}. Для Mica/Acrylic нужен DX12 (см. MCRATE_NO_DCOMP в CLAUDE.md).", app.gpu_backend),
             );
-            if let Some(err) = &app.backdrop_error {
-                ui.add_space(8.0);
-                error_banner(ui, theme, err);
-            }
-
-            group_label(ui, theme, "Графика");
-            let qualities = GlassQuality::ALL;
-            let mut q_idx = qualities.iter().position(|q| *q == app.settings.glass_quality).unwrap_or(1);
-            let chips = qualities.iter().map(|q| Chip::new(q.label())).collect();
-            settings_group(
-                ui,
-                theme,
-                "glass_quality",
-                vec![
-                    Row::new(mi::ICON_SPEED, "Качество стекла", Trailing::Choice(Choice { chips, selected: &mut q_idx, stretch: true })),
-                    Row::new(mi::ICON_MEMORY, "Графический API", Trailing::Label(app.gpu_backend.clone())),
-                ],
-            );
-            app.settings.glass_quality = qualities[q_idx];
-            let note = if app.gpu_backend == "Dx12" {
-                "Качество стекла действует в дизайне Liquid Glass: на слабой видеокарте выберите «Быстро». DX12 работает, прозрачность окна доступна.".to_string()
-            } else {
-                format!("Графический API: {}. Для Mica/Acrylic нужен DX12 (см. MCRATE_NO_DCOMP в CLAUDE.md).", app.gpu_backend)
-            };
-            hint_text(ui, theme, &note);
-        });
+        }
     }
 
     /// «Интеграции»: какие источники музыки доступны. Нажатие на SoundCloud открывает окно входа (ввод токена)
     /// или, если вход уже есть, окно выхода.
-    pub(crate) fn settings_integrations_view(&mut self, ui: &mut Ui, theme: &Theme) {
+    pub(super) fn settings_integrations_content(&mut self, ui: &mut Ui, theme: &Theme) {
         let dialog_id = egui::Id::unique("soundcloud_account_dialog");
         let yt_dialog_id = egui::Id::unique("youtube_account_dialog");
         let client_id_dialog_id = egui::Id::unique("soundcloud_client_id_dialog");
-        self.settings_page(ui, theme, "Интеграции", |app, ui| {
-            group_label(ui, theme, "Источники музыки");
-            let soundcloud_value = account_value(app.ctl.soundcloud_state());
-            let youtube_value = account_value(app.ctl.youtube_state());
-            let client_id_value = (if app.ctl.soundcloud_has_own_client_id() { "Свой" } else { "Авто" }).to_string();
-            let rows = vec![
-                Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
-                Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
-                Row::new(mi::ICON_LIBRARY_MUSIC, "VK Музыка", Trailing::Label("Скоро".into())),
-                Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value)),
-                // Строка последняя: номера строк выше (1 и 3) не сдвигаются.
-                Row::new(mi::ICON_LOCK, "Ключ SoundCloud (client_id)", Trailing::Value(client_id_value)),
-            ];
-            let clicked = settings_group(ui, theme, "integrations", rows);
-            // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
-            for (row, service, id) in [(1, Service::SoundCloud, dialog_id), (3, Service::YoutubeMusic, yt_dialog_id)] {
-                if clicked == Some(row) {
-                    let signed_in = matches!(app.account_state(service), AccountState::SignedIn { .. });
-                    let mode = if signed_in { AccountDialog::SignOut } else { AccountDialog::Token };
-                    ui.ctx().data_mut(|d| d.insert_temp(id, mode));
-                }
+        let app = self;
+        group_label(ui, theme, "Источники музыки");
+        let soundcloud_value = account_value(app.ctl.soundcloud_state());
+        let youtube_value = account_value(app.ctl.youtube_state());
+        let client_id_value = (if app.ctl.soundcloud_has_own_client_id() { "Свой" } else { "Авто" }).to_string();
+        let rows = vec![
+            Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
+            Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
+            Row::new(mi::ICON_LIBRARY_MUSIC, "VK Музыка", Trailing::Label("Скоро".into())),
+            Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value)),
+            // Строка последняя: номера строк выше (1 и 3) не сдвигаются.
+            Row::new(mi::ICON_LOCK, "Ключ SoundCloud (client_id)", Trailing::Value(client_id_value)),
+        ];
+        let clicked = settings_group(ui, theme, "integrations", rows);
+        // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
+        for (row, service, id) in [(1, Service::SoundCloud, dialog_id), (3, Service::YoutubeMusic, yt_dialog_id)] {
+            if clicked == Some(row) {
+                let signed_in = matches!(app.account_state(service), AccountState::SignedIn { .. });
+                let mode = if signed_in { AccountDialog::SignOut } else { AccountDialog::Token };
+                ui.ctx().data_mut(|d| d.insert_temp(id, mode));
             }
-            if clicked == Some(4) {
-                let mode = if app.ctl.soundcloud_has_own_client_id() { AccountDialog::SignOut } else { AccountDialog::Token };
-                ui.ctx().data_mut(|d| d.insert_temp(client_id_dialog_id, mode));
+        }
+        if clicked == Some(4) {
+            let mode = if app.ctl.soundcloud_has_own_client_id() { AccountDialog::SignOut } else { AccountDialog::Token };
+            ui.ctx().data_mut(|d| d.insert_temp(client_id_dialog_id, mode));
+        }
+        for service in [Service::SoundCloud, Service::YoutubeMusic] {
+            if let Some(notice) = app.account_notice(service) {
+                ui.add_space(8.0);
+                error_banner(ui, theme, &notice);
             }
-            hint_text(ui, theme, "Музыка из SoundCloud и YouTube Music ищется на главной вместе со своими файлами. После входа лайки и плейлисты сервиса синхронизируются. Свой client_id нужен, если встроенный ключ не открывает какие-то треки.");
-            for service in [Service::SoundCloud, Service::YoutubeMusic] {
-                if let Some(notice) = app.account_notice(service) {
-                    ui.add_space(8.0);
-                    error_banner(ui, theme, &notice);
-                }
-            }
-            app.account_dialog(ui.ctx(), theme, dialog_id, Service::SoundCloud);
-            app.account_dialog(ui.ctx(), theme, yt_dialog_id, Service::YoutubeMusic);
-            app.client_id_dialog(ui.ctx(), theme, client_id_dialog_id);
-        });
+        }
+        app.account_dialog(ui.ctx(), theme, dialog_id, Service::SoundCloud);
+        app.account_dialog(ui.ctx(), theme, yt_dialog_id, Service::YoutubeMusic);
+        app.client_id_dialog(ui.ctx(), theme, client_id_dialog_id);
     }
 
     /// Окно своего client_id SoundCloud: ввод ключа (`Token`) или возврат к автоматическому (`SignOut`).
@@ -267,7 +245,15 @@ impl McrateApp {
                 let instructions = "Вставьте свой client_id SoundCloud: ровно 32 латинские буквы и цифры. Он хранится только в хранилище \
                     паролей Windows и используется вместо ключа, который Mcrate берёт с сайта. Ключи, выданные другим приложениям, \
                     вставлять не нужно: они не ваши.";
-                let spec = TokenDialog { key: "soundcloud_client_id", title: "Свой client_id", instructions, hint: "client_id", error: error.as_deref(), busy: false, confirm_label: "Сохранить" };
+                let spec = TokenDialog {
+                    key: "soundcloud_client_id",
+                    title: "Свой client_id",
+                    instructions,
+                    hint: "client_id",
+                    error: error.as_deref(),
+                    busy: false,
+                    confirm_label: "Сохранить",
+                };
                 match token_dialog(ctx, theme, &spec, &mut text) {
                     Some(DialogChoice::Confirm) => match self.ctl.soundcloud_set_client_id(&text) {
                         Ok(()) => close(ctx),
@@ -283,7 +269,12 @@ impl McrateApp {
                 }
             }
             AccountDialog::SignOut => {
-                let spec = ConfirmDialog { key: "soundcloud_client_id_reset", title: "Вернуть автоматический ключ?", text: "Свой client_id будет удалён с этого компьютера, Mcrate снова станет брать ключ с сайта SoundCloud.", confirm_label: "Вернуть" };
+                let spec = ConfirmDialog {
+                    key: "soundcloud_client_id_reset",
+                    title: "Вернуть автоматический ключ?",
+                    text: "Свой client_id будет удалён с этого компьютера, Mcrate снова станет брать ключ с сайта SoundCloud.",
+                    confirm_label: "Вернуть",
+                };
                 match confirm_dialog(ctx, theme, &spec) {
                     Some(DialogChoice::Confirm) => {
                         let _ = self.ctl.soundcloud_clear_client_id();
@@ -366,7 +357,12 @@ impl McrateApp {
                 let who = who.map_or_else(|| "под сохранённым токеном".to_string(), |n| format!("как {n}"));
                 let text = format!("Вы вошли {who}. После выхода токен будет удалён с этого компьютера.");
                 let title = format!("Выйти из {name}?");
-                let spec = ConfirmDialog { key: if service == Service::SoundCloud { "soundcloud_sign_out" } else { "youtube_sign_out" }, title: &title, text: &text, confirm_label: "Выйти" };
+                let spec = ConfirmDialog {
+                    key: if service == Service::SoundCloud { "soundcloud_sign_out" } else { "youtube_sign_out" },
+                    title: &title,
+                    text: &text,
+                    confirm_label: "Выйти",
+                };
                 match confirm_dialog(ctx, theme, &spec) {
                     Some(DialogChoice::Confirm) => {
                         match service {
@@ -385,35 +381,29 @@ impl McrateApp {
     /// «Хранилище и кеш»: где лежит кэш онлайн-треков и сколько он занимает. Данные даёт движок
     /// (`Controller::cache_info`), сам экран диск не читает. Строка «Очистить кэш» просит движок
     /// (`Controller::cache_clear`) удалить скачанные треки, кроме играющего и следующего.
-    pub(crate) fn settings_storage_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        self.settings_page(ui, theme, "Хранилище и кеш", |app, ui| {
-            let info = app.ctl.cache_info();
-            let (bytes, files, limit) = info.as_ref().map_or((0, 0, 0), |i| (i.stats.bytes, i.stats.files, i.limit));
-            group_label(ui, theme, "Кэш потока");
-            let rows = vec![
-                Row::new(mi::ICON_STORAGE, "Занято", Trailing::Label(format_size(bytes))),
-                Row::new(mi::ICON_AUDIO_FILE, "Треков в кэше", Trailing::Label(format!("{files} из {limit}"))),
-            ];
-            settings_group(ui, theme, "cache", rows);
-            let hint = match &info {
-                Some(i) => format!("Папка: {}. Старые треки удаляются сами, когда их становится больше {}.", i.dir.display(), i.limit),
-                None => "Звуковой движок не запущен, кэш недоступен.".to_string(),
-            };
-            hint_text(ui, theme, &hint);
-            if info.is_some() {
-                let clear = vec![
-                    Row::new(mi::ICON_DELETE, "Очистить кэш", Trailing::Action)
-                        .subtitle("Удалить скачанные треки. Играющий и следующий останутся, остальные скачаются заново."),
-                ];
-                let pending_id = egui::Id::unique("cache_clear_confirm");
-                if settings_group(ui, theme, "cache_clear", clear).is_some() {
-                    ui.ctx().data_mut(|d| d.insert_temp(pending_id, true));
-                }
-                if ui.ctx().data(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false) {
-                    app.cache_clear_dialog(ui.ctx(), theme, pending_id);
-                }
+    pub(super) fn settings_storage_content(&mut self, ui: &mut Ui, theme: &Theme) {
+        let app = self;
+        let info = app.ctl.cache_info();
+        let (bytes, files, limit) = info.as_ref().map_or((0, 0, 0), |i| (i.stats.bytes, i.stats.files, i.limit));
+        group_label(ui, theme, "Кэш потока");
+        let rows = vec![
+            Row::new(mi::ICON_STORAGE, "Занято", Trailing::Label(format_size(bytes))),
+            Row::new(mi::ICON_AUDIO_FILE, "Треков в кэше", Trailing::Label(format!("{files} из {limit}"))),
+        ];
+        settings_group(ui, theme, "cache", rows);
+        if info.is_none() {
+            hint_text(ui, theme, "Звуковой движок не запущен, кэш недоступен.");
+        }
+        if info.is_some() {
+            let clear = vec![Row::new(mi::ICON_DELETE, "Очистить кэш", Trailing::Action)];
+            let pending_id = egui::Id::unique("cache_clear_confirm");
+            if settings_group(ui, theme, "cache_clear", clear).is_some() {
+                ui.ctx().data_mut(|d| d.insert_temp(pending_id, true));
             }
-        });
+            if ui.ctx().data(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false) {
+                app.cache_clear_dialog(ui.ctx(), theme, pending_id);
+            }
+        }
     }
 
     /// Окно «Очистить кэш?»: до подтверждения ничего не удаляется. `pending_id` это флаг «окно открыто»
@@ -434,56 +424,22 @@ impl McrateApp {
         }
     }
 
-    /// «О приложении»: в Liquid Glass прежний экран, в Material 3 новый.
-    pub(crate) fn settings_about_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        if theme.glass_active() {
-            self.settings_about_glass(ui, theme);
-            return;
-        }
-        self.settings_page(ui, theme, "О приложении", |app, ui| {
-            group_label(ui, theme, "Mcrate");
-            let rows = vec![
-                Row::new(mi::ICON_INFO, "Версия", Trailing::Label(env!("CARGO_PKG_VERSION").to_string())),
-                Row::new(mi::ICON_MEMORY, "Графический API", Trailing::Label(app.gpu_backend.clone())),
-                Row::new(mi::ICON_COMPUTER, "Система", Trailing::Label(std::env::consts::OS.to_string())),
-            ];
-            settings_group(ui, theme, "about", rows);
-            hint_text(ui, theme, "Музыкальный плеер на Rust и egui.");
-        });
+    /// «О приложении» и «Поддержка»: версия, окружение и сведения, которые пригодятся при сообщении об ошибке.
+    pub(super) fn settings_about_content(&mut self, ui: &mut Ui, theme: &Theme) {
+        group_label(ui, theme, "Mcrate");
+        let rows = vec![
+            Row::new(mi::ICON_INFO, "Версия", Trailing::Label(env!("CARGO_PKG_VERSION").to_string())),
+            Row::new(mi::ICON_MEMORY, "Графический API", Trailing::Label(self.gpu_backend.clone())),
+            Row::new(mi::ICON_COMPUTER, "Система", Trailing::Label(std::env::consts::OS.to_string())),
+        ];
+        settings_group(ui, theme, "about", rows);
     }
 
-    /// «Поддержка»: канала поддержки нет, показываем сведения, которые пригодятся при сообщении об ошибке.
-    pub(crate) fn settings_support_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        self.settings_page(ui, theme, "Поддержка", |app, ui| {
-            group_label(ui, theme, "Сведения для сообщения об ошибке");
-            let rows = vec![
-                Row::new(mi::ICON_INFO, "Версия", Trailing::Label(env!("CARGO_PKG_VERSION").to_string())),
-                Row::new(mi::ICON_MEMORY, "Графический API", Trailing::Label(app.gpu_backend.clone())),
-                Row::new(mi::ICON_COMPUTER, "Система", Trailing::Label(std::env::consts::OS.to_string())),
-            ];
-            settings_group(ui, theme, "support", rows);
-            hint_text(ui, theme, "Своего канала поддержки у Mcrate пока нет. Приложите эти сведения, когда будете описывать проблему.");
-        });
-    }
-
-    /// Экран-«скоро»: крупная иконка, пояснение. Логики нет, нужен сервер.
-    pub(crate) fn settings_soon_view(&mut self, ui: &mut Ui, theme: &Theme, title: &str, kind: SoonKind) {
-        let p = &theme.palette;
-        self.settings_page(ui, theme, title, |_, ui| {
-            ui.add_space(24.0);
-            settings_card(ui, theme, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(14.0);
-                    let (rect, _) = ui.allocate_exact_size(vec2(88.0, 88.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 44.0, p.primary_container);
-                    paint_symbol(ui.painter(), kind.icon(), rect.center(), 44.0, p.on_primary_container);
-                    ui.add_space(16.0);
-                    ui.label(egui::RichText::new("Скоро").size(theme.text_size(TextRole::TitleLarge)).strong().color(p.on_surface));
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(egui::RichText::new(kind.text()).color(p.on_surface_variant)).wrap());
-                    ui.add_space(14.0);
-                });
-            });
-        });
+    /// «Аккаунт»: подписка, сессии, семья и AI-память. Им нужен сервер, а Mcrate пока клиент без сервера,
+    /// поэтому здесь только место под них, без логики.
+    pub(super) fn settings_account_content(&mut self, ui: &mut Ui, theme: &Theme) {
+        group_label(ui, theme, "Скоро");
+        let rows = SoonKind::ALL.iter().map(|kind| Row::new(kind.icon(), kind.title(), Trailing::Label("Скоро".into()))).collect();
+        settings_group(ui, theme, "account_soon", rows);
     }
 }

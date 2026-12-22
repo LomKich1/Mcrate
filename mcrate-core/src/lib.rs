@@ -139,6 +139,13 @@ pub enum StreamSource {
     DirectUrl(String),   // прямая ссылка на аудиофайл
     HlsPlaylist(String), // ссылка на HLS-плейлист (.m3u8)
     LocalFile(PathBuf),  // локальный файл, играем прямо с диска
+    /// Widevine-защищённый CENC-поток: playlist URL + init data (PSSH) для CDM.
+    /// license_token опционален (если есть — добавляется к URL запроса).
+    DrmCenc {
+        playlist_url: String,
+        init_data: Vec<u8>,
+        license_token: Option<String>,
+    },
 }
 
 /// Какая DRM-система защищает поток, если у трека нет обычного (незашифрованного) варианта.

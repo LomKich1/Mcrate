@@ -88,20 +88,20 @@ mod tests {
     #[test]
     fn same_place_keeps_its_epoch() {
         let mut v = ScrollVisits::default();
-        v.note(place(View::Settings), 0, false);
-        let first = v.epoch(View::Settings);
-        v.note(place(View::Settings), 0, false);
-        assert_eq!(v.epoch(View::Settings), first, "повторный вызов в том же кадре ничего не меняет");
+        v.note(place(View::Library), 0, false);
+        let first = v.epoch(View::Library);
+        v.note(place(View::Library), 0, false);
+        assert_eq!(v.epoch(View::Library), first, "повторный вызов в том же кадре ничего не меняет");
     }
 
     #[test]
     fn coming_back_is_a_new_visit() {
         let mut v = ScrollVisits::default();
-        v.note(place(View::Settings), 0, false);
-        let first = v.epoch(View::Settings);
+        v.note(place(View::Library), 0, false);
+        let first = v.epoch(View::Library);
         v.note(place(View::Home), 0, false);
-        v.note(place(View::Settings), 0, false);
-        assert_ne!(v.epoch(View::Settings), first);
+        v.note(place(View::Library), 0, false);
+        assert_ne!(v.epoch(View::Library), first);
     }
 
     #[test]
@@ -109,7 +109,7 @@ mod tests {
         let mut v = ScrollVisits::default();
         v.note(place(View::Home), 0, false);
         let home = v.epoch(View::Home);
-        v.note(place(View::Settings), 0, false);
+        v.note(place(View::Library), 0, false);
         assert_eq!(v.epoch(View::Home), home, "уходящий экран не прыгает наверх во время перехода");
     }
 

@@ -426,6 +426,7 @@ fn extension_for(source: &StreamSource) -> String {
             }
         }
         StreamSource::LocalFile(_) => "bin".to_string(),
+        StreamSource::DrmCenc { .. } => "m4a".to_string(), // Widevine CENC — AAC в fMP4
     }
 }
 

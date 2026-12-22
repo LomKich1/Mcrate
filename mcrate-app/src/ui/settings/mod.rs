@@ -1,17 +1,22 @@
-//! Экраны настроек. Главный экран зависит от темы: Material 3 получил новый вид (`main.rs`),
-//! а Liquid Glass остаётся с прежним списком разделов (`glass.rs`).
+//! Меню настроек: окно поверх приложения с боковым списком разделов (не отдельный экран, в историю переходов не попадает).
 //!
-//! - `main.rs`: главный экран Material 3 (профиль, плитки, три блока строк);
+//! У каждой темы свой вид, а содержимое разделов общее: оно описывается строками `Row` и рисуется по теме.
+//! - Material 3: окно с карточками и пилюлей выбранного раздела (`controls.rs`);
+//! - Liquid Glass: обычное «яблочное» меню без стекла, сгруппированные списки и переключатели iOS (`apple.rs`).
+//!
+//! Файлы:
+//! - `menu.rs`: окно, шапка, боковой список, прокрутка и выбор раздела;
 //! - `screens.rs`: «Персонализация», «Воспроизведение», «Приватность»;
-//! - `profile.rs`: экран «Профиль» (никнейм, аватарка, интеграции, сведения о коллекции);
+//! - `profile.rs`: «Профиль» (никнейм, аватарка, сведения);
+//! - `more.rs`: «Общее», «Производительность», «Интеграции», «Хранилище и кеш», «Аккаунт», «О приложении»;
 //! - `reset.rs`: кнопка «Сбросить все настройки и данные», окно подтверждения и сам полный сброс;
-//! - `more.rs`: «Язык», «Производительность», «Интеграции», «Хранилище», «О приложении», «Поддержка» и экраны «скоро»;
-//! - `glass.rs`: экраны Liquid Glass и блоки выбора оформления, общие для обеих тем;
-//! - `controls.rs`: общие виджеты настроек (строки, чипы, переключатель, плитки).
+//! - `glass.rs`: блоки выбора оформления, общие для обеих тем (карточки дизайна, параметры стекла, меню тем);
+//! - `apple.rs`: вид строк и подписей в Liquid Glass;
+//! - `controls.rs`: общие виджеты (строки, чипы, переключатель Material 3, ряд акцентов, аватар).
 
+mod apple;
 mod glass;
-mod main;
-pub(in crate::ui) use main::local_user_name;
+mod menu;
 mod more;
 mod profile;
 mod reset;
@@ -19,20 +24,21 @@ mod screens;
 
 pub(crate) mod controls;
 
-pub(crate) use more::SoonKind;
+pub(crate) use menu::SettingsSection;
 
-use egui::Ui;
+use std::sync::OnceLock;
 
-use crate::app::McrateApp;
-use crate::theme::Theme;
-
-impl McrateApp {
-    /// Главный экран настроек: в Material 3 новый вид (`settings_main_m3`), в Liquid Glass прежний список.
-    pub(crate) fn settings_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        if theme.glass_active() {
-            self.settings_view_glass(ui, theme);
-        } else {
-            self.settings_main_m3(ui, theme);
-        }
-    }
+/// Имя профиля по умолчанию: имя пользователя операционной системы. Показывается только на экране,
+/// никуда не сохраняется и не отправляется (учётных записей в приложении нет). Без имени: «Гость».
+/// Пока владелец не задал свой никнейм (`mcrate_core::Profile`), показывается это имя.
+pub(in crate::ui) fn local_user_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::var("USERNAME") // Windows
+            .or_else(|_| std::env::var("USER")) // Linux и macOS
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Гость".to_string())
+    })
 }

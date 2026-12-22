@@ -26,7 +26,6 @@ use crate::ui::layout::Bleed;
 use crate::ui::nav_history::{NavHistory, Place};
 use crate::ui::now_playing::NowPlayingState;
 use crate::ui::pager::Pager;
-use crate::ui::settings::SoonKind;
 use crate::ui::side_extra::NowKey;
 use crate::ui::side_panel::{SidePage, SideTab};
 use crate::ui::transition::ViewTransition;
@@ -53,49 +52,9 @@ pub enum View {
     /// «Локальная коллекция»: свои файлы (подэкран раздела «Библиотека»).
     Library,
     NowPlaying,
-    Settings,
-    SettingsAppearance,
-    SettingsWindow,
-    SettingsAbout,
-    // Подэкраны настроек Material 3 (шаг 1: пока заглушки, их по очереди заменяют настоящие экраны).
-    SettingsProfile,
-    SettingsLanguage,
-    SettingsPlayback,
-    SettingsPrivacy,
-    SettingsIntegrations,
-    SettingsStorage,
-    SettingsAiMemory,
-    SettingsSessions,
-    SettingsSubscription,
-    SettingsFamily,
-    SettingsSupport,
-    SettingsPerformance,
 }
 
 impl View {
-    /// Относится ли экран к настройкам (для подсветки пункта «Настройки» в меню).
-    pub fn is_settings(self) -> bool {
-        matches!(
-            self,
-            View::Settings
-                | View::SettingsAppearance
-                | View::SettingsWindow
-                | View::SettingsAbout
-                | View::SettingsProfile
-                | View::SettingsLanguage
-                | View::SettingsPlayback
-                | View::SettingsPrivacy
-                | View::SettingsIntegrations
-                | View::SettingsStorage
-                | View::SettingsAiMemory
-                | View::SettingsSessions
-                | View::SettingsSubscription
-                | View::SettingsFamily
-                | View::SettingsSupport
-                | View::SettingsPerformance
-        )
-    }
-
     /// Порядок экранов в меню сверху вниз. От него зависит направление анимации перехода
     /// (см. ui/transition.rs): к большему номеру экран выезжает справа, к меньшему слева.
     /// Новые экраны вставляем сюда в том порядке, в каком они стоят в меню.
@@ -111,22 +70,6 @@ impl View {
             View::TrackCollection => 9,
             View::Artist => 10,
             View::NowPlaying => 11,
-            View::Settings => 12,
-            View::SettingsAppearance => 13,
-            View::SettingsWindow => 14,
-            View::SettingsAbout => 15,
-            View::SettingsProfile => 16,
-            View::SettingsLanguage => 17,
-            View::SettingsPlayback => 18,
-            View::SettingsPrivacy => 19,
-            View::SettingsIntegrations => 20,
-            View::SettingsStorage => 21,
-            View::SettingsAiMemory => 22,
-            View::SettingsSessions => 23,
-            View::SettingsSubscription => 24,
-            View::SettingsFamily => 25,
-            View::SettingsSupport => 26,
-            View::SettingsPerformance => 27,
         }
     }
 }
@@ -181,6 +124,8 @@ pub struct McrateApp {
 
     pub ctl: Controller,
     pub view: View,
+    /// Открытый раздел меню настроек (`None`: меню закрыто). Меню это окно поверх приложения, а не экран.
+    pub settings_menu: Option<crate::ui::settings::SettingsSection>,
     /// Экран, который показан (или к которому идёт переход). Сравнивается с `view`,
     /// чтобы заметить смену экрана и запустить анимацию (см. ui/transition.rs).
     pub shown_view: View,
@@ -347,6 +292,7 @@ impl McrateApp {
             occlusion: OcclusionWatch::new(),
             quitting: false,
             relaunches: instance.listen(&cc.egui_ctx),
+            settings_menu: None,
         }
     }
 
@@ -364,22 +310,6 @@ impl McrateApp {
             View::Artist => self.artist_view(ui, theme),
             View::TrackCollection => self.album_view(ui, theme),
             View::NowPlaying => self.now_playing_view(ui, theme),
-            View::Settings => self.settings_view(ui, theme),
-            View::SettingsAppearance => self.settings_appearance_view(ui, theme),
-            View::SettingsWindow => self.settings_window_view(ui, theme),
-            View::SettingsAbout => self.settings_about_view(ui, theme),
-            View::SettingsProfile => self.settings_profile_view(ui, theme),
-            View::SettingsLanguage => self.settings_language_view(ui, theme),
-            View::SettingsPlayback => self.settings_playback_view(ui, theme),
-            View::SettingsPrivacy => self.settings_privacy_view(ui, theme),
-            View::SettingsIntegrations => self.settings_integrations_view(ui, theme),
-            View::SettingsStorage => self.settings_storage_view(ui, theme),
-            View::SettingsAiMemory => self.settings_soon_view(ui, theme, "Музыкальная AI-память", SoonKind::AiMemory),
-            View::SettingsSessions => self.settings_soon_view(ui, theme, "Сессии", SoonKind::Sessions),
-            View::SettingsSubscription => self.settings_soon_view(ui, theme, "Подписка", SoonKind::Subscription),
-            View::SettingsFamily => self.settings_soon_view(ui, theme, "Управление семьёй", SoonKind::Family),
-            View::SettingsSupport => self.settings_support_view(ui, theme),
-            View::SettingsPerformance => self.settings_performance_view(ui, theme),
         }
     }
 
@@ -753,6 +683,7 @@ impl eframe::App for McrateApp {
         self.show_toast(&ctx, &theme, bar);
         self.show_robot_token_dialog(&ctx, &theme);
         self.show_playlist_dialog(&ctx, &theme);
+        self.show_settings_menu(&ctx, &theme);
         self.show_tray_menu(&ctx, &theme);
         self.paint_drop_overlay(&ctx);
         self.paint_autoscroll_marker(&ctx, &theme);

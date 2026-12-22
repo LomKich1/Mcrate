@@ -238,6 +238,13 @@ impl StreamDownloader {
             StreamSource::DirectUrl(url) => self.get_bytes(url).await,
             StreamSource::HlsPlaylist(url) => self.download_hls(url).await,
             StreamSource::LocalFile(path) => std::fs::read(path).map_err(|e| ProviderError::LocalFile(format!("{}: {e}", path.display()))),
+            StreamSource::DrmCenc { playlist_url, init_data, license_token } => {
+                // TODO: DRM-поток — пока заглушка, чтобы компилировалось.
+                // Полная реализация: скачать init-сегмент, извлечь PSSH, получить ключи,
+                // дешифровать сегменты. Пока возвращаем ошибку.
+                let _ = (playlist_url, init_data, license_token);
+                Err(ProviderError::Drm(mcrate_core::DrmKind::Widevine))
+            }
         }
     }
 
@@ -327,6 +334,10 @@ impl StreamDownloader {
             StreamSource::LocalFile(path) => std::fs::copy(path, dest)
                 .map(|n| progress.add_bytes(n))
                 .map_err(|e| ProviderError::LocalFile(format!("{}: {e}", path.display()))),
+            StreamSource::DrmCenc { .. } => {
+                // TODO: DRM-поток — пока заглушка.
+                Err(ProviderError::Drm(mcrate_core::DrmKind::Widevine))
+            }
         };
         match &result {
             Ok(()) => progress.finish(),

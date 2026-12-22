@@ -77,6 +77,8 @@ pub enum DrmError {
     MissingLicenseEndpoint,
     /// Лицензирующий сервер вернул отказ; HTTP-тело намеренно не сохраняется.
     LicenseRejected { status: u16 },
+    /// Сетевая ошибка при запросе лицензии (или отказ с текстом причины).
+    LicenseRequestFailed { status: u16, reason: String },
     /// Из принятой лицензии не удалось получить content key.
     NoContentKeys,
     /// Для sample нет ключа с нужным KID.
@@ -99,6 +101,13 @@ impl fmt::Display for DrmError {
             Self::InvalidPssh => f.write_str("некорректные Widevine initialization data (PSSH)"),
             Self::MissingLicenseEndpoint => f.write_str("не найден подтверждённый license endpoint"),
             Self::LicenseRejected { status } => write!(f, "сервер отклонил DRM-лицензию (HTTP {status})"),
+            Self::LicenseRequestFailed { status, reason } => {
+                if *status == 0 {
+                    write!(f, "сетевая ошибка license-запроса: {reason}")
+                } else {
+                    write!(f, "сервер отклонил license-запрос (HTTP {status}): {reason}")
+                }
+            }
             Self::NoContentKeys => f.write_str("лицензия не содержит content keys"),
             Self::MissingContentKey => f.write_str("в лицензии нет ключа для этого KID"),
             Self::InvalidDeviceFile => f.write_str("файл Widevine .wvd не удалось прочитать"),

@@ -956,6 +956,10 @@ impl Worker {
                         Err(e) => Begin::Failed(e.to_string()),
                     }
                 }
+                StreamSource::DrmCenc { .. } => {
+                    // TODO: DRM-поток — пока заглушка, чтобы компилировалось.
+                    Begin::Failed("Widevine DRM пока не поддерживается в этом режиме".to_string())
+                }
                 other => Begin::Failed(format!("источник {other:?} пока не поддерживается")),
             };
         }
