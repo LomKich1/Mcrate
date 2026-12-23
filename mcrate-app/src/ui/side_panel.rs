@@ -26,7 +26,7 @@ use super::pager::{Pager, Slide};
 use super::rounded_clip::rounded_clip;
 use super::side_extra::{can_follow_artist, follow_button};
 use super::widgets::{
-    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_rect, remote_cover, track_cover,
+    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_content, press_layout, press_rect, remote_cover, track_cover,
 };
 use crate::app::McrateApp;
 use crate::controller::provider_label;
@@ -554,7 +554,11 @@ fn card_pill(ui: &mut Ui, theme: &Theme, card: Rect, (label, shown): (&str, f32)
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         // Вдавливание, как у остальных кнопок: клик ловится по исходному прямоугольнику, рисуется сжатый.
         let drawn = press_rect(ui, id, &resp, rect);
-        paint_pill(&ui.painter().with_clip_rect(card), (drawn, galley), (p.on_surface, p.surface), (shown, resp.hovered()));
+        let (area, shift) = press_layout(theme, rect, drawn);
+        let hovered = resp.hovered();
+        press_content(ui, shift, |ui| {
+            paint_pill(&ui.painter().with_clip_rect(card), (area, galley), (p.on_surface, p.surface), (shown, hovered));
+        });
         resp.clicked()
     } else {
         paint_pill(&ui.painter().with_clip_rect(card), (rect, galley), (p.on_surface, p.surface), (shown, false));

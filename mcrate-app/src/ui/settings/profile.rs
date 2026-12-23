@@ -22,7 +22,7 @@ use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::{DialogChoice, TextDialog, text_dialog};
 use crate::ui::ripple::state_layer;
 use crate::ui::widgets::{
-    SegmentPos, SelectableText, error_banner, press_button, segment_gap, segment_radius, segment_shape, selectable_galley, snap_plate,
+    SegmentPos, SelectableText, error_banner, PressShift, press_button, press_content, segment_gap, segment_radius, segment_shape, selectable_galley, snap_plate,
 };
 
 /// Сторона большой аватарки в шапке экрана, в точках.
@@ -207,7 +207,7 @@ fn action_row(ui: &mut Ui, theme: &Theme, buttons: &[ActionButton]) -> Option<us
         let sense = if button.enabled { Sense::click() } else { Sense::hover() };
         let resp = ui.interact(rect, ui.scope_id().with(("profile_action", i)), sense);
         let (shown, scale) = paint_plate(ui, theme, rect, &resp, button.enabled);
-        paint_action_content(ui, theme, (shown, scale), button, false);
+        paint_action_content(ui, theme, (rect, scale), button, false);
         finish_plate(ui, theme, shown, &resp, button.enabled);
         let label = button.label;
         let enabled = button.enabled;
@@ -234,7 +234,7 @@ fn wide_action(ui: &mut Ui, theme: &Theme, id: &str, button: &ActionButton) -> b
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), WIDE_ACTION_H), Sense::hover());
     let resp = ui.interact(rect, ui.scope_id().with(id), if button.enabled { Sense::click() } else { Sense::hover() });
     let (shown, scale) = paint_plate(ui, theme, rect, &resp, button.enabled);
-    paint_action_content(ui, theme, (shown, scale), button, true);
+    paint_action_content(ui, theme, (rect, scale), button, true);
     finish_plate(ui, theme, shown, &resp, button.enabled);
     let label = button.label;
     let enabled = button.enabled;
@@ -263,22 +263,24 @@ fn finish_plate(ui: &Ui, theme: &Theme, shown: Rect, resp: &Response, enabled: b
     }
 }
 
-/// Значок и подпись кнопки: столбиком по центру или (`wide`) в строку слева. Размеры и отступы умножаются на `scale`:
-/// содержимое вдавливается вместе с плашкой. Недоступная кнопка бледная.
-fn paint_action_content(ui: &Ui, theme: &Theme, (shown, scale): (Rect, f32), button: &ActionButton, wide: bool) {
+/// Значок и подпись кнопки: столбиком по центру или (`wide`) в строку слева. Рисуются по `base` (кнопка в покое)
+/// и сжимаются вместе с плашкой в `scale` раз. Недоступная кнопка бледная.
+fn paint_action_content(ui: &mut Ui, theme: &Theme, (base, scale): (Rect, f32), button: &ActionButton, wide: bool) {
     let p = &theme.palette;
     let color = if button.enabled { p.on_surface } else { with_alpha(p.on_surface, 97) };
-    let font = FontId::proportional(theme.text_size(TextRole::BodyMedium) * scale);
-    let painter = ui.painter().with_clip_rect(shown.shrink2(vec2(6.0, 0.0)));
-    if wide {
-        let cy = shown.center().y;
-        paint_symbol(&painter, button.icon, pos2(shown.left() + 30.0 * scale, cy), 24.0 * scale, color);
-        painter.text(pos2(shown.left() + 56.0 * scale, cy), Align2::LEFT_CENTER, button.label, font, color);
-    } else {
-        let center = shown.center();
-        paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0 * scale), 28.0 * scale, color);
-        painter.text(pos2(center.x, center.y + 19.0 * scale), Align2::CENTER_CENTER, button.label, font, color);
-    }
+    let font = FontId::proportional(theme.text_size(TextRole::BodyMedium));
+    press_content(ui, PressShift::uniform(base.center(), scale), |ui| {
+        let painter = ui.painter().with_clip_rect(base.shrink2(vec2(6.0, 0.0)));
+        if wide {
+            let cy = base.center().y;
+            paint_symbol(&painter, button.icon, pos2(base.left() + 30.0, cy), 24.0, color);
+            painter.text(pos2(base.left() + 56.0, cy), Align2::LEFT_CENTER, button.label, font, color);
+        } else {
+            let center = base.center();
+            paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0), 28.0, color);
+            painter.text(pos2(center.x, center.y + 19.0), Align2::CENTER_CENTER, button.label, font, color);
+        }
+    });
 }
 
 /// Сведения: каждая строка на своей плашке, между плашками зазор, крупные углы у первой сверху и последней снизу, мелкие

@@ -9,7 +9,7 @@ use mcrate_core::Playlist;
 
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::ripple;
-use super::widgets::{COMPACT_ITEM_DIAMETER, IconButton, collage_sample, elided, icon_button, playlist_cover, press_rect};
+use super::widgets::{COMPACT_ITEM_DIAMETER, IconButton, collage_sample, elided, icon_button, playlist_cover, press_content, press_layout, press_rect};
 use crate::app::{McrateApp, View};
 use crate::fonts;
 use crate::icons::{self, Icon};
@@ -185,10 +185,13 @@ fn playlist_item(ui: &mut Ui, theme: &Theme, playlist: &Playlist, selected: bool
     ui.painter().rect_filled(rect, ROW_RADIUS, theme.hover_lift(hover));
     ripple::state_layer(ui, theme, ui.painter(), &resp, rect, ROW_RADIUS);
 
-    let cover = Rect::from_min_size(pos2(rect.left() + ROW_INSET, rect.center().y - COVER_SIZE * 0.5), Vec2::splat(COVER_SIZE));
-    glass::paint_tile_shadow(theme, ui.painter(), cover, COVER_RADIUS);
-    playlist_cover(ui, theme, cover, (&playlist.name, &collage_sample(&playlist.tracks)), COVER_RADIUS);
-    paint_row_text(ui, theme, playlist, (rect, cover.right() + TEXT_GAP), selected);
+    let (area, shift) = press_layout(theme, base, rect);
+    press_content(ui, shift, |ui| {
+        let cover = Rect::from_min_size(pos2(area.left() + ROW_INSET, area.center().y - COVER_SIZE * 0.5), Vec2::splat(COVER_SIZE));
+        glass::paint_tile_shadow(theme, ui.painter(), cover, COVER_RADIUS);
+        playlist_cover(ui, theme, cover, (&playlist.name, &collage_sample(&playlist.tracks)), COVER_RADIUS);
+        paint_row_text(ui, theme, playlist, (area, cover.right() + TEXT_GAP), selected);
+    });
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &playlist.name));
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()

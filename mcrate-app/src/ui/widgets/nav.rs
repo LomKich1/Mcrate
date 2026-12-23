@@ -1,6 +1,7 @@
 //! Пункт левой навигации.
 
 use super::press::press_rect;
+use super::press_content::{press_content, press_layout};
 use crate::fonts;
 use crate::icons::{self, Icon};
 use crate::settings::Design;
@@ -72,7 +73,8 @@ pub(crate) fn nav_item(ui: &mut Ui, theme: &Theme, item: &NavItem, compact: bool
     };
     paint_nav_highlight(ui, theme, &resp, (rect, corner), (enabled, selected));
     let fg = nav_foreground(ui, theme, &resp, (enabled, selected));
-    paint_nav_content(ui, theme, item, (rect, base.width()), fg, compact);
+    let (area, shift) = press_layout(theme, base, rect);
+    press_content(ui, shift, |ui| paint_nav_content(ui, theme, item, (area, base.width()), fg, compact));
     let resp = if compact { crate::ui::tooltip::tip(resp, theme, label) } else { resp };
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));

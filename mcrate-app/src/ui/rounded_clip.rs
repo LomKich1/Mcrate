@@ -157,7 +157,9 @@ fn split_at_corners(list: &mut PaintList, start: ShapeIdx, corners: &[Rect; 4], 
         };
         list.mutate_shape(ShapeIdx(idx), |slot| slot.clip_rect = first);
         for clip in clips {
-            list.add(clip, shape.shape.clone());
+            let added = list.add(clip, shape.shape.clone());
+            // Копия должна сжиматься вместе с оригиналом (`press_content`).
+            list.mutate_shape(added, |slot| slot.transform_after_tessellation = shape.transform_after_tessellation);
         }
     }
 }

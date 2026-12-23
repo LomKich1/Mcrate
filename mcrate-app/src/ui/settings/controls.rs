@@ -21,7 +21,7 @@ use mcrate_providers::CoverImage;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
 use crate::ui::widgets::{
-    SegmentPos, glide_begin, paint_image, press_rect, pressed_radius, ripple_corner, segment_gap, segment_radius, segment_shape, snap_plate,
+    SegmentPos, glide_begin, paint_image, press_content, press_layout, press_rect, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate, unsnapped,
 };
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
@@ -153,9 +153,10 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
             // (`press_rect`), и привязывать её к пикселям не нужно: это сломало бы плавность.
             let pressed = (out.resp.rect.size() - out.plate.size()).abs().max_elem() > 0.01;
             let plate = if pressed { out.plate } else { snap_plate(ui, out.resp.rect) };
-            ui.painter().set(bg_slot, segment_shape(plate, radius, theme.palette.surface_container_high));
+            let shape = segment_shape(plate, radius, theme.palette.surface_container_high);
+            ui.painter().set(bg_slot, unsnapped(shape, pressed));
             if out.interactive {
-                press_sparkles(ui, theme, wave_slot, &out.resp, LayerArea { rect: plate, corner: ripple_corner(radius) });
+                press_sparkles(ui, theme, wave_slot, &out.resp, LayerArea { rect: plate, corner: radius });
             }
             if out.activated {
                 clicked = Some(i);
@@ -221,9 +222,12 @@ fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row
     // Продавливание при нажатии: общий для приложения вид (`widgets/press.rs`). Сжимается вся плашка,
     // содержимое лежит внутри неё и идёт за её краями.
     let plate = if m.is_choice { rect } else { press_rect(ui, resp.id, &resp, rect) };
-    let shown = plate.shrink2(vec2(ROW_INSET, 0.0));
-    paint_row_lead(ui.painter(), theme, shown, row.icon, &mut m);
-    let activated = paint_row_trailing(ui, theme, row_id, shown, &mut row, (&resp, &m));
+    let (area, shift) = press_layout(theme, rect, plate);
+    let shown = area.shrink2(vec2(ROW_INSET, 0.0));
+    let activated = press_content(ui, shift, |ui| {
+        paint_row_lead(ui.painter(), theme, shown, row.icon, &mut m);
+        paint_row_trailing(ui, theme, row_id, shown, &mut row, (&resp, &m))
+    });
 
     if m.is_choice {
         RowOutcome { resp, plate, activated: false, interactive: false }

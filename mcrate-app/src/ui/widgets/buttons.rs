@@ -1,6 +1,7 @@
 //! Кнопки: иконочные и «пилюли» в Material 3 и Liquid Glass.
 
 use super::press::{press_button, press_progress};
+use super::press_content::{PressShift, press_content};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple;
@@ -116,15 +117,17 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
     let icon_width = if icon.is_some() { 28.0 } else { 0.0 };
     let content_width = galley.size().x + icon_width;
     let original_left = response.rect.center().x - content_width * 0.5;
-    let mut x = visual_rect.center().x + (original_left - response.rect.center().x) * scale;
-    if let Some(icon) = icon {
-        let icon_center = visual_rect.center() + (pos2(original_left + 10.0, response.rect.center().y) - response.rect.center()) * scale;
-        icons::paint_scaled(theme, ui.painter(), icon, icon_center, (18.0, scale), foreground);
-        x += icon_width * scale;
-    }
-    let text_galley =
-        ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), foreground);
-    ui.painter().galley(pos2(x, visual_rect.center().y - text_galley.size().y * 0.5), text_galley, foreground);
+    let middle = response.rect.center();
+    press_content(ui, PressShift::uniform(middle, scale), |ui| {
+        let mut x = original_left;
+        if let Some(icon) = icon {
+            icons::paint_scaled(theme, ui.painter(), icon, pos2(original_left + 10.0, middle.y), (18.0, 1.0), foreground);
+            x += icon_width;
+        }
+        let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
+        let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font, foreground);
+        ui.painter().galley(pos2(x, middle.y - text_galley.size().y * 0.5), text_galley, foreground);
+    });
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -300,7 +303,7 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
     let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
     // Под нажатием «таблетка» переходит в скруглённый прямоугольник (M3 Expressive).
     let full_radius = (theme.shape_radius(ShapeRole::Full) as f32).min(visual_rect.height() * 0.5);
-    let pressed = press_progress(scale, rect.size().max_elem());
+    let pressed = press_progress(theme, scale, rect.size().max_elem());
     let pill_radius = full_radius + (PILL_PRESSED_RADIUS.min(full_radius) - full_radius) * pressed;
     let painter = ui.painter();
 
@@ -318,24 +321,24 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
         painter.rect_stroke(visual_rect.expand(2.0), pill_radius + 2.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
     }
 
-    // Содержимое по центру сжатой кнопки. Раньше оно шло от левого края при масштабе по высоте: у широкой кнопки
-    // подпись уменьшалась сильнее подложки и съезжала влево.
-    let content = Rect::from_center_size(visual_rect.center(), natural * scale);
-    paint_pill_content(painter, theme, (label, icon, fg), content, scale);
+    // Содержимое рисуется как в покое и сжимается вместе с подложкой вокруг центра.
+    let content = Rect::from_center_size(rect.center(), natural);
+    press_content(ui, PressShift::uniform(rect.center(), scale), |ui| {
+        paint_pill_content(ui.painter(), theme, (label, icon, fg), content);
+    });
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp
 }
 
-/// Значок и подпись плоской «таблетки» от левого края `rect`. Отступы и размеры уменьшаются вместе с кнопкой
-/// (`scale`), иначе содержимое вылезет за подложку.
-fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect, scale: f32) {
-    let mut x = rect.left() + PILL_PAD_X * scale;
+/// Значок и подпись плоской «таблетки» от левого края `rect`. Под нажатием их сжимает `press_content`.
+fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect) {
+    let mut x = rect.left() + PILL_PAD_X;
     if let Some(icon) = icon {
-        icons::paint_scaled(theme, painter, icon, pos2(x + 10.0 * scale, rect.center().y), (18.0, scale), fg);
-        x += PILL_ICON_W * scale;
+        icons::paint_scaled(theme, painter, icon, pos2(x + 10.0, rect.center().y), (18.0, 1.0), fg);
+        x += PILL_ICON_W;
     }
-    let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge) * scale), fg);
+    let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
     painter.galley(pos2(x, rect.center().y - text_galley.size().y / 2.0), text_galley, fg);
 }
 
@@ -355,8 +358,10 @@ pub(crate) fn dialog_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Optio
     let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
     paint_flat_pill(ui, theme, &resp, visual_rect, kind);
     // Содержимое по центру: у кнопки с короткой подписью ширина добрана до минимальной.
-    let content = visual_rect.shrink2(vec2((size.x - galley.size().x - icon_w - 2.0 * PILL_PAD_X) * 0.5 * scale, 0.0));
-    paint_pill_content(ui.painter(), theme, (label, icon, fg), content, scale);
+    let content = rect.shrink2(vec2((size.x - galley.size().x - icon_w - 2.0 * PILL_PAD_X) * 0.5, 0.0));
+    press_content(ui, PressShift::uniform(rect.center(), scale), |ui| {
+        paint_pill_content(ui.painter(), theme, (label, icon, fg), content);
+    });
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     resp.on_hover_cursor(CursorIcon::PointingHand)

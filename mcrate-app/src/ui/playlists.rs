@@ -5,7 +5,7 @@
 use super::components::{ConfirmDialog, DialogChoice, NAME_MAX_CHARS, TextDialog, confirm_dialog, modal_card, text_dialog};
 use super::format::tracks_word;
 use super::ripple;
-use super::widgets::{ButtonKind, SegmentPos, collage_sample, dialog_button, playlist_cover, ripple_corner, segment_radius, snap_plate};
+use super::widgets::{ButtonKind, SegmentPos, collage_sample, dialog_button, playlist_cover, segment_radius, snap_plate};
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::{TextRole, Theme, with_alpha};
@@ -204,7 +204,7 @@ pub(crate) fn playlist_row(ui: &mut Ui, theme: &Theme, playlist: &Playlist, note
         if resp.hovered() && !resp.is_pointer_button_down_on() {
             ui.painter().rect_filled(rect, radius, with_alpha(p.on_surface, HOVER_ALPHA));
         }
-        ripple::state_layer(ui, theme, ui.painter(), &resp, rect, ripple_corner(radius));
+        ripple::state_layer(ui, theme, ui.painter(), &resp, rect, radius);
     }
     // У сегмента крупные углы: содержимое отодвигаем, чтобы обложка не упиралась в скругление.
     let inset = PICKER_ROW_INSET + if segment.is_some() { SEGMENT_EXTRA_INSET } else { 0.0 };

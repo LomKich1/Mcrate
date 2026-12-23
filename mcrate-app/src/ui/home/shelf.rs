@@ -135,7 +135,7 @@ fn shelf_forced_offset(ui: &Ui, st: &mut ShelfState, now: f64) -> Option<f32> {
 fn arrow_button(ui: &mut Ui, theme: &Theme, right: bool, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(40.0), if enabled { Sense::click() } else { Sense::hover() });
     let (rect, scale) = press_button(ui, resp.id, &resp, rect); // scale: 1.0 в покое, меньше при нажатии
-    let depth = press_progress(scale, 40.0); // 0..1: насколько кнопка вдавлена
+    let depth = press_progress(theme, scale, 40.0); // 0..1: насколько кнопка вдавлена
     let pressed = enabled && resp.is_pointer_button_down_on();
     let center = rect.center();
     let painter = ui.painter();

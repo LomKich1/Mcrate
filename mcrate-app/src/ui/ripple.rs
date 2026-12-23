@@ -8,7 +8,8 @@
 //! Случайность детерминирована положением зерна на сетке, поэтому крапинки не «пляшут» от кадра к кадру,
 //! а мерцают только по времени. Всё обрезано по скруглённому прямоугольнику элемента.
 
-use egui::{Color32, Id, Mesh, Painter, Pos2, Rect, Response, Shape, Ui, layers::ShapeIdx, pos2};
+use crate::ui::widgets::unsnapped;
+use egui::{CornerRadius, Color32, Id, Mesh, Painter, Pos2, Rect, Response, Shape, Ui, layers::ShapeIdx, pos2};
 use std::f32::consts::{PI};
 
 use crate::theme::{Theme, with_alpha};
@@ -22,6 +23,8 @@ const REDUCED_MOTION_ALPHA: u8 = 26;
 /// Сколько секунд идёт весь ripple от нажатия до полного исчезновения (раньше 0,75). От неё зависят рост волны,
 /// кольцо крапинок и затухание: меняя одно число, ускоряют или замедляют весь эффект целиком.
 const RIPPLE_SECS: f32 = 0.45;
+/// Крапинки в новом виде нажатия выключены; код оставлен, чтобы вернуть их одной строкой.
+const SPARKLES_ENABLED: bool = false;
 /// Размер одной ячейки зёрен в пикселях (в Android около 2 dp).
 const SPARKLE_CELL_PX: f32 = 1.0;
 /// Сколько ячеек зёрен самое большее на один элемент: у больших карточек ячейка укрупняется, чтобы кадр не тормозил.
@@ -39,10 +42,10 @@ const RING_THICKNESS: f32 = 0.05;
 const TURBULENCE_SCALE_PX: f32 = 38.0;
 /// Во сколько раз кольцо крапинок уходит дальше половины диагонали: чтобы оно дошло до самых краёв и углов.
 const RING_REACH: f32 = 1.3;
-/// Размер ячейки заливки волны в пикселях: крупнее зёрен, так как заливка гладкая.
-const WAVE_CELL_PX: f32 = 0.5;
-/// Сколько ячеек волны самое большее на элемент: у больших карточек ячейка укрупняется.
-const WAVE_MAX_CELLS: f32 = 20_000.0;
+/// Шаг сетки заливки волны, логические px (в скруглениях по высоте шаг один физический пиксель).
+const WAVE_STEP: f32 = 4.0;
+/// Сколько столбцов сетки волны самое большее: у широких элементов шаг укрупняется.
+const WAVE_MAX_COLUMNS: f32 = 256.0;
 
 // ---------------------------------------------------------------------------------------------
 // Математика шейдера
@@ -125,12 +128,40 @@ fn turbulence(p: Pos2, t: f32) -> f32 {
     ((n - 0.25) * 1.9).clamp(0.0, 1.0)
 }
 
-/// Лежит ли точка внутри прямоугольника со скруглёнными углами радиуса `radius`.
-fn inside_rounded(p: Pos2, rect: Rect, radius: f32) -> bool {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-    let dx = (rect.left() + r - p.x).max(p.x - (rect.right() - r)).max(0.0);
-    let dy = (rect.top() + r - p.y).max(p.y - (rect.bottom() - r)).max(0.0);
-    dx * dx + dy * dy <= r * r
+/// Левый и правый край формы на высоте `y`: прямоугольник `rect` со своим радиусом у каждого угла. `None` выше
+/// и ниже формы.
+fn span(rect: Rect, corner: CornerRadius, y: f32) -> Option<(f32, f32)> {
+    if y < rect.top() || y > rect.bottom() {
+        return None;
+    }
+    let limit = rect.width().min(rect.height()) * 0.5;
+    // Насколько край отступает внутрь на расстоянии `depth` от верха или низа при радиусе `radius`.
+    let inset = |radius: u8, depth: f32| {
+        let r = f32::from(radius).min(limit);
+        if depth >= r { 0.0 } else { r - (r * r - (r - depth) * (r - depth)).max(0.0).sqrt() }
+    };
+    let (down, up) = (y - rect.top(), rect.bottom() - y);
+    let left = inset(corner.nw, down).max(inset(corner.sw, up));
+    let right = inset(corner.ne, down).max(inset(corner.se, up));
+    Some((rect.left() + left, rect.right() - right))
+}
+
+/// Строки сетки волны сверху вниз: высота и непрозрачность (0 у внешнего края сглаживания). `pixel`: размер
+/// физического пикселя. В скруглениях строки идут через пиксель, посередине реже.
+fn wave_rows(rect: Rect, corner: CornerRadius, pixel: f32) -> Vec<(f32, f32)> {
+    let half = pixel * 0.5;
+    let (first, last) = (rect.top() + half, rect.bottom() - half);
+    let top_zone = rect.top() + f32::from(corner.nw.max(corner.ne));
+    let bottom_zone = rect.bottom() - f32::from(corner.sw.max(corner.se));
+    let mut rows = vec![(rect.top() - half, 0.0)];
+    let mut y = first;
+    while y < last {
+        rows.push((y, 1.0));
+        y = if y < top_zone || y >= bottom_zone { y + pixel } else { (y + WAVE_STEP).min(bottom_zone.max(y + pixel)) };
+    }
+    rows.push((last, 1.0));
+    rows.push((rect.bottom() + half, 0.0));
+    rows
 }
 
 /// Замедление к концу (Decelerate): кольцо быстро стартует и мягко подходит к краю.
@@ -144,7 +175,7 @@ pub(crate) struct LayerArea {
     /// Фактический (уже сжатый `press_rect`) прямоугольник элемента.
     pub(crate) rect: Rect,
     /// Радиус углов (для круглой кнопки половина стороны).
-    pub(crate) corner: f32,
+    pub(crate) corner: CornerRadius,
 }
 
 /// Цвет и плотность крапинок.
@@ -158,9 +189,9 @@ pub(crate) struct StateTint {
 /// Нажатие на элемент: ripple (волна и крапинки) от точки нажатия. Рисуется сразу `painter`-ом, поэтому
 /// вызывать после заливки элемента и до его содержимого. `rect`: фактический (уже сжатый `press_rect`)
 /// прямоугольник элемента, `corner`: радиус его углов (для круглой кнопки половина стороны).
-pub(crate) fn state_layer(ui: &Ui, theme: &Theme, painter: &Painter, resp: &Response, rect: Rect, corner: f32) {
+pub(crate) fn state_layer(ui: &Ui, theme: &Theme, painter: &Painter, resp: &Response, rect: Rect, corner: impl Into<CornerRadius>) {
     let tint = StateTint { color: Color32::WHITE, alpha: SPARKLE_ALPHA };
-    state_layer_colored(ui, theme, painter, resp, LayerArea { rect, corner }, tint);
+    state_layer_colored(ui, theme, painter, resp, LayerArea { rect, corner: corner.into() }, tint);
 }
 
 /// То же с заданным цветом крапинок. Нужен для элементов на инверсных поверхностях (кнопка закрытия snackbar),
@@ -226,33 +257,48 @@ fn frame_at(rect: Rect, origin: Pos2, age: f32) -> Frame {
     }
 }
 
-/// Заливка волны: сетка ячеек, цвет каждой считает `soft_circle` точно в её центре. Раньше волна строилась из колец
-/// с цветом только в вершинах, и видеокарта растягивала мягкий край между ними лучами («колючками»).
-fn wave_mesh(rect: Rect, corner: f32, f: &Frame, color: Color32, alpha: u8) -> Option<Mesh> {
+/// Заливка волны: сетка, повторяющая форму элемента. Каждая строка тянется ровно от левого края формы до
+/// правого, поэтому волна доходит до всех углов при любом радиусе; по краю идёт сглаживание в один пиксель.
+/// Цвет вершины считает `soft_circle`.
+fn wave_mesh(rect: Rect, corner: CornerRadius, pixel: f32, f: &Frame, color: Color32, alpha: u8) -> Option<Mesh> {
     let radius = f.max_radius * f.scale;
     let strength = alpha as f32 * f.wave_fade;
-    if strength < 0.5 || radius <= 0.0 {
+    if strength < 0.5 || radius <= 0.0 || rect.width() <= pixel || rect.height() <= pixel {
         return None;
     }
-    let cell = WAVE_CELL_PX.max((rect.width() * rect.height() / WAVE_MAX_CELLS).sqrt());
-    let (x0, y0) = ((rect.left() / cell).floor() as i32, (rect.top() / cell).floor() as i32);
-    let (x1, y1) = ((rect.right() / cell).ceil() as i32, (rect.bottom() / cell).ceil() as i32);
+    let columns = (rect.width() / WAVE_STEP).ceil().clamp(1.0, WAVE_MAX_COLUMNS) as u32;
+    // В строке `columns + 1` точек внутри формы и по одной прозрачной снаружи с каждой стороны.
+    let stride = columns + 3;
+    let half = pixel * 0.5;
     let mut mesh = Mesh::default();
-    for iy in y0..y1 {
-        for ix in x0..x1 {
-            let cell_rect = Rect::from_min_size(pos2(ix as f32 * cell, iy as f32 * cell), egui::vec2(cell, cell));
-            let c = cell_rect.center();
-            let a = (strength * soft_circle((c - f.center).length(), radius, WAVE_BLUR)).round() as u8;
-            if a > 0 && inside_rounded(c, rect, corner) {
-                mesh.add_colored_rect(cell_rect.intersect(rect), with_alpha(color, a));
+    for (row, &(y, opacity)) in wave_rows(rect, corner, pixel).iter().enumerate() {
+        let (left, right) = span(rect, corner, y.clamp(rect.top(), rect.bottom()))?;
+        let middle = (left + right) * 0.5;
+        let (from, to) = ((left + half).min(middle), (right - half).max(middle));
+        let mut push = |x: f32, visible: f32| {
+            let pos = pos2(x, y);
+            let a = strength * visible * soft_circle((pos - f.center).length(), radius, WAVE_BLUR);
+            mesh.colored_vertex(pos, with_alpha(color, a.round() as u8));
+        };
+        push(left - half, 0.0);
+        for i in 0..=columns {
+            push(from + (to - from) * i as f32 / columns as f32, opacity);
+        }
+        push(right + half, 0.0);
+        if row > 0 {
+            let below = row as u32 * stride;
+            let above = below - stride;
+            for i in 0..stride - 1 {
+                mesh.add_triangle(above + i, above + i + 1, below + i);
+                mesh.add_triangle(above + i + 1, below + i + 1, below + i);
             }
         }
     }
-    (!mesh.is_empty()).then_some(mesh)
+    Some(mesh)
 }
 
 /// Крапинки: квадратики-зёрна сетки там, где зерно горит и попадает в кольцо волны.
-fn sparkle_mesh(rect: Rect, corner: f32, f: &Frame, color: Color32, alpha: u8) -> Option<Mesh> {
+fn sparkle_mesh(rect: Rect, corner: CornerRadius, f: &Frame, color: Color32, alpha: u8) -> Option<Mesh> {
     if f.sparkle_fade <= 0.0 {
         return None;
     }
@@ -265,13 +311,20 @@ fn sparkle_mesh(rect: Rect, corner: f32, f: &Frame, color: Color32, alpha: u8) -
             let cell_rect = Rect::from_min_size(pos2(ix as f32 * cell, iy as f32 * cell), egui::vec2(cell, cell));
             let c = cell_rect.center();
             let ring = soft_ring((c - f.center).length(), f.max_radius * RING_REACH, f.scale);
-            if ring < 0.004 || !inside_rounded(c, rect, corner) {
+            if ring < 0.004 {
+                continue;
+            }
+            // Зерно обрезается по краю формы, а не пропадает целиком: в углах нет зубцов и пустот.
+            let Some((left, right)) = span(rect, corner, c.y) else { continue };
+            let mut grain = cell_rect.intersect(rect);
+            (grain.min.x, grain.max.x) = (grain.min.x.max(left), grain.max.x.min(right));
+            if grain.width() <= 0.0 {
                 continue;
             }
             let lit = sparkle(ix as f32, iy as f32, f.phase);
             let a = alpha as f32 * lit * ring * f.sparkle_fade * turbulence(c, f.phase / TWINKLE_RATE);
             if a >= 1.0 {
-                mesh.add_colored_rect(cell_rect.intersect(rect), with_alpha(color, a.round() as u8));
+                mesh.add_colored_rect(grain, with_alpha(color, a.round() as u8));
             }
         }
     }
@@ -301,12 +354,14 @@ fn sparkle_shape(ui: &Ui, theme: &Theme, resp: &Response, area: LayerArea, tint:
     let held = resp.is_pointer_button_down_on();
     if theme.settings.reduce_motion {
         // «Уменьшить движение»: без бега и мерцания, только ровная заливка, пока кнопка зажата.
-        return held.then(|| Shape::rect_filled(rect, corner, with_alpha(tint.color, REDUCED_MOTION_ALPHA)));
+        return held.then(|| unsnapped(Shape::rect_filled(rect, corner, with_alpha(tint.color, REDUCED_MOTION_ALPHA)), true));
     }
     let frame = frame_at(rect, p.origin, age);
     let mut shapes = Vec::with_capacity(2);
-    shapes.extend(wave_mesh(rect, corner, &frame, tint.color, WAVE_ALPHA).map(Shape::mesh));
-    shapes.extend(sparkle_mesh(rect, corner, &frame, tint.color, tint.alpha).map(Shape::mesh));
+    shapes.extend(wave_mesh(rect, corner, ui.ctx().pixels_per_point().recip(), &frame, tint.color, WAVE_ALPHA).map(Shape::mesh));
+    if SPARKLES_ENABLED || theme.classic_press() {
+        shapes.extend(sparkle_mesh(rect, corner, &frame, tint.color, tint.alpha).map(Shape::mesh));
+    }
     (!shapes.is_empty()).then(|| Shape::Vec(shapes))
 }
 
@@ -388,7 +443,7 @@ mod tests {
     #[test]
     fn sparkles_stay_inside_the_rounded_rect_and_exist() {
         let f = frame_at(row(), pos2(50.0, 30.0), 0.25);
-        for corner in [0.0, 12.0, 30.0] {
+        for corner in [0, 12, 30].map(CornerRadius::same) {
             let mesh = sparkle_mesh(row(), corner, &f, Color32::BLACK, 255).expect("на разгоне крапинки есть");
             let bounds = row().expand(0.01);
             assert!(mesh.vertices.iter().all(|v| bounds.contains(v.pos)), "зёрна не выходят за элемент");
@@ -399,31 +454,33 @@ mod tests {
     fn huge_elements_get_a_bounded_number_of_grains() {
         let big = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(3000.0, 2000.0));
         let f = frame_at(big, pos2(10.0, 10.0), 0.3);
-        let mesh = sparkle_mesh(big, 0.0, &f, Color32::BLACK, 255).expect("крапинки есть");
+        let mesh = sparkle_mesh(big, CornerRadius::ZERO, &f, Color32::BLACK, 255).expect("крапинки есть");
         assert!(mesh.vertices.len() <= (SPARKLE_MAX_CELLS as usize) * 4, "вершин: {}", mesh.vertices.len());
     }
 
     #[test]
     fn wave_mesh_stays_inside_the_element_and_has_valid_indices() {
         let f = frame_at(row(), pos2(50.0, 30.0), 0.2);
-        for corner in [0.0, 12.0, 30.0] {
-            let mesh = wave_mesh(row(), corner, &f, Color32::BLACK, 255).expect("волна есть");
-            let bounds = row().expand(0.01);
+        for corner in [0, 12, 30].map(CornerRadius::same) {
+            let mesh = wave_mesh(row(), corner, 1.0, &f, Color32::BLACK, 255).expect("волна есть");
+            let bounds = row().expand(0.51);
             assert!(mesh.vertices.iter().all(|v| bounds.contains(v.pos)));
             assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.vertices.len()));
             assert_eq!(mesh.indices.len() % 3, 0);
         }
         let end = frame_at(row(), pos2(50.0, 30.0), RIPPLE_SECS);
-        assert!(wave_mesh(row(), 12.0, &end, Color32::BLACK, 255).is_none(), "в конце волны нет");
+        assert!(wave_mesh(row(), CornerRadius::same(12), 1.0, &end, Color32::BLACK, 255).is_none(), "в конце волны нет");
     }
 
     #[test]
-    fn rounded_corner_cuts_the_corner_only() {
-        let r = row();
-        assert!(!inside_rounded(pos2(0.5, 0.5), r, 20.0), "угол срезан");
-        assert!(inside_rounded(pos2(0.5, 0.5), r, 0.0), "без скругления угол на месте");
-        assert!(inside_rounded(pos2(200.0, 30.0), r, 20.0));
-        assert!(!inside_rounded(pos2(-1.0, 30.0), r, 20.0), "вне прямоугольника");
+    fn shape_follows_each_corner_radius() {
+        let corner = CornerRadius { nw: 28, ne: 28, sw: 4, se: 4 };
+        let (top_left, top_right) = span(row(), corner, 0.0).expect("верхний край");
+        assert!((top_left - 28.0).abs() < 1e-3 && (top_right - 372.0).abs() < 1e-3);
+        let (bottom_left, _) = span(row(), corner, 60.0).expect("нижний край");
+        assert!((bottom_left - 4.0).abs() < 1e-3, "маленький угол: {bottom_left}");
+        assert_eq!(span(row(), corner, 30.0), Some((0.0, 400.0)));
+        assert_eq!(span(row(), corner, -1.0), None);
     }
 
     #[test]

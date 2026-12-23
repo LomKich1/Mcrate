@@ -24,7 +24,7 @@ use crate::ui::components::fading_modal_frame;
 use crate::ui::layout::{Bleed, pane_scroll, scroll_end_padding, wheel_scroll_area};
 use crate::ui::ripple::{LayerArea, press_sparkles};
 use crate::ui::side_panel::dialog_fade;
-use crate::ui::widgets::{glide_begin, press_rect};
+use crate::ui::widgets::{glide_begin, press_content, press_layout, press_rect};
 
 /// Наибольшая ширина и высота окна, px. Как на макете: окно не растягивается на весь большой монитор.
 const MENU_MAX_SIZE: (f32, f32) = (1020.0, 860.0);
@@ -333,25 +333,28 @@ fn nav_item(ui: &mut Ui, theme: &Theme, st: &Style, (section, selected, compact)
     }
     // Крапинки нажатия лежат над плашкой и под значком с текстом, как в строках настроек.
     let wave_slot = glide_begin(ui);
-    press_sparkles(ui, theme, wave_slot, &resp, LayerArea { rect: plate, corner: radius });
+    press_sparkles(ui, theme, wave_slot, &resp, LayerArea { rect: plate, corner: radius.into() });
 
-    let color = if selected { st.selected_text } else { p.on_surface };
-    let painter = ui.painter().with_clip_rect(plate);
-    let cy = plate.center().y;
-    let font = FontId::proportional(theme.text_size(TextRole::BodyLarge));
-    if st.apple {
-        let tile_x = if compact { plate.center().x } else { plate.left() + 8.0 + NAV_TILE * 0.5 };
-        paint_tile(ui, pos2(tile_x, cy), NAV_TILE, tile_color(section.index()), section.icon());
-        if !compact {
-            painter.text(pos2(plate.left() + 8.0 + NAV_TILE + 10.0, cy), Align2::LEFT_CENTER, section.title(), font, color);
+    let (area, shift) = press_layout(theme, base, plate);
+    press_content(ui, shift, |ui| {
+        let color = if selected { st.selected_text } else { p.on_surface };
+        let painter = ui.painter().with_clip_rect(area);
+        let cy = area.center().y;
+        let font = FontId::proportional(theme.text_size(TextRole::BodyLarge));
+        if st.apple {
+            let tile_x = if compact { area.center().x } else { area.left() + 8.0 + NAV_TILE * 0.5 };
+            paint_tile(ui, pos2(tile_x, cy), NAV_TILE, tile_color(section.index()), section.icon());
+            if !compact {
+                painter.text(pos2(area.left() + 8.0 + NAV_TILE + 10.0, cy), Align2::LEFT_CENTER, section.title(), font, color);
+            }
+        } else {
+            let icon_x = if compact { area.center().x } else { area.left() + 16.0 + 11.0 };
+            paint_symbol(&painter, section.icon(), pos2(icon_x, cy), 22.0, color);
+            if !compact {
+                painter.text(pos2(area.left() + 16.0 + 22.0 + 14.0, cy), Align2::LEFT_CENTER, section.title(), font, color);
+            }
         }
-    } else {
-        let icon_x = if compact { plate.center().x } else { plate.left() + 16.0 + 11.0 };
-        paint_symbol(&painter, section.icon(), pos2(icon_x, cy), 22.0, color);
-        if !compact {
-            painter.text(pos2(plate.left() + 16.0 + 22.0 + 14.0, cy), Align2::LEFT_CENTER, section.title(), font, color);
-        }
-    }
+    });
 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, section.title()));
     let resp = if compact { resp.on_hover_text(section.title()) } else { resp };

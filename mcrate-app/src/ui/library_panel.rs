@@ -12,7 +12,7 @@ use mcrate_core::ArtistRef;
 use super::library_entries::{Chip, Entry, EntryKind, Target, visible};
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::ripple;
-use super::widgets::{IconButton, artist_avatar, collage_sample, elided, icon_button, playlist_cover, press_rect};
+use super::widgets::{IconButton, artist_avatar, collage_sample, elided, icon_button, playlist_cover, press_content, press_layout, press_rect};
 use crate::app::{McrateApp, View};
 use crate::fonts;
 use crate::icons::{self, Icon};
@@ -313,9 +313,13 @@ impl McrateApp {
         ui.painter().rect_filled(rect, ROW_RADIUS, theme.hover_lift(hover));
         ripple::state_layer(ui, theme, ui.painter(), &resp, rect, ROW_RADIUS);
 
-        let cover = Rect::from_min_size(pos2(rect.left() + ROW_INSET, rect.center().y - COVER_SIZE / 2.0), Vec2::splat(COVER_SIZE));
-        self.paint_entry_cover(ui, theme, entry, cover);
-        paint_row_text(ui, theme, entry, (rect, cover.right() + TEXT_GAP), selected);
+        let (area, shift) = press_layout(theme, base, rect);
+        press_content(ui, shift, |ui| {
+            let cover = Rect::from_min_size(pos2(area.left() + ROW_INSET, area.center().y - COVER_SIZE / 2.0), Vec2::splat(COVER_SIZE));
+            self.paint_entry_cover(ui, theme, entry, cover);
+            paint_row_text(ui, theme, entry, (area, cover.right() + TEXT_GAP), selected);
+        });
+
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &entry.title));
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }

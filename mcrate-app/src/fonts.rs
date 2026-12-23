@@ -7,8 +7,9 @@
 //!
 //! Сглаживание (antialiasing / hinting) для обеих тем:
 //! - tessellation feathering включается в `Theme::apply`;
-//! - здесь на каждый FontData ставим FontTweak с hinting + subpixel_binning,
-//!   чтобы глифы Open Sans и Segoe UI выглядели мягко и ровно на любом DPI.
+//! - здесь на каждый FontData ставим FontTweak с subpixel_binning;
+//! - hinting выключен в обоих дизайнах: контуры букв не подгоняются под пиксели, поэтому форма не
+//!   меняется с размером.
 //!
 //! Возвращаем именно набор `FontDefinitions`, а не ставим его в контекст: тот же набор нужно
 //! отдать «закадровому» контексту стекла (egui_glass::LiveBackdrop), иначе текст и иконки
@@ -28,15 +29,14 @@ const OPENSANS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/OpenSans-Medium.t
 /// Имя семейства для выделенного текста (выбранный пункт панели).
 const SEMIBOLD_FAMILY: &str = "semibold";
 
-/// Tweak со включённым hinting и subpixel binning — сглаживание для обеих тем.
+/// Tweak с subpixel binning и без hinting — сглаживание для обоих дизайнов.
 fn smooth_tweak() -> FontTweak {
     FontTweak {
         scale: 1.0,
         // Небольшой сдвиг вверх часто лучше смотрится с AA.
         y_offset_factor: -0.05,
         y_offset: 0.0,
-        // Явно включаем хинтинг и субпиксельное биннинг (сглаживание).
-        hinting: Some(true),
+        hinting: Some(false),
         hinting_target: Default::default(),
         subpixel_binning: Some(true),
         ..Default::default()

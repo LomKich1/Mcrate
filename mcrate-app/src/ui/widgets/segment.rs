@@ -31,9 +31,10 @@ fn radii(outer: u8, pos: SegmentPos) -> CornerRadius {
     CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }
 }
 
-/// Углы плашки под нажатием: мелкие на стыках растут до внешнего радиуса вместе с вжатием `rect` в `shown`.
+/// Углы плашки под нажатием вместе с вжатием `rect` в `shown`: мелкие на стыках растут до внешнего радиуса
+/// группы, а внешние уже равны ему и не меняются.
 pub(crate) fn pressed_radius(theme: &Theme, radius: CornerRadius, (rect, shown): (Rect, Rect)) -> CornerRadius {
-    let amount = press_progress(press_scale(rect, shown), rect.size().max_elem());
+    let amount = press_progress(theme, press_scale(rect, shown), rect.size().max_elem());
     let outer = f32::from(theme.shape_radius(ShapeRole::ExtraLarge));
     let grow = |corner: u8| (f32::from(corner) + (outer - f32::from(corner)) * amount).round() as u8;
     CornerRadius { nw: grow(radius.nw), ne: grow(radius.ne), sw: grow(radius.sw), se: grow(radius.se) }
@@ -44,9 +45,12 @@ pub(crate) fn segment_shape(rect: Rect, radius: CornerRadius, fill: Color32) -> 
     Shape::rect_filled(rect, radius, fill)
 }
 
-/// Радиус для волны нажатия (она знает один радиус на все углы): берём самый большой, чтобы она не вылезала за внешние углы.
-pub(crate) fn ripple_corner(radius: CornerRadius) -> f32 {
-    f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se))
+/// Пока плашка движется, egui не должен округлять её края до пикселей, иначе она идёт ступеньками.
+pub(crate) fn unsnapped(mut shape: Shape, moving: bool) -> Shape {
+    if let (true, Shape::Rect(rect)) = (moving, &mut shape) {
+        rect.round_to_pixels = Some(false);
+    }
+    shape
 }
 
 /// Зазор между плашками в целых физических пикселях при `ppp` пикселей на логический (не меньше одного).
@@ -93,6 +97,12 @@ pub(crate) fn snap_plate(ui: &Ui, rect: Rect) -> Rect {
 pub(crate) fn track_plate(ui: &Ui, rect: Rect) -> Rect {
     let (top, bottom) = plate_edges(rect.top(), rect.bottom(), ui.ctx().pixels_per_point());
     Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), bottom.max(top)))
+}
+
+/// Плашка `plate` под нажатием: каждый край сдвинут так же, как у `rest` → `shown`. К пикселям не привязываем,
+/// иначе края двигались бы ступеньками.
+pub(crate) fn pressed_plate(plate: Rect, (rest, shown): (Rect, Rect)) -> Rect {
+    Rect::from_min_max(plate.min + (shown.min - rest.min), plate.max + (shown.max - rest.max))
 }
 
 /// Настраивает отступ между строками списка треков. Вызывать один раз для `ui` списка и до `rows_in_view`: он считает
@@ -193,11 +203,5 @@ mod tests {
     fn plate_never_turns_inside_out() {
         let (top, bottom) = plate_edges(10.0, 10.5, 1.0);
         assert!(bottom.max(top) >= top);
-    }
-
-    #[test]
-    fn ripple_uses_the_biggest_corner() {
-        assert_eq!(ripple_corner(at(0, 3)), f32::from(OUTER));
-        assert_eq!(ripple_corner(at(1, 3)), f32::from(SEGMENT_INNER_RADIUS));
     }
 }

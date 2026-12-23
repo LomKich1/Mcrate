@@ -11,7 +11,7 @@ use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::layout::SETTINGS_CONTENT_MAX_WIDTH;
 use crate::ui::metrics::MENU_CORNER;
 use crate::ui::ripple::state_layer;
-use crate::ui::widgets::{ButtonKind, pill_button, press_rect};
+use crate::ui::widgets::{ButtonKind, pill_button, press_content, press_layout, press_rect};
 
 /// Компактная M3-проба основных семантических ролей выбранной палитры.
 pub(super) fn palette_preview(ui: &mut Ui, theme: &Theme, palette: &Palette) {
@@ -113,26 +113,30 @@ fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, open
         painter.rect_filled(rect, 16.0, p.surface_container_high);
         state_layer(ui, theme, painter, &resp, rect, 16.0);
     }
-    painter.text(
-        pos2(rect.left() + 16.0, rect.center().y - 9.0),
-        egui::Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(15.0),
-        p.on_surface,
-    );
-    painter.text(
-        pos2(rect.left() + 16.0, rect.center().y + 11.0),
-        egui::Align2::LEFT_CENTER,
-        subtitle,
-        FontId::proportional(12.5),
-        p.on_surface_variant,
-    );
-    // Шеврон «>» поворачиваем на 90° по часовой, получается «v».
-    let (sin, cos) = (openness * std::f32::consts::FRAC_PI_2).sin_cos();
-    let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-    let c = pos2(rect.right() - 24.0, rect.center().y);
-    let pts: Vec<egui::Pos2> = [vec2(-3.0, -6.0), vec2(3.0, 0.0), vec2(-3.0, 6.0)].iter().map(|&v| c + rot(v)).collect();
-    painter.add(egui::Shape::line(pts, Stroke::new(2.0, p.on_surface_variant)));
+    let (area, shift) = press_layout(theme, base_rect, rect);
+    press_content(ui, shift, |ui| {
+        let painter = ui.painter();
+        painter.text(
+            pos2(area.left() + 16.0, area.center().y - 9.0),
+            egui::Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(15.0),
+            p.on_surface,
+        );
+        painter.text(
+            pos2(area.left() + 16.0, area.center().y + 11.0),
+            egui::Align2::LEFT_CENTER,
+            subtitle,
+            FontId::proportional(12.5),
+            p.on_surface_variant,
+        );
+        // Шеврон «>» поворачиваем на 90° по часовой, получается «v».
+        let (sin, cos) = (openness * std::f32::consts::FRAC_PI_2).sin_cos();
+        let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+        let c = pos2(area.right() - 24.0, area.center().y);
+        let pts: Vec<egui::Pos2> = [vec2(-3.0, -6.0), vec2(3.0, 0.0), vec2(-3.0, 6.0)].iter().map(|&v| c + rot(v)).collect();
+        painter.add(egui::Shape::line(pts, Stroke::new(2.0, p.on_surface_variant)));
+    });
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -207,16 +211,20 @@ fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, wid
         paint_row_state(painter, theme, rect, radius, &resp);
     } else {
         painter.rect_filled(rect, radius, theme.tonal_fill());
-        state_layer(ui, theme, painter, &resp, rect, MENU_CORNER as f32);
+        state_layer(ui, theme, painter, &resp, rect, radius);
     }
-    painter.text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(15.0), fg);
+    let (area, shift) = press_layout(theme, base_rect, rect);
+    press_content(ui, shift, |ui| {
+        let painter = ui.painter();
+        painter.text(pos2(area.left() + 20.0, area.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(15.0), fg);
 
-    // Плавный разворот оставляем геометрическим — иконка остаётся чёткой на каждом кадре.
-    let (sin, cos) = (openness * std::f32::consts::PI).sin_cos();
-    let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-    let c = pos2(rect.right() - 26.0, rect.center().y);
-    let pts: Vec<egui::Pos2> = [vec2(-5.0, -2.5), vec2(5.0, -2.5), vec2(0.0, 3.0)].iter().map(|&v| c + rot(v)).collect();
-    painter.add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
+        // Плавный разворот оставляем геометрическим — иконка остаётся чёткой на каждом кадре.
+        let (sin, cos) = (openness * std::f32::consts::PI).sin_cos();
+        let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+        let c = pos2(area.right() - 26.0, area.center().y);
+        let pts: Vec<egui::Pos2> = [vec2(-5.0, -2.5), vec2(5.0, -2.5), vec2(0.0, 3.0)].iter().map(|&v| c + rot(v)).collect();
+        painter.add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
+    });
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -262,23 +270,27 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, swatch: Color32, preset: ThemePres
     if !theme.glass_active() {
         state_layer(ui, theme, painter, &resp, rect, row_radius);
     }
-    // Точка показывает главный цвет самой темы (а не текущей), так темы легко различать.
-    let dot = pos2(rect.left() + 20.0, rect.center().y);
-    painter.circle_filled(dot, 8.0, swatch);
-    if !theme.glass_active() {
-        painter.circle_stroke(dot, 8.0, Stroke::new(1.0, with_alpha(fg, 70)));
-    }
-    let label_size = if theme.glass_active() { 15.0 } else { theme.text_size(TextRole::LabelLarge) };
-    painter.text(
-        pos2(rect.left() + 40.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        preset.label(),
-        FontId::proportional(label_size),
-        fg,
-    );
-    if selected {
-        icons::paint(theme, painter, Icon::Checkmark, pos2(rect.right() - 20.0, rect.center().y), 18.0, fg);
-    }
+    let (area, shift) = press_layout(theme, base_rect, rect);
+    press_content(ui, shift, |ui| {
+        let painter = ui.painter();
+        // Точка показывает главный цвет самой темы (а не текущей), так темы легко различать.
+        let dot = pos2(area.left() + 20.0, area.center().y);
+        painter.circle_filled(dot, 8.0, swatch);
+        if !theme.glass_active() {
+            painter.circle_stroke(dot, 8.0, Stroke::new(1.0, with_alpha(fg, 70)));
+        }
+        let label_size = if theme.glass_active() { 15.0 } else { theme.text_size(TextRole::LabelLarge) };
+        painter.text(
+            pos2(area.left() + 40.0, area.center().y),
+            egui::Align2::LEFT_CENTER,
+            preset.label(),
+            FontId::proportional(label_size),
+            fg,
+        );
+        if selected {
+            icons::paint(theme, painter, Icon::Checkmark, pos2(area.right() - 20.0, area.center().y), 18.0, fg);
+        }
+    });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -331,18 +343,21 @@ fn design_card(ui: &mut Ui, theme: &Theme, design: Design, name: &str, selected:
     let (base_rect, resp) = ui.allocate_exact_size(vec2(width, DESIGN_CARD_HEIGHT), Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base_rect);
     paint_design_card_frame(ui, theme, rect, &resp, selected);
-    let painter = ui.painter();
 
-    let pv = Rect::from_min_max(rect.min + vec2(12.0, 12.0), pos2(rect.right() - 12.0, rect.bottom() - 42.0));
-    match design {
-        Design::Material3 => paint_preview_m3(painter, theme, pv),
-        Design::LiquidGlass => paint_preview_glass(painter, theme, pv),
-    }
+    let (area, shift) = press_layout(theme, base_rect, rect);
+    press_content(ui, shift, |ui| {
+        let painter = ui.painter();
+        let pv = Rect::from_min_max(area.min + vec2(12.0, 12.0), pos2(area.right() - 12.0, area.bottom() - 42.0));
+        match design {
+            Design::Material3 => paint_preview_m3(painter, theme, pv),
+            Design::LiquidGlass => paint_preview_glass(painter, theme, pv),
+        }
 
-    painter.text(pos2(rect.left() + 16.0, rect.bottom() - 20.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(15.0), p.on_surface);
-    if selected {
-        painter.circle_filled(pos2(rect.right() - 22.0, rect.bottom() - 20.0), 6.0, p.primary);
-    }
+        painter.text(pos2(area.left() + 16.0, area.bottom() - 20.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(15.0), p.on_surface);
+        if selected {
+            painter.circle_filled(pos2(area.right() - 22.0, area.bottom() - 20.0), 6.0, p.primary);
+        }
+    });
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 

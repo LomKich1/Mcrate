@@ -5,7 +5,7 @@ use crate::icons::{self, Icon};
 use crate::theme::{Theme, with_alpha};
 use crate::ui::ripple;
 use crate::ui::widgets::{
-    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_tile, elided, request_link, row_hover, press_rect,
+    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_tile, elided, request_link, row_hover, press_content, press_layout, press_rect,
     remote_cover, title_link, track_cover,
 };
 use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
@@ -82,17 +82,18 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
     };
 
     // В обычной карточке сжимается весь прямоугольник; в карточке автора — только обложка.
-    let (paint_rect, cover, resp, text_rect) = match card.interaction {
+    let (paint_rect, cover, resp, text_rect, shift) = match card.interaction {
         MediaCardInteraction::Card => {
             let pressed = press_rect(ui, layout_resp.id, &layout_resp, layout_rect);
-            let side = pressed.width() - pad * 2.0;
-            let cover = Rect::from_min_size(pressed.min + vec2(pad, pad), Vec2::splat(side));
-            (pressed, cover, layout_resp, pressed)
+            let (area, shift) = press_layout(theme, layout_rect, pressed);
+            let cover = Rect::from_min_size(area.min + vec2(pad, pad), Vec2::splat(area.width() - pad * 2.0));
+            (pressed, cover, layout_resp, area, shift)
         }
         MediaCardInteraction::Cover => {
             let cover_resp = ui.interact(layout_cover, layout_resp.id.with("cover"), Sense::click());
             let pressed_cover = press_rect(ui, cover_resp.id, &cover_resp, layout_cover);
-            (layout_rect, pressed_cover, cover_resp, layout_rect)
+            // Обложка сжимается сама, остальное содержимое на месте.
+            (layout_rect, pressed_cover, cover_resp, layout_rect, press_layout(theme, layout_rect, layout_rect).1)
         }
     };
 
@@ -114,66 +115,68 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
         }
     }
 
-    match (card.cover_url, card.track) {
-        (Some(url), _) => remote_cover(ui, theme, cover, url, card.seed, cover_radius),
-        (None, Some(track)) => track_cover(ui, theme, cover, track, cover_radius),
-        (None, None) => cover_tile(ui, theme, cover, card.seed, cover_radius),
-    }
-    let painter = ui.painter();
+    press_content(ui, shift, |ui| {
+        match (card.cover_url, card.track) {
+            (Some(url), _) => remote_cover(ui, theme, cover, url, card.seed, cover_radius),
+            (None, Some(track)) => track_cover(ui, theme, cover, track, cover_radius),
+            (None, None) => cover_tile(ui, theme, cover, card.seed, cover_radius),
+        }
+        let painter = ui.painter();
 
-    // Состояние наведения привязано к той же области, которая принимает нажатие.
-    let hover = if card.show_play_overlay { row_hover(ui, theme, resp.id, &resp) } else { 0.0 };
-    let scrim = if is_current { 1.0 } else { hover };
-    if scrim > 0.0 {
-        let shade = Color32::from_black_alpha((COVER_SCRIM_ALPHA as f32 * scrim).round() as u8);
-        if card.round {
-            painter.circle_filled(cover.center(), cover.width() / 2.0, shade);
+        // Состояние наведения привязано к той же области, которая принимает нажатие.
+        let hover = if card.show_play_overlay { row_hover(ui, theme, resp.id, &resp) } else { 0.0 };
+        let scrim = if is_current { 1.0 } else { hover };
+        if scrim > 0.0 {
+            let shade = Color32::from_black_alpha((COVER_SCRIM_ALPHA as f32 * scrim).round() as u8);
+            if card.round {
+                painter.circle_filled(cover.center(), cover.width() / 2.0, shade);
+            } else {
+                painter.rect_filled(cover, cover_radius, shade);
+            }
+        }
+        if is_current {
+            let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
+            icons::paint_equalizer(painter, cover.center(), 32.0, bars, time, is_playing);
+            if is_playing {
+                ui.ctx().request_repaint();
+            }
+        }
+        if hover > 0.0 {
+            let icon = with_alpha(Color32::WHITE, (255.0 * hover).round() as u8);
+            icons::paint(theme, painter, Icon::Play, cover.center(), cover.height() * PLAY_RATIO, icon);
+        }
+
+        let text_w = text_rect.width() - pad * 2.0 - 4.0;
+        let text_cover_bottom = if card.interaction == MediaCardInteraction::Cover { layout_cover.bottom() } else { cover.bottom() };
+        let ty = text_cover_bottom + if glass { 8.0 } else { 10.0 };
+        let title = elided(painter, card.title, FontId::proportional(14.5), on_container, text_w);
+        let tx = text_rect.left() + pad + 2.0;
+        let sub_y = ty + title.size().y + 2.0;
+
+        if let Some(artist) = card.artist_link.as_ref() {
+            // Имя автора — отдельная ссылка; она не входит в область нажатия обложки.
+            let clip = Rect::from_min_size(pos2(tx, ty), vec2(text_w, title.size().y));
+            let spec = TitleLink { id: card_id.with("artist_title_link"), pos: pos2(tx, ty), color: on_container, clip };
+            if title_link(ui, spec, title, true) {
+                request_link(ui.ctx(), LinkRequest::Artist(artist.clone()));
+            }
+        } else if let Some(track) = card.track.filter(|_| card.track_links && !card.round) {
+            let clip = Rect::from_min_size(pos2(tx, ty), vec2(text_w, title.size().y));
+            let spec = TitleLink { id: card_id.with("title_link"), pos: pos2(tx, ty), color: on_container, clip };
+            // Название трека на карточке не кликабельно: нажатие по карточке запускает трек.
+            title_link(ui, spec, title, false);
+            let spec = ArtistLinks { id: card_id.with("artist_links"), pos: pos2(tx, sub_y), max_w: text_w, font: FontId::proportional(12.0), color: on_variant };
+            if let Some(artist) = artist_links(ui, spec, track) {
+                request_link(ui.ctx(), LinkRequest::Artist(artist));
+            }
         } else {
-            painter.rect_filled(cover, cover_radius, shade);
+            painter.galley(pos2(tx, ty), title, on_container);
+            if let Some(subtitle) = card.subtitle {
+                let sub = elided(painter, subtitle, FontId::proportional(12.0), on_variant, text_w);
+                painter.galley(pos2(tx, sub_y), sub, on_variant);
+            }
         }
-    }
-    if is_current {
-        let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
-        icons::paint_equalizer(painter, cover.center(), 32.0, bars, time, is_playing);
-        if is_playing {
-            ui.ctx().request_repaint();
-        }
-    }
-    if hover > 0.0 {
-        let icon = with_alpha(Color32::WHITE, (255.0 * hover).round() as u8);
-        icons::paint(theme, painter, Icon::Play, cover.center(), cover.height() * PLAY_RATIO, icon);
-    }
-
-    let text_w = text_rect.width() - pad * 2.0 - 4.0;
-    let text_cover_bottom = if card.interaction == MediaCardInteraction::Cover { layout_cover.bottom() } else { cover.bottom() };
-    let ty = text_cover_bottom + if glass { 8.0 } else { 10.0 };
-    let title = elided(painter, card.title, FontId::proportional(14.5), on_container, text_w);
-    let tx = text_rect.left() + pad + 2.0;
-    let sub_y = ty + title.size().y + 2.0;
-
-    if let Some(artist) = card.artist_link.as_ref() {
-        // Имя автора — отдельная ссылка; она не входит в область нажатия обложки.
-        let clip = Rect::from_min_size(pos2(tx, ty), vec2(text_w, title.size().y));
-        let spec = TitleLink { id: card_id.with("artist_title_link"), pos: pos2(tx, ty), color: on_container, clip };
-        if title_link(ui, spec, title, true) {
-            request_link(ui.ctx(), LinkRequest::Artist(artist.clone()));
-        }
-    } else if let Some(track) = card.track.filter(|_| card.track_links && !card.round) {
-        let clip = Rect::from_min_size(pos2(tx, ty), vec2(text_w, title.size().y));
-        let spec = TitleLink { id: card_id.with("title_link"), pos: pos2(tx, ty), color: on_container, clip };
-        // Название трека на карточке не кликабельно: нажатие по карточке запускает трек.
-        title_link(ui, spec, title, false);
-        let spec = ArtistLinks { id: card_id.with("artist_links"), pos: pos2(tx, sub_y), max_w: text_w, font: FontId::proportional(12.0), color: on_variant };
-        if let Some(artist) = artist_links(ui, spec, track) {
-            request_link(ui.ctx(), LinkRequest::Artist(artist));
-        }
-    } else {
-        painter.galley(pos2(tx, ty), title, on_container);
-        if let Some(subtitle) = card.subtitle {
-            let sub = elided(painter, subtitle, FontId::proportional(12.0), on_variant, text_w);
-            painter.galley(pos2(tx, sub_y), sub, on_variant);
-        }
-    }
+    });
 
     // Для режима Cover слой состояния и область hit-test обрезаны по обложке, а не по всей карточке.
     match card.interaction {

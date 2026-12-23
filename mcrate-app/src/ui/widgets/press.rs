@@ -1,24 +1,32 @@
 //! «Вдавливание» при нажатии: один вид для всех элементов приложения (такой же, как в ScheduleApp, M3 Expressive).
 //!
-//! Элемент уменьшается целиком вокруг центра: крупный (строка, карточка) до `WIDE_SCALE`, мелкий (кнопка-значок,
-//! аватар) сильнее, до `COMPACT_SCALE`. Движением управляет пружина: вжимается быстро, а после отпускания
+//! Элемент уменьшается вокруг центра: крупный (строка, карточка) до `WIDE_SCALE`, но каждый край уходит не дальше
+//! `PRESS_INSET_MAX` px во всех темах, поэтому от ширины окна сдвиг краёв не зависит. Мелкий (кнопка-значок, аватар) сжимается сильнее,
+//! до `COMPACT_SCALE`. У Liquid Glass крупные сжимаются слабее (`Theme::classic_press`). Движением управляет пружина: вжимается быстро, а после отпускания
 //! возвращается с лёгким отскоком. Даже очень быстрый щелчок сначала доходит до вжатого состояния.
 //! Содержимое строк при нажатии уменьшается вместе с плашкой: `press_content.rs`.
 
+use crate::theme::{Theme, classic_press_id};
 use egui::{Id, Rect, Response, Ui, Vec2};
 
-/// Масштаб крупного элемента при полном нажатии.
-const WIDE_SCALE: f32 = 0.98;
+/// Масштаб крупного элемента при полном нажатии (и его содержимого).
+const WIDE_SCALE: f32 = 0.96;
+/// Дальше этого край крупного элемента внутрь не уходит, px.
+const PRESS_INSET_MAX: f32 = 4.0;
+/// Масштаб крупного элемента в прежнем виде нажатия.
+const CLASSIC_WIDE_SCALE: f32 = 0.98;
 /// Масштаб мелкого элемента: вжатие мягкое (8 %), чтобы кнопки не «проваливались».
 const COMPACT_SCALE: f32 = 0.92;
 /// Элемент, обе стороны которого не больше этой, считается мелким, px.
 const COMPACT_MAX_SIDE: f32 = 64.0;
-/// Жёсткость и коэффициент затухания пружины (1.0: без отскока) при вжатии.
-const PRESS_SPRING: (f32, f32) = (1400.0, 0.9);
-/// То же при возврате: мягче и с заметным отскоком.
-const RELEASE_SPRING: (f32, f32) = (700.0, 0.55);
-/// С такого прогресса вжатие считается завершённым и быстрый щелчок можно отпускать.
+/// Жёсткость и коэффициент затухания пружины (1.0: без отскока) при вжатии: M3 standard default spatial.
+const PRESS_SPRING: (f32, f32) = (700.0, 0.9);
+/// То же при возврате, мягче и с лёгким отскоком: M3 expressive default spatial.
+const RELEASE_SPRING: (f32, f32) = (380.0, 0.8);
+/// Вжатие закончено, и быстрый щелчок можно отпускать: прогресс не меньше этого и пружина почти стоит.
+/// Как в ScheduleApp (`PressSquish.kt`), где отпускание ждёт конца анимации вжатия.
 const PRESS_REACHED: f32 = 0.99;
+const PRESS_SETTLED_VELOCITY: f32 = 0.2;
 /// Самый длинный шаг расчёта пружины, с: на более длинных она теряет точность.
 const SPRING_STEP: f32 = 1.0 / 240.0;
 /// Больше этого за кадр не просчитываем (окно «спало»), с.
@@ -54,7 +62,7 @@ impl Spring {
             self.velocity += (-stiffness * (self.value - target) - damping * self.velocity) * step;
             self.value += self.velocity * step;
         }
-        if self.value >= PRESS_REACHED {
+        if self.value >= PRESS_REACHED && self.velocity.abs() < PRESS_SETTLED_VELOCITY {
             self.pending = false;
         }
         let rest = !self.pending && (self.value - target).abs() < REST_VALUE && self.velocity.abs() < REST_VELOCITY;
@@ -92,15 +100,28 @@ fn progress(ui: &Ui, id: Id, resp: &Response) -> f32 {
 }
 
 /// Масштаб полного нажатия для элемента с наибольшей стороной `side`.
-fn pressed_scale(side: f32) -> f32 {
-    if side <= COMPACT_MAX_SIDE { COMPACT_SCALE } else { WIDE_SCALE }
+fn pressed_scale(side: f32, classic: bool) -> f32 {
+    match (side <= COMPACT_MAX_SIDE, classic) {
+        (true, _) => COMPACT_SCALE,
+        (false, true) => CLASSIC_WIDE_SCALE,
+        (false, false) => WIDE_SCALE,
+    }
+}
+
+/// Прямоугольник `rect`, вжатый на долю `amount` (0 покой, 1 полное нажатие, при отскоке чуть меньше нуля).
+fn shrunk(rect: Rect, amount: f32, classic: bool) -> Rect {
+    let side = rect.size().max_elem();
+    let relative = (1.0 - pressed_scale(side, classic)) * 0.5;
+    let limit = if side <= COMPACT_MAX_SIDE { f32::INFINITY } else { PRESS_INSET_MAX };
+    let inset = |length: f32| (length * relative).min(limit) * amount;
+    rect.shrink2(Vec2::new(inset(rect.width()), inset(rect.height())))
 }
 
 /// Нажатие любого элемента: прямоугольник, уменьшенный вокруг центра. Клик по-прежнему ловится по
 /// исходному `rect`, поэтому края не дрожат под курсором.
 pub(in crate::ui) fn press_rect(ui: &Ui, id: Id, resp: &Response, rect: Rect) -> Rect {
-    let scale = 1.0 - (1.0 - pressed_scale(rect.size().max_elem())) * progress(ui, id, resp);
-    Rect::from_center_size(rect.center(), Vec2::new(rect.width() * scale, rect.height() * scale))
+    let classic = ui.ctx().data(|data| data.get_temp::<bool>(classic_press_id())).unwrap_or(false);
+    shrunk(rect, progress(ui, id, resp), classic)
 }
 
 /// Нажатие кнопки: сжатый прямоугольник и общий масштаб содержимого (1.0 в покое). Масштабом умножают всё, что
@@ -117,8 +138,8 @@ pub(in crate::ui) fn press_scale(rect: Rect, shown: Rect) -> f32 {
 
 /// Насколько элемент с наибольшей стороной `side` вдавлен (0..1) при масштабе `scale`: для теней, формы углов и
 /// слоёв состояния, которые должны нарастать вместе с нажатием.
-pub(in crate::ui) fn press_progress(scale: f32, side: f32) -> f32 {
-    ((1.0 - scale) / (1.0 - pressed_scale(side))).clamp(0.0, 1.0)
+pub(in crate::ui) fn press_progress(theme: &Theme, scale: f32, side: f32) -> f32 {
+    ((1.0 - scale) / (1.0 - pressed_scale(side, theme.classic_press()))).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -129,10 +150,21 @@ mod tests {
 
     #[test]
     fn small_elements_shrink_more_than_wide_ones() {
-        assert_eq!(pressed_scale(40.0), COMPACT_SCALE);
-        assert_eq!(pressed_scale(700.0), WIDE_SCALE);
+        assert_eq!(pressed_scale(40.0, false), COMPACT_SCALE);
+        assert_eq!(pressed_scale(700.0, false), WIDE_SCALE);
+        assert_eq!(pressed_scale(700.0, true), CLASSIC_WIDE_SCALE);
     }
 
+    #[test]
+    fn wide_rows_press_in_by_the_same_pixels_at_any_width() {
+        for (width, classic) in [500.0_f32, 900.0, 2400.0].into_iter().flat_map(|w| [(w, false), (w, true)]) {
+            let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 72.0));
+            let shown = shrunk(rect, 1.0, classic);
+            assert!((shown.left() - PRESS_INSET_MAX).abs() < 1e-3, "ширина {width}");
+            let scale = pressed_scale(width, classic);
+            assert!((press_scale(rect, shown) - scale).abs() < 1e-4, "содержимое от ширины не зависит");
+        }
+    }
     #[test]
     fn quick_click_still_reaches_the_pressed_state() {
         let mut spring = Spring::default();
@@ -153,14 +185,15 @@ mod tests {
             moving = spring.advance((false, false), FRAME);
             lowest = lowest.min(spring.value);
         }
-        assert!(lowest < -0.05, "отскок должен быть виден: {lowest}");
+        assert!(lowest < -0.005, "лёгкий отскок есть: {lowest}");
         assert!(!moving && spring.value == 0.0);
     }
 
     #[test]
     fn progress_runs_from_zero_to_one() {
-        assert_eq!(press_progress(1.0, 40.0), 0.0);
-        assert!((press_progress(COMPACT_SCALE, 40.0) - 1.0).abs() < 1e-5);
-        assert_eq!(press_progress(1.02, 40.0), 0.0, "отскок не считается нажатием");
+        let theme = Theme::new(&crate::settings::GraphicsSettings::default());
+        assert_eq!(press_progress(&theme, 1.0, 40.0), 0.0);
+        assert!((press_progress(&theme, COMPACT_SCALE, 40.0) - 1.0).abs() < 1e-5);
+        assert_eq!(press_progress(&theme, 1.02, 40.0), 0.0, "отскок не считается нажатием");
     }
 }

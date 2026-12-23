@@ -11,7 +11,7 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
-use super::segment::{pressed_radius, SEGMENT_INNER_RADIUS, SegmentPos, ripple_corner, segment_radius, segment_shape, track_plate};
+use super::segment::{pressed_radius, SEGMENT_INNER_RADIUS, SegmentPos, segment_radius, segment_shape, track_plate, pressed_plate, unsnapped};
 use super::track_columns::{ColumnSpec, ExtraColumns, LIKE_SIZE, MORE_INSET_RIGHT, MORE_SIZE, RowCells, RowMetrics, paint_cells};
 use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
 use crate::controller::DownloadVisual;
@@ -171,7 +171,7 @@ fn track_row_body(
     let shift = PressShift::new(rect, body);
     // Плашка строки (только Material 3, сегментированный список): рисуется первой, чтобы лежать под волной
     // нажатия и содержимым, и по сжатому `body`.
-    let segment = (!theme.glass_active()).then(|| {
+    let segment_area = (!theme.glass_active()).then(|| {
         let mut radius = segment_radius(theme, pos);
         // Соседу удаляемой строки углы растут, соседу появляющейся (`like_reveal`) уменьшаются.
         let changing = thanos::segment_corner_progress(ui.ctx(), row_id, pos.index, now)
@@ -189,11 +189,13 @@ fn track_row_body(
                 radius.se = animated;
             }
         }
-        pressed_radius(theme, radius, (rect, body))
+        let radius = pressed_radius(theme, radius, (rect, body));
+        let plate = if theme.classic_press() { track_plate(ui, body) } else { pressed_plate(track_plate(ui, rect), (rect, body)) };
+        let shape = segment_shape(plate, radius, theme.palette.surface_container_high);
+        ui.painter().add(unsnapped(shape, body != rect && !theme.classic_press()));
+        // Волна и крапинки повторяют эту же плашку со всеми четырьмя углами.
+        LayerArea { rect: plate, corner: radius }
     });
-    if let Some(radius) = segment {
-        ui.painter().add(segment_shape(track_plate(ui, body), radius, theme.palette.surface_container_high));
-    }
     let hover = row_hover(ui, theme, id.with(index), &resp);
     let ripple_slot = ripple::reserve_slot(ui);
 
@@ -213,8 +215,8 @@ fn track_row_body(
     paint_row_text(ui, theme, rect, cover.right(), track, (&metrics, extra.title_right, is_current, shift, row_id));
     paint_row_buttons(ui, theme, rect, track, (metrics.show_like, shift), row_id);
 
-    let corner = segment.map_or_else(|| theme.shape_radius(ShapeRole::Large) as f32, ripple_corner);
-    ripple::press_sparkles(ui, theme, ripple_slot, &resp, LayerArea { rect: body, corner });
+    let area = segment_area.unwrap_or_else(|| LayerArea { rect: body, corner: theme.shape_radius(ShapeRole::Large).into() });
+    ripple::press_sparkles(ui, theme, ripple_slot, &resp, area);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let accessible_label = format!("{} — {}", track.title, artists_text(track));
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_current, accessible_label.clone()));

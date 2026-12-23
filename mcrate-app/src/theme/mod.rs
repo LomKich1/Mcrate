@@ -93,6 +93,11 @@ pub enum Surface {
     Dialog,
 }
 
+/// Ключ признака «прежний вид нажатия» в памяти egui (`Theme::classic_press`).
+pub(crate) fn classic_press_id() -> egui::Id {
+    egui::Id::unique("classic_press")
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub settings: GraphicsSettings,
@@ -212,9 +217,16 @@ impl Theme {
         }
     }
 
+    /// Прежний вид нажатия (масштаб 0,98, крапинки): только у Liquid Glass.
+    pub fn classic_press(&self) -> bool {
+        self.glass_active()
+    }
+
     /// Применить визуальный стиль к egui (цвета виджетов, шрифты, отступы).
     pub fn apply(&self, ctx: &Context) {
         ctx.set_visuals(self.visuals());
+        // `press_rect` не получает тему, поэтому вид нажатия лежит в памяти egui.
+        ctx.data_mut(|data| data.insert_temp(classic_press_id(), self.classic_press()));
 
         // Сглаживание шрифтов (antialiasing) для обеих тем: feathering на краях
         // глифов + чуть мягче размер, чтобы Open Sans и Segoe UI не выглядели
