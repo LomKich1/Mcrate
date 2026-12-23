@@ -36,7 +36,7 @@ pub(super) use press::{press_button, press_progress, press_rect};
 pub(super) use press_content::{PressShift, press_content, press_layout};
 pub(crate) use search::{search_bar_fixed, search_height};
 pub(crate) use search_glass::{clear_slots as clear_glass_search_slots, paint_glass_search, take_slots as take_glass_search_slots};
-pub(crate) use segment::{SegmentPos, apply_list_gap, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate, unsnapped};
+pub(crate) use segment::{SegmentPos, apply_list_gap, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate, plate_shape};
 pub(crate) use selectable::{SelectableText, selectable_galley};
 pub(crate) use slider::slider_bar;
 pub(crate) use text::elided;

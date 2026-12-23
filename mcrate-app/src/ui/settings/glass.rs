@@ -127,7 +127,7 @@ fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, open
             pos2(area.left() + 16.0, area.center().y + 11.0),
             egui::Align2::LEFT_CENTER,
             subtitle,
-            FontId::proportional(12.5),
+            FontId::proportional(theme.text_size(TextRole::BodySmall)),
             p.on_surface_variant,
         );
         // Шеврон «>» поворачиваем на 90° по часовой, получается «v».
@@ -203,8 +203,9 @@ fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, wid
     let (base_rect, resp) = ui.allocate_exact_size(vec2(width, MENU_BUTTON_H), Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
-    let bottom = (MENU_CORNER as f32 * (1.0 - openness)).round() as u8;
-    let radius = CornerRadius { nw: MENU_CORNER, ne: MENU_CORNER, sw: bottom, se: bottom };
+    let corner = if theme.glass_active() { MENU_CORNER } else { crate::theme::radius::EXTRA_LARGE };
+    let bottom = (f32::from(corner) * (1.0 - openness)).round() as u8;
+    let radius = CornerRadius { nw: corner, ne: corner, sw: bottom, se: bottom };
     let fg = if theme.glass_active() { theme.palette.on_surface } else { theme.on_tonal() };
     if theme.glass_active() {
         painter.rect_filled(rect, radius, with_alpha(theme.palette.surface_container_high, 110));

@@ -8,8 +8,10 @@
 //! - Фон не сплошной (стекло, Mica/Acrylic): цвет заглушки взять неоткуда, и содержимое режется на куски. Каждая
 //!   фигура, задевающая угол, делится на несколько фигур с разными прямоугольными обрезками. Вместе они повторяют
 //!   скруглённый контур: середина и боковые полосы целиком, а на каждом угле узкие горизонтальные полоски в один
-//!   физический пиксель. Обрезка идёт по пикселям, сглаживания у неё нет: край получается ступенчатым.
+//!   физический пиксель. Пиксели, через которые проходит дуга, получают копию фигуры с прозрачностью по доле
+//!   площади внутри дуги: это сглаживание.
 
+use egui::epaint::shape_transform::adjust_colors;
 use egui::epaint::{ClippedShape, Mesh, Vertex, WHITE_UV};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::{Color32, Pos2, Rect, Shape, Ui, pos2, vec2};
@@ -18,6 +20,8 @@ use crate::theme::Theme;
 
 /// Сколько отрезков в дуге заглушки. Огрех хорды при радиусе 28 px и 24 отрезках около 0,02 px: глазом не виден.
 const CAP_SEGMENTS: usize = 24;
+/// Сколько ступеней прозрачности у сглаженного края нарезки.
+const COVERAGE_LEVELS: f32 = 8.0;
 
 /// Выполняет `add` и обрезает всё, что оно нарисовало, по прямоугольнику `rect` со скруглёнными углами `radius`.
 /// Рисует `add` в тот же слой, что и `ui`: фигуры забираются из слоя по номерам до и после вызова.
@@ -93,40 +97,80 @@ fn corner_squares(rect: Rect, radius: f32) -> [Rect; 4] {
     ]
 }
 
-/// Строки угла сверху вниз: `(от, до, сдвиг)`. `от` и `до` считаются от верхнего края, `сдвиг` это расстояние от бокового
-/// края до дуги на середине строки, округлённое до целого числа шагов `step`. Строки с одинаковым сдвигом склеены.
-fn corner_rows(radius: f32, step: f32) -> Vec<(f32, f32, f32)> {
-    let count = (radius / step).ceil() as usize;
-    let mut rows: Vec<(f32, f32, f32)> = Vec::new();
-    for k in 0..count {
-        let (from, to) = (k as f32 * step, ((k + 1) as f32 * step).min(radius));
-        let middle = (from + to) / 2.0;
-        let reach = (radius * radius - (radius - middle).powi(2)).max(0.0).sqrt();
-        let inset = (((radius - reach) / step).round() * step).min(radius);
-        match rows.last_mut() {
-            Some(last) if (last.2 - inset).abs() < step * 0.5 => last.1 = to,
-            _ => rows.push((from, to, inset)),
-        }
-    }
-    rows
+/// Кусок угла: строки от `from` до `to` (от верхнего края), по горизонтали от `x0` до `x1` (от бокового края внутрь),
+/// непрозрачность `coverage`.
+#[derive(Clone, Copy)]
+struct CornerRun {
+    from: f32,
+    to: f32,
+    x0: f32,
+    x1: f32,
+    coverage: f32,
 }
 
-/// Непересекающиеся прямоугольники, которые вместе повторяют `rect` со скруглёнными углами `radius`.
-fn clip_pieces(rect: Rect, radius: f32, step: f32) -> Vec<Rect> {
-    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let mut pieces = vec![
-        Rect::from_min_max(pos2(l + radius, t), pos2(r - radius, b)), // середина на всю высоту
-        Rect::from_min_max(pos2(l, t + radius), pos2(l + radius, b - radius)), // левая полоса между углами
-        Rect::from_min_max(pos2(r - radius, t + radius), pos2(r, b - radius)), // правая
-    ];
-    for (from, to, inset) in corner_rows(radius, step) {
-        for (top, bottom) in [(t + from, t + to), (b - to, b - from)] {
-            pieces.push(Rect::from_min_max(pos2(l + inset, top), pos2(l + radius, bottom)));
-            pieces.push(Rect::from_min_max(pos2(r - radius, top), pos2(r - inset, bottom)));
+/// Куски одного угла при пикселе `step`: сплошная часть каждой строки и отдельные пиксели на дуге с долей площади.
+fn corner_runs(radius: f32, step: f32) -> Vec<CornerRun> {
+    let mut runs: Vec<CornerRun> = Vec::new();
+    for k in 0..(radius / step).ceil() as usize {
+        let (from, to) = (k as f32 * step, ((k + 1) as f32 * step).min(radius));
+        // Дуга на четырёх высотах внутри строки.
+        let insets: [f32; 4] = std::array::from_fn(|j| {
+            let y = from + (to - from) * (j as f32 + 0.5) / 4.0;
+            radius - (radius * radius - (radius - y).powi(2)).max(0.0).sqrt()
+        });
+        for column in 0..(radius / step).ceil() as usize {
+            let x0 = column as f32 * step;
+            let end = (x0 + step).min(radius);
+            let area = insets.iter().map(|inset| ((end - inset) / (end - x0)).clamp(0.0, 1.0)).sum::<f32>() / 4.0;
+            let coverage = (area * COVERAGE_LEVELS).round() / COVERAGE_LEVELS;
+            let solid = coverage >= 1.0;
+            if coverage > 0.0 {
+                push_run(&mut runs, CornerRun { from, to, x0, x1: if solid { radius } else { end }, coverage });
+            }
+            if solid {
+                break;
+            }
         }
     }
-    pieces.retain(|piece| piece.width() > 0.0 && piece.height() > 0.0);
+    runs
+}
+
+/// Добавляет кусок, склеивая его с таким же из строки выше: обрезок должно быть поменьше.
+fn push_run(runs: &mut Vec<CornerRun>, next: CornerRun) {
+    let above = runs.iter_mut().rev().take(8).find(|run| {
+        run.to == next.from && run.x0 == next.x0 && run.x1 == next.x1 && run.coverage == next.coverage
+    });
+    match above {
+        Some(run) => run.to = next.to,
+        None => runs.push(next),
+    }
+}
+
+/// Непересекающиеся прямоугольники с непрозрачностью, которые вместе повторяют `rect` со скруглёнными углами.
+fn clip_pieces(rect: Rect, radius: f32, step: f32) -> Vec<(Rect, f32)> {
+    let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let mut pieces = vec![
+        (Rect::from_min_max(pos2(l + radius, t), pos2(r - radius, b)), 1.0), // середина на всю высоту
+        (Rect::from_min_max(pos2(l, t + radius), pos2(l + radius, b - radius)), 1.0), // левая полоса между углами
+        (Rect::from_min_max(pos2(r - radius, t + radius), pos2(r, b - radius)), 1.0), // правая
+    ];
+    for run in corner_runs(radius, step) {
+        for (top, bottom) in [(t + run.from, t + run.to), (b - run.to, b - run.from)] {
+            pieces.push((Rect::from_min_max(pos2(l + run.x0, top), pos2(l + run.x1, bottom)), run.coverage));
+            pieces.push((Rect::from_min_max(pos2(r - run.x1, top), pos2(r - run.x0, bottom)), run.coverage));
+        }
+    }
+    pieces.retain(|(piece, _)| piece.width() > 0.0 && piece.height() > 0.0);
     pieces
+}
+
+/// Копия фигуры с непрозрачностью `coverage`.
+fn faded(shape: &Shape, coverage: f32) -> Shape {
+    let mut copy = shape.clone();
+    if coverage < 1.0 {
+        adjust_colors(&mut copy, move |color| *color = color.gamma_multiply(coverage));
+    }
+    copy
 }
 
 /// Есть ли у прямоугольника площадь или хотя бы длина (линия-разделитель имеет нулевую высоту, но видна).
@@ -136,8 +180,10 @@ fn has_extent(rect: Rect) -> bool {
 
 /// Режет фигуры слоя с номера `start` до конца, которые задевают углы: первый кусок остаётся на месте фигуры, остальные
 /// дописываются в конец слоя (в прежнем порядке фигур: куски не пересекаются, и порядок между ними не важен).
-fn split_at_corners(list: &mut PaintList, start: ShapeIdx, corners: &[Rect; 4], pieces: &[Rect]) {
-    let visible = |shape: &ClippedShape| shape.shape.visual_bounding_rect().intersect(shape.clip_rect);
+fn split_at_corners(list: &mut PaintList, start: ShapeIdx, corners: &[Rect; 4], pieces: &[(Rect, f32)]) {
+    let visible = |shape: &ClippedShape| {
+        shape.transform_after_tessellation.mul_rect(shape.shape.visual_bounding_rect()).intersect(shape.clip_rect)
+    };
     let touching: Vec<(usize, ClippedShape)> = list
         .all_entries()
         .enumerate()
@@ -150,14 +196,21 @@ fn split_at_corners(list: &mut PaintList, start: ShapeIdx, corners: &[Rect; 4], 
         .collect();
     for (idx, shape) in touching {
         let bounds = visible(&shape);
-        let mut clips = pieces.iter().filter(|piece| piece.intersects(bounds)).map(|piece| piece.intersect(shape.clip_rect)).filter(|clip| has_extent(*clip));
-        let Some(first) = clips.next() else {
+        let mut clips = pieces
+            .iter()
+            .filter(|(piece, _)| piece.intersects(bounds))
+            .map(|(piece, coverage)| (piece.intersect(shape.clip_rect), *coverage))
+            .filter(|(clip, _)| has_extent(*clip));
+        let Some((first, coverage)) = clips.next() else {
             list.reset_shape(ShapeIdx(idx)); // от фигуры в скруглённый контур ничего не попало
             continue;
         };
-        list.mutate_shape(ShapeIdx(idx), |slot| slot.clip_rect = first);
-        for clip in clips {
-            let added = list.add(clip, shape.shape.clone());
+        list.mutate_shape(ShapeIdx(idx), |slot| {
+            slot.clip_rect = first;
+            slot.shape = faded(&shape.shape, coverage);
+        });
+        for (clip, coverage) in clips {
+            let added = list.add(clip, faded(&shape.shape, coverage));
             // Копия должна сжиматься вместе с оригиналом (`press_content`).
             list.mutate_shape(added, |slot| slot.transform_after_tessellation = shape.transform_after_tessellation);
         }
@@ -178,7 +231,7 @@ mod tests {
 
     #[test]
     fn pieces_do_not_overlap() {
-        let pieces = clip_pieces(RECT, 16.0, 0.5);
+        let pieces: Vec<Rect> = clip_pieces(RECT, 16.0, 0.5).iter().map(|piece| piece.0).collect();
         for (i, a) in pieces.iter().enumerate() {
             for b in &pieces[i + 1..] {
                 let overlap = a.intersect(*b);
@@ -193,7 +246,7 @@ mod tests {
         let radius = 16.0_f32;
         let want = 100.0 * 100.0 - (4.0 - std::f32::consts::PI) * radius * radius;
         for step in [1.0, 0.5, 1.0 / 3.0] {
-            let got = area(&clip_pieces(RECT, radius, step));
+            let got: f32 = clip_pieces(RECT, radius, step).iter().map(|(piece, coverage)| piece.width() * piece.height() * coverage).sum();
             assert!((got - want).abs() < 12.0, "шаг {step}: площадь {got} вместо {want}");
         }
     }
@@ -201,7 +254,7 @@ mod tests {
     #[test]
     fn pieces_stay_inside_the_rectangle_and_the_arc() {
         let radius = 16.0_f32;
-        for piece in clip_pieces(RECT, radius, 1.0) {
+        for (piece, _) in clip_pieces(RECT, radius, 1.0) {
             assert!(RECT.contains_rect(piece));
             // Дальний от центра угол каждого куска не выходит за дугу больше, чем на шаг.
             let center = RECT.center();
@@ -209,7 +262,7 @@ mod tests {
                 let dx = (corner.x - center.x).abs() - (RECT.width() / 2.0 - radius);
                 let dy = (corner.y - center.y).abs() - (RECT.height() / 2.0 - radius);
                 if dx > 0.0 && dy > 0.0 {
-                    assert!(dx.hypot(dy) <= radius + 1.01, "угол {corner:?} вышел за дугу");
+                    assert!(dx.hypot(dy) <= radius + 1.5, "угол {corner:?} вышел за дугу");
                 }
             }
         }
@@ -243,10 +296,17 @@ mod tests {
         let blue: Vec<_> = shapes.iter().filter(|s| s.shape.visual_bounding_rect().width() < 30.0).collect();
         assert_eq!(blue.len(), 1, "середина не режется");
         assert_eq!(blue[0].clip_rect, RECT);
-        let red: Vec<Rect> = shapes.iter().filter(|s| s.shape.visual_bounding_rect().width() > 90.0).map(|s| s.clip_rect).collect();
+        let red: Vec<f32> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.rect.width() > 90.0 => Some(s.clip_rect.area() * f32::from(r.fill.a()) / 255.0),
+                _ => None,
+            })
+            .collect();
         assert!(red.len() > 3, "угловая фигура разрезана на куски");
         let want = 100.0 * 100.0 - (4.0 - std::f32::consts::PI) * 16.0 * 16.0;
-        assert!((area(&red) - want).abs() < 16.0, "куски дают площадь {} вместо {want}", area(&red));
+        let got: f32 = red.iter().sum();
+        assert!((got - want).abs() < 16.0, "куски дают площадь {got} вместо {want}");
     }
 
     /// Площадь заглушки с учётом прозрачности вершин: сумма площадей треугольников на среднюю прозрачность.

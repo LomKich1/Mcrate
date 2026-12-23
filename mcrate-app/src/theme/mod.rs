@@ -50,14 +50,26 @@ pub enum TextRole {
 /// Непрозрачность панели в режиме «50 %» (половина от 255).
 const HALF_PANE_ALPHA: u8 = 128;
 
+/// Общая шкала скруглений (M3 Expressive). Радиусы в интерфейсе берутся только отсюда или из `shape_radius`.
+pub(crate) mod radius {
+    pub(crate) const EXTRA_SMALL: u8 = 4;
+    pub(crate) const SMALL: u8 = 8;
+    pub(crate) const MEDIUM: u8 = 12;
+    pub(crate) const LARGE: u8 = 16;
+    pub(crate) const LARGE_INCREASED: u8 = 20;
+    pub(crate) const EXTRA_LARGE: u8 = 28;
+    /// «Капсула»: egui сам ограничивает радиус половиной меньшей стороны.
+    pub(crate) const FULL: u8 = 255;
+}
+
 const SHAPE_TOKENS: [(ShapeRole, u8, u8); 7] = [
     (ShapeRole::None, 0, 0),
-    (ShapeRole::ExtraSmall, 4, 8),
-    (ShapeRole::Small, 8, 12),
-    (ShapeRole::Medium, 12, 16),
-    (ShapeRole::Large, 16, 20),
-    (ShapeRole::ExtraLarge, 28, 28),
-    (ShapeRole::Full, 28, 28),
+    (ShapeRole::ExtraSmall, radius::EXTRA_SMALL, 8),
+    (ShapeRole::Small, radius::SMALL, 12),
+    (ShapeRole::Medium, radius::MEDIUM, 16),
+    (ShapeRole::Large, radius::LARGE, 20),
+    (ShapeRole::ExtraLarge, radius::EXTRA_LARGE, 28),
+    (ShapeRole::Full, radius::FULL, 28),
 ];
 
 const TEXT_TOKENS: [(TextRole, f32, f32); 15] = [
@@ -72,10 +84,10 @@ const TEXT_TOKENS: [(TextRole, f32, f32); 15] = [
     (TextRole::TitleSmall, 14.0, 14.0),
     (TextRole::BodyLarge, 16.0, 16.0),
     (TextRole::BodyMedium, 14.0, 15.0),
-    (TextRole::BodySmall, 12.0, 12.5),
+    (TextRole::BodySmall, 13.0, 12.5),
     (TextRole::LabelLarge, 14.0, 14.0),
     (TextRole::LabelMedium, 12.0, 12.5),
-    (TextRole::LabelSmall, 11.0, 12.0),
+    (TextRole::LabelSmall, 12.0, 12.0),
 ];
 
 /// Какие бывают поверхности (контейнеры) в интерфейсе.

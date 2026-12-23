@@ -26,6 +26,12 @@ const OPENSANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/OpenSans-Regular
 /// Open Sans Medium: выделенный текст Material 3 (вес 500 используют роли Label и Title).
 const OPENSANS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/OpenSans-Medium.ttf");
 
+/// Roboto (шрифт шкалы M3): те же начертания, для сравнения с Open Sans.
+const ROBOTO_REGULAR: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
+const ROBOTO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Roboto-Medium.ttf");
+/// Шрифт Material 3: `true` Roboto, `false` Open Sans.
+const M3_USE_ROBOTO: bool = true;
+
 /// Имя семейства для выделенного текста (выбранный пункт панели).
 const SEMIBOLD_FAMILY: &str = "semibold";
 
@@ -69,7 +75,9 @@ pub fn definitions(design: Design) -> egui::FontDefinitions {
 /// Open Sans первым в «Proportional» (встроенные шрифты egui остаются запасными для символов,
 /// которых нет в Open Sans), Open Sans Medium: в полужирном семействе.
 fn add_opensans(fonts: &mut egui::FontDefinitions) {
-    add_opensans_from(fonts, OPENSANS_REGULAR, OPENSANS_MEDIUM);
+    // Ключи «opensans» в `add_opensans_from` это имена мест под основной шрифт M3, какой бы файл в них ни лежал.
+    let (regular, medium) = if M3_USE_ROBOTO { (ROBOTO_REGULAR, ROBOTO_MEDIUM) } else { (OPENSANS_REGULAR, OPENSANS_MEDIUM) };
+    add_opensans_from(fonts, regular, medium);
 }
 
 /// `add_opensans` для заданных файлов шрифта. Повреждённый файл (не TTF/OTF) пропускается: egui при первом же тексте

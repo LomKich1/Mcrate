@@ -45,7 +45,7 @@ const COMPACT_HEADER_HEIGHT: f32 = 56.0;
 /// Пустое место сверху прокручиваемого содержимого: под ним лежит мини-шапка, пока большая шапка не прокручена, px.
 const COMPACT_CONTENT_TOP: f32 = COMPACT_HEADER_HEIGHT + 6.0;
 /// Радиус скругления правого нижнего угла мини-шапки (как у списка треков), px.
-const COMPACT_PANEL_RADIUS: u8 = 16;
+const COMPACT_PANEL_RADIUS: u8 = crate::theme::radius::LARGE;
 /// Отступ справа от ника до края мини-шапки, px.
 const COMPACT_PANEL_PADDING_END: f32 = 18.0;
 /// Размер аватара в закреплённой строке автора, px.

@@ -1,6 +1,7 @@
 //! Полоса вкладок с одним скользящим индикатором: «Все / Популярные / Альбомы» на экране автора
 //! и «Все / SoundCloud / Spotify / …» в выборе сервиса для поиска. Один блок на оба места, чтобы вкладки выглядели одинаково.
 
+use crate::ui::anim::{DEFAULT_SPATIAL, spring_to};
 use egui::{Align, Align2, Context, CursorIcon, FontId, Id, Layout, Rect, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 
 use crate::theme::{TextRole, Theme, glass};
@@ -12,7 +13,7 @@ const CAPSULE_PILL_INSET: f32 = 4.0;
 /// Расстояние между вкладками, px.
 const TAB_GAP: f32 = 4.0;
 /// Скругление области ripple вкладки, px.
-const TAB_RIPPLE_RADIUS: f32 = 8.0;
+const TAB_RIPPLE_RADIUS: f32 = crate::theme::radius::SMALL as f32;
 /// Боковой отступ индикатора выбранной вкладки, px.
 const TAB_INDICATOR_INSET: f32 = 8.0;
 /// Толщина индикатора выбранной вкладки Material 3, px.
@@ -146,6 +147,17 @@ fn tab_strip_with_look(ui: &mut Ui, theme: &Theme, (salt, look, centered): (&str
 /// Индикатор выбранной вкладки: скользит к новой вкладке после щелчка (без анимации при «уменьшении движения»).
 fn paint_indicator(ui: &mut Ui, theme: &Theme, (salt, look): (&str, TabLook), rects: &[Rect], (selected, clicked): (usize, Option<usize>)) {
     let id: Id = ui.scope_id().with(salt);
+    if !theme.glass_active() {
+        // Material 3: края индикатора идут пружиной. Считаем от первой вкладки, чтобы сдвиг окна не анимировался.
+        let origin = rects[0].left();
+        let destination = tab_indicator_rect(rects[clicked.unwrap_or(selected)], look);
+        let motion = (DEFAULT_SPATIAL, 0.1, theme.settings.reduce_motion);
+        let left = origin + spring_to(ui.ctx(), id.with("left"), destination.left() - origin, motion);
+        let right = origin + spring_to(ui.ctx(), id.with("right"), destination.right() - origin, motion);
+        let y = destination.top();
+        ui.painter().line_segment([pos2(left, y), pos2(right, y)], Stroke::new(TAB_INDICATOR_STROKE, theme.palette.primary));
+        return;
+    }
     let now = ui.input(|input| input.time);
     let mut animation = ui.ctx().data_mut(|data| data.get_temp::<TabIndicatorAnimation>(id));
     if animation.is_some_and(|state| state.target_index != selected) {

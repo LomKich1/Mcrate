@@ -4,14 +4,16 @@
 
 use super::press::{press_progress, press_scale};
 use crate::theme::{ShapeRole, Theme};
-use egui::{Color32, CornerRadius, Rect, Shape, Ui, pos2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
 
 /// Желаемый зазор между плашками соседних строк (логические пиксели). Настоящий зазор всегда целое число физических
 /// пикселей (`gap_pixels`): егуи привязывает каждый край прямоугольника к пикселю экрана независимо, и дробный зазор
 /// вроде 2,1 после округления выходил то в один пиксель, то в два, то в три в зависимости от позиции строки.
 pub(crate) const SEGMENT_GAP: f32 = 2.0;
 /// Радиус угла на стыке плашек.
-pub(crate) const SEGMENT_INNER_RADIUS: u8 = 4;
+pub(crate) const SEGMENT_INNER_RADIUS: u8 = crate::theme::radius::EXTRA_SMALL;
+/// Отрезков в дуге угла движущейся плашки.
+const ARC_SEGMENTS: usize = 16;
 
 /// Место строки в списке: номер (с нуля) и сколько всего строк.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,24 +35,56 @@ fn radii(outer: u8, pos: SegmentPos) -> CornerRadius {
 
 /// Углы плашки под нажатием вместе с вжатием `rect` в `shown`: мелкие на стыках растут до внешнего радиуса
 /// группы, а внешние уже равны ему и не меняются.
-pub(crate) fn pressed_radius(theme: &Theme, radius: CornerRadius, (rect, shown): (Rect, Rect)) -> CornerRadius {
+pub(crate) fn pressed_radius(theme: &Theme, radius: CornerRadius, press: (Rect, Rect)) -> CornerRadius {
+    let [nw, ne, se, sw] = pressed_radii(theme, radius, press).map(|corner| corner.round() as u8);
+    CornerRadius { nw, ne, sw, se }
+}
+
+/// То же без округления, по часовой стрелке от левого верхнего угла.
+fn pressed_radii(theme: &Theme, radius: CornerRadius, (rect, shown): (Rect, Rect)) -> [f32; 4] {
     let amount = press_progress(theme, press_scale(rect, shown), rect.size().max_elem());
     let outer = f32::from(theme.shape_radius(ShapeRole::ExtraLarge));
-    let grow = |corner: u8| (f32::from(corner) + (outer - f32::from(corner)) * amount).round() as u8;
-    CornerRadius { nw: grow(radius.nw), ne: grow(radius.ne), sw: grow(radius.sw), se: grow(radius.se) }
+    [radius.nw, radius.ne, radius.se, radius.sw].map(|corner| f32::from(corner) + (outer - f32::from(corner)) * amount)
+}
+
+/// Контур скруглённого прямоугольника по часовой стрелке (так egui сглаживает край), радиусы дробные.
+fn outline(rect: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+    let limit = rect.width().min(rect.height()) * 0.5;
+    let corners = [
+        (rect.left_top(), vec2(1.0, 1.0)),
+        (rect.right_top(), vec2(-1.0, 1.0)),
+        (rect.right_bottom(), vec2(-1.0, -1.0)),
+        (rect.left_bottom(), vec2(1.0, -1.0)),
+    ];
+    let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS + 1));
+    for (quarter, ((corner, inward), radius)) in corners.into_iter().zip(radii).enumerate() {
+        let radius = radius.min(limit).max(0.5);
+        let center = corner + inward * radius;
+        for i in 0..=ARC_SEGMENTS {
+            // Дуга левого верхнего угла начинается слева (угол π), каждая следующая на четверть оборота дальше.
+            let turn = 2.0 + quarter as f32 + i as f32 / ARC_SEGMENTS as f32;
+            let angle = turn * std::f32::consts::FRAC_PI_2;
+            points.push(center + vec2(angle.cos(), angle.sin()) * radius);
+        }
+    }
+    points
+}
+
+/// Плашка `plate` строки, нажатой из `press.0` в `press.1`; `radius`: её углы в покое. Пока она движется, рисуется
+/// контуром с дробными координатами и радиусами: у прямоугольника egui радиус целый, а края липнут к пикселям,
+/// отчего нажатие шло ступеньками.
+pub(crate) fn plate_shape(theme: &Theme, plate: Rect, radius: CornerRadius, press: (Rect, Rect), fill: Color32) -> Shape {
+    let moving = (press.0.size() - press.1.size()).abs().max_elem() > 0.01;
+    if moving && !theme.classic_press() {
+        Shape::convex_polygon(outline(plate, pressed_radii(theme, radius, press)), fill, Stroke::NONE)
+    } else {
+        segment_shape(plate, pressed_radius(theme, radius, press), fill)
+    }
 }
 
 /// Плашка строки.
 pub(crate) fn segment_shape(rect: Rect, radius: CornerRadius, fill: Color32) -> Shape {
     Shape::rect_filled(rect, radius, fill)
-}
-
-/// Пока плашка движется, egui не должен округлять её края до пикселей, иначе она идёт ступеньками.
-pub(crate) fn unsnapped(mut shape: Shape, moving: bool) -> Shape {
-    if let (true, Shape::Rect(rect)) = (moving, &mut shape) {
-        rect.round_to_pixels = Some(false);
-    }
-    shape
 }
 
 /// Зазор между плашками в целых физических пикселях при `ppp` пикселей на логический (не меньше одного).

@@ -265,7 +265,7 @@ pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32
 /// Боковой отступ содержимого плоской «таблетки».
 const PILL_PAD_X: f32 = 18.0;
 /// Скругление нажатой «таблетки» Material 3, px.
-const PILL_PRESSED_RADIUS: f32 = 12.0;
+const PILL_PRESSED_RADIUS: f32 = crate::theme::radius::MEDIUM as f32;
 /// Высота «таблетки» в Material 3.
 const PILL_H: f32 = 40.0;
 /// Наименьшая высота стеклянной «таблетки».

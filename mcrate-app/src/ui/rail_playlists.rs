@@ -35,7 +35,7 @@ const ROW_GAP: f32 = 2.0;
 /// Отступ обложки от края строки, px.
 const ROW_INSET: f32 = 8.0;
 /// Скругление строки. Концентрично обложке: внешний радиус = внутренний + отступ (как у рейки и пунктов).
-const ROW_RADIUS: f32 = 20.0;
+const ROW_RADIUS: f32 = crate::theme::radius::LARGE_INCREASED as f32;
 /// Сторона обложки: строка минус отступ сверху и снизу, px.
 const COVER_SIZE: f32 = ROW_HEIGHT - ROW_INSET * 2.0;
 /// Скругление обложки.

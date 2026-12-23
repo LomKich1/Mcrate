@@ -2,7 +2,7 @@
 
 use super::shelf::SHELF_HOVER_KEY;
 use crate::icons::{self, Icon};
-use crate::theme::{Theme, with_alpha};
+use crate::theme::{TextRole, Theme, with_alpha};
 use crate::ui::ripple;
 use crate::ui::widgets::{
     ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_tile, elided, request_link, row_hover, press_content, press_layout, press_rect,
@@ -165,14 +165,14 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
             let spec = TitleLink { id: card_id.with("title_link"), pos: pos2(tx, ty), color: on_container, clip };
             // Название трека на карточке не кликабельно: нажатие по карточке запускает трек.
             title_link(ui, spec, title, false);
-            let spec = ArtistLinks { id: card_id.with("artist_links"), pos: pos2(tx, sub_y), max_w: text_w, font: FontId::proportional(12.0), color: on_variant };
+            let spec = ArtistLinks { id: card_id.with("artist_links"), pos: pos2(tx, sub_y), max_w: text_w, font: FontId::proportional(theme.text_size(TextRole::BodySmall)), color: on_variant };
             if let Some(artist) = artist_links(ui, spec, track) {
                 request_link(ui.ctx(), LinkRequest::Artist(artist));
             }
         } else {
             painter.galley(pos2(tx, ty), title, on_container);
             if let Some(subtitle) = card.subtitle {
-                let sub = elided(painter, subtitle, FontId::proportional(12.0), on_variant, text_w);
+                let sub = elided(painter, subtitle, FontId::proportional(theme.text_size(TextRole::BodySmall)), on_variant, text_w);
                 painter.galley(pos2(tx, sub_y), sub, on_variant);
             }
         }

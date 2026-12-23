@@ -13,7 +13,7 @@ use super::widgets::{
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::glass::PLAYER_COVER_RADIUS;
-use crate::theme::{Theme, with_alpha};
+use crate::theme::{TextRole, Theme, with_alpha};
 
 /// Высота содержимого панели: ряд кнопок + зазор + строка перемотки.
 const CONTROLS_H: f32 = 52.0; // высота главной кнопки «играть»
@@ -74,7 +74,7 @@ impl McrateApp {
                 let painter = ui.painter().clone();
                 let title = elided(&painter, &t.title, FontId::proportional(if compact { 13.5 } else { 15.0 }), p.on_surface, text_w);
                 let artists =
-                    (!compact).then(|| elided(&painter, &artists_text(&t), FontId::proportional(12.5), p.on_surface_variant, text_w));
+                    (!compact).then(|| elided(&painter, &artists_text(&t), FontId::proportional(theme.text_size(TextRole::BodySmall)), p.on_surface_variant, text_w));
                 let gap = 3.0;
                 let block_h = title.size().y + artists.as_ref().map_or(0.0, |a| gap + a.size().y);
                 let x = rect.right() + 14.0;
@@ -95,7 +95,7 @@ impl McrateApp {
                         id: Id::unique("pb_track_artists"),
                         pos: pos2(x, y),
                         max_w: text_w,
-                        font: FontId::proportional(12.5),
+                        font: FontId::proportional(theme.text_size(TextRole::BodySmall)),
                         color: p.on_surface_variant,
                     };
                     if let Some(artist) = artist_links(ui, spec, &t) {

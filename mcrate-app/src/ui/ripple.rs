@@ -8,7 +8,6 @@
 //! Случайность детерминирована положением зерна на сетке, поэтому крапинки не «пляшут» от кадра к кадру,
 //! а мерцают только по времени. Всё обрезано по скруглённому прямоугольнику элемента.
 
-use crate::ui::widgets::unsnapped;
 use egui::{CornerRadius, Color32, Id, Mesh, Painter, Pos2, Rect, Response, Shape, Ui, layers::ShapeIdx, pos2};
 use std::f32::consts::{PI};
 
@@ -354,7 +353,7 @@ fn sparkle_shape(ui: &Ui, theme: &Theme, resp: &Response, area: LayerArea, tint:
     let held = resp.is_pointer_button_down_on();
     if theme.settings.reduce_motion {
         // «Уменьшить движение»: без бега и мерцания, только ровная заливка, пока кнопка зажата.
-        return held.then(|| unsnapped(Shape::rect_filled(rect, corner, with_alpha(tint.color, REDUCED_MOTION_ALPHA)), true));
+        return held.then(|| Shape::rect_filled(rect, corner, with_alpha(tint.color, REDUCED_MOTION_ALPHA)));
     }
     let frame = frame_at(rect, p.origin, age);
     let mut shapes = Vec::with_capacity(2);

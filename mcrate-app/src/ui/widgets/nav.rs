@@ -44,7 +44,7 @@ const ITEM_HEIGHT: f32 = 48.0;
 /// Liquid Glass: иконка лежит на квадратной плитке с тенью. Сторона плитки, её скругление, отступ плитки
 /// от края пункта и размер иконки на ней, px.
 const TILE_SIZE: f32 = 36.0;
-const TILE_RADIUS: f32 = 12.0;
+const TILE_RADIUS: f32 = crate::theme::radius::MEDIUM as f32;
 const TILE_INSET: f32 = 6.0;
 const TILE_ICON: f32 = 20.0;
 /// Расстояние от плитки до подписи, px.
@@ -189,6 +189,6 @@ fn paint_glass_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, glyph_
 /// Мелкая подпись у правого края пункта («бета», «скоро»).
 fn paint_trailing(painter: &egui::Painter, rect: Rect, trailing: Option<&str>, fg: Color32, glyph_scale: f32) {
     if let Some(t) = trailing {
-        painter.text(pos2(rect.right() - 14.0 * glyph_scale, rect.center().y), Align2::RIGHT_CENTER, t, FontId::proportional(11.0 * glyph_scale), fg);
+        painter.text(pos2(rect.right() - 14.0 * glyph_scale, rect.center().y), Align2::RIGHT_CENTER, t, FontId::proportional((12.0 * glyph_scale).max(12.0)), fg);
     }
 }

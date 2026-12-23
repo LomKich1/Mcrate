@@ -8,8 +8,9 @@ use std::sync::{Mutex, OnceLock};
 
 use std::sync::Arc;
 
+use egui::emath::TSTransform;
 use egui::epaint::{Mesh, Vertex};
-use egui::{Align2, Color32, ColorImage, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
+use egui::{Color32, ColorImage, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
 use iconflow::{IconRef, Pack, Size, Style, try_icon};
@@ -192,6 +193,10 @@ impl Icon {
     }
 }
 
+/// Во сколько раз крупнее экрана растеризуется значок: готовая картинка уменьшается обратно, и каждый пиксель
+/// экрана берёт среднее из четырёх. 1.0 возвращает обычную растеризацию (для сравнения).
+const ICON_OVERSAMPLE: f32 = 2.0;
+
 /// Зарегистрировать Material Symbols и Fluent в одном наборе шрифтов.
 /// Оба набора загружаются при старте, чтобы переключение темы не требовало перезагрузки окна.
 pub fn add_to_definitions(fonts: &mut egui::FontDefinitions) {
@@ -243,7 +248,8 @@ pub fn paint(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, size: f
     } else {
         let glyph = icon.material_glyph();
         let shift_up = (0.05 + icon.material_nudge_up()) * size;
-        painter.text(center - vec2(0.0, shift_up), Align2::CENTER_CENTER, glyph.codepoint, FontId::new(size, glyph.font_family()), color);
+        let font = FontId::new(size, glyph.font_family());
+        paint_glyph_in_line(painter, glyph.codepoint.to_owned(), font, center - vec2(0.0, shift_up), color);
     }
 }
 
@@ -276,14 +282,38 @@ fn paint_scaled_impl(theme: &Theme, painter: &Painter, (icon, centered): (Icon, 
     let (galley, anchor, shift_up) = icon_layout(theme, painter, (icon, centered), size, color);
     // Куда в итоге встанет точка `anchor` значка: сдвиг вверх тоже сжимается вместе со значком.
     let target = center - vec2(0.0, shift_up * scale);
-    let origin = target - anchor;
-    if scale >= 0.999 {
-        painter.galley(origin, galley, color); // в покое обычный чёткий текст
-        return;
-    }
-    let [w, h] = painter.ctx().fonts(|fonts| fonts.font_image_size());
-    let mesh = scaled_mesh(&galley, (origin, target, scale), vec2(1.0 / w as f32, 1.0 / h as f32));
-    painter.add(Shape::mesh(mesh));
+    add_glyph(painter, galley, target - anchor, (target, scale.min(1.0)), color);
+}
+
+/// Раскладка значка крупнее в `ICON_OVERSAMPLE` раз.
+fn layout_glyph(painter: &Painter, character: String, font: FontId, color: Color32) -> Arc<Galley> {
+    painter.layout_no_wrap(character, FontId::new(font.size * ICON_OVERSAMPLE, font.family), color)
+}
+
+/// Кладёт раскладку из `layout_glyph` в обычном размере: левый верхний угол в `top_left` (на целом физическом
+/// пикселе), затем сжатие в `scale` раз вокруг `pivot`. Всё это уже после тесселяции, поэтому сжатие плавное.
+fn add_glyph(painter: &Painter, galley: Arc<Galley>, top_left: Pos2, (pivot, scale): (Pos2, f32), color: Color32) {
+    let ppp = painter.ctx().pixels_per_point();
+    let origin = pos2((top_left.x * ppp).round() / ppp, (top_left.y * ppp).round() / ppp);
+    let shrink = TSTransform::from_scaling(ICON_OVERSAMPLE.recip());
+    let press = TSTransform::new(pivot.to_vec2() * (1.0 - scale), scale);
+    let index = painter.add(Shape::galley((origin.to_vec2() * ICON_OVERSAMPLE).to_pos2(), galley, color));
+    painter.ctx().graphics_mut(|layers| {
+        layers.entry(painter.layer_id()).mutate_shape(index, |shape| shape.transform_after_tessellation = press * shrink);
+    });
+}
+
+/// Значок серединой строки шрифта в `center` (как `painter.text` с `CENTER_CENTER`).
+fn paint_glyph_in_line(painter: &Painter, character: String, font: FontId, center: Pos2, color: Color32) {
+    let galley = layout_glyph(painter, character, font, color);
+    let top_left = center - galley.size() * (0.5 / ICON_OVERSAMPLE);
+    add_glyph(painter, galley, top_left, (center, 1.0), color);
+}
+
+/// Символ Material Symbols по центру точки, с поправкой вверх на 5% размера (как в `paint`).
+pub(crate) fn paint_material(painter: &Painter, icon: MaterialIcon, center: Pos2, size: f32, color: Color32) {
+    let font = FontId::new(size, icon.font_family());
+    paint_glyph_in_line(painter, icon.codepoint.to_owned(), font, center - vec2(0.0, 0.05 * size), color);
 }
 
 /// Раскладка символа значка: сама раскладка, точка внутри неё, которая должна встать в центр, и сдвиг вверх (px) для
@@ -292,17 +322,17 @@ fn icon_layout(theme: &Theme, painter: &Painter, (icon, centered): (Icon, bool),
     if theme.glass_active() {
         let glyph = icon.fluent_glyph();
         let character = char::from_u32(glyph.codepoint).unwrap_or('?').to_string();
-        let galley = painter.layout_no_wrap(character, FontId::new(size, FontFamily::Name(glyph.family.into())), color);
-        let anchor = galley.mesh_bounds.center().to_vec2();
+        let galley = layout_glyph(painter, character, FontId::new(size, FontFamily::Name(glyph.family.into())), color);
+        let anchor = galley.mesh_bounds.center().to_vec2() / ICON_OVERSAMPLE;
         return (galley, anchor, 0.0);
     }
     let glyph = icon.material_glyph();
-    let galley = painter.layout_no_wrap(glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), color);
+    let galley = layout_glyph(painter, glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), color);
     if centered {
-        let anchor = galley.mesh_bounds.center().to_vec2();
+        let anchor = galley.mesh_bounds.center().to_vec2() / ICON_OVERSAMPLE;
         (galley, anchor, 0.0)
     } else {
-        let anchor = galley.size() * 0.5;
+        let anchor = galley.size() * (0.5 / ICON_OVERSAMPLE);
         (galley, anchor, (0.05 + icon.material_nudge_up()) * size)
     }
 }
@@ -329,9 +359,9 @@ fn scaled_mesh(galley: &Galley, (origin, pivot, scale): (Pos2, Pos2, f32), uv_no
 
 /// Рисует символ так, что середина его видимого контура (`mesh_bounds`) совпадает с `center`.
 fn paint_glyph_centered(painter: &Painter, character: String, font: FontId, center: Pos2, color: Color32) {
-    let galley = painter.layout_no_wrap(character, font, color);
-    let mesh_center = galley.mesh_bounds.center();
-    painter.galley(center - mesh_center.to_vec2(), galley, color);
+    let galley = layout_glyph(painter, character, font, color);
+    let top_left = center - galley.mesh_bounds.center().to_vec2() / ICON_OVERSAMPLE;
+    add_glyph(painter, galley, top_left, (center, 1.0), color);
 }
 
 /// Середина видимого рисунка в прямоугольнике текселей `[min, max)` атласа шрифтов, в текселях от `min`.
@@ -382,7 +412,7 @@ fn ink_correction(painter: &Painter, galley: &Galley, (icon, size): (Icon, f32))
         let image = painter.ctx().fonts(|fonts| fonts.image());
         let ink = ink_center(&image, (min, max))?;
         let rect_center = vec2((max[0] - min[0]) as f32, (max[1] - min[1]) as f32) * 0.5;
-        Some((ink - rect_center) / ppp)
+        Some((ink - rect_center) / (ppp * ICON_OVERSAMPLE))
     })();
     // Не нашли (глиф ещё не в атласе): поправки нет, и пробуем снова в следующем кадре.
     let Some(correction) = measured else { return Vec2::ZERO };
@@ -403,10 +433,11 @@ pub fn paint_rotated(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2,
     let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
     let pivot = origin + anchor;
     let [w, h] = painter.ctx().fonts(|fonts| fonts.font_image_size());
-    let mut mesh = scaled_mesh(&galley, (origin, pivot, 1.0), vec2(1.0 / w as f32, 1.0 / h as f32));
+    let shrink = (Pos2::ZERO, Pos2::ZERO, ICON_OVERSAMPLE.recip());
+    let mut mesh = scaled_mesh(&galley, shrink, vec2(1.0 / w as f32, 1.0 / h as f32));
     let rotation = egui::emath::Rot2::from_angle(angle);
     for vertex in &mut mesh.vertices {
-        vertex.pos = pivot + rotation * (vertex.pos - pivot);
+        vertex.pos = pivot + rotation * (origin + vertex.pos.to_vec2() - pivot);
     }
     painter.add(Shape::mesh(mesh));
 }

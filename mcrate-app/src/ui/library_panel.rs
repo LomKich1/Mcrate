@@ -24,7 +24,7 @@ const ROW_INSET: f32 = 8.0;
 /// Сторона обложки: строка минус отступы, px.
 const COVER_SIZE: f32 = ROW_HEIGHT - ROW_INSET * 2.0;
 /// Скругление плитки обложки (плейлист или своя коллекция) и строки; строка концентрична обложке.
-const COVER_RADIUS: f32 = 10.0;
+const COVER_RADIUS: f32 = crate::theme::radius::MEDIUM as f32;
 const ROW_RADIUS: f32 = COVER_RADIUS + ROW_INSET;
 /// Зазор между строками и между обложкой и текстом, px.
 const ROW_GAP: f32 = 2.0;

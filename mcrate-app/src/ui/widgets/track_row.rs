@@ -11,7 +11,7 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
-use super::segment::{pressed_radius, SEGMENT_INNER_RADIUS, SegmentPos, segment_radius, segment_shape, track_plate, pressed_plate, unsnapped};
+use super::segment::{pressed_radius, SEGMENT_INNER_RADIUS, SegmentPos, segment_radius, track_plate, pressed_plate, plate_shape};
 use super::track_columns::{ColumnSpec, ExtraColumns, LIKE_SIZE, MORE_INSET_RIGHT, MORE_SIZE, RowCells, RowMetrics, paint_cells};
 use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
 use crate::controller::DownloadVisual;
@@ -189,10 +189,10 @@ fn track_row_body(
                 radius.se = animated;
             }
         }
-        let radius = pressed_radius(theme, radius, (rect, body));
+        let rest = radius;
+        let radius = pressed_radius(theme, rest, (rect, body));
         let plate = if theme.classic_press() { track_plate(ui, body) } else { pressed_plate(track_plate(ui, rect), (rect, body)) };
-        let shape = segment_shape(plate, radius, theme.palette.surface_container_high);
-        ui.painter().add(unsnapped(shape, body != rect && !theme.classic_press()));
+        ui.painter().add(plate_shape(theme, plate, rest, (rect, body), theme.palette.surface_container_high));
         // Волна и крапинки повторяют эту же плашку со всеми четырьмя углами.
         LayerArea { rect: plate, corner: radius }
     });
@@ -230,7 +230,7 @@ fn paint_row_index(ui: &Ui, theme: &Theme, rect: Rect, index: usize) {
         pos2(rect.left() + ROW_INDEX_RIGHT, rect.center().y),
         Align2::RIGHT_CENTER,
         format!("{}", index + 1),
-        FontId::proportional(12.5),
+        FontId::proportional(theme.text_size(TextRole::BodySmall)),
         theme.palette.on_surface_variant,
     );
 }
@@ -247,7 +247,7 @@ fn paint_row_cover(ui: &mut Ui, theme: &Theme, cover: Rect, track: &Track, show_
     }
     let painter = ui.painter();
     if is_current {
-        painter.rect_filled(cover, 12.0, Color32::from_black_alpha(COVER_SCRIM_ALPHA));
+        painter.rect_filled(cover, crate::theme::radius::MEDIUM, Color32::from_black_alpha(COVER_SCRIM_ALPHA));
         // При наведении эквалайзер плавно сменяется кнопкой воспроизведения (клик по строке запускает трек заново).
         let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
         icons::paint_equalizer(painter, cover.center(), 18.0, bars, time, is_playing);
@@ -283,7 +283,7 @@ fn paint_provider_badge(ui: &Ui, cover: Rect, track: &Track) {
     let width = (cover.width() * 0.42).clamp(14.0, 21.0);
     let height = (cover.height() * 0.26).clamp(10.0, 13.0);
     let badge = Rect::from_min_size(pos2(cover.right() - width, cover.bottom() - height), vec2(width, height));
-    ui.painter().rect_filled(badge, 2.0, Color32::from_black_alpha(205));
+    ui.painter().rect_filled(badge, crate::theme::radius::EXTRA_SMALL, Color32::from_black_alpha(205));
     ui.painter().text(badge.center(), Align2::CENTER_CENTER, label, FontId::proportional(height * 0.78), Color32::WHITE);
 }
 
@@ -353,7 +353,7 @@ fn paint_row_title(ui: &Ui, theme: &Theme, (rect, clip): (Rect, Rect), track: &T
 
 /// Длительность трека; `at`: правый край её текста по середине строки.
 fn paint_row_duration(ui: &Ui, theme: &Theme, at: Pos2, track: &Track) {
-    let time_size = if theme.glass_active() { 12.5 } else { theme.text_size(TextRole::LabelSmall) };
+    let time_size = theme.text_size(TextRole::BodySmall);
     ui.painter().text(
         at,
         Align2::RIGHT_CENTER,

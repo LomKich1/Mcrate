@@ -8,6 +8,7 @@
 //!
 //! Всё рисуется самим кодом по ролям палитры, поэтому подстраивается под любую из 12 тем.
 
+use crate::ui::anim::{DEFAULT_SPATIAL, spring_to};
 use std::sync::Arc;
 
 use egui::{
@@ -21,13 +22,13 @@ use mcrate_providers::CoverImage;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
 use crate::ui::widgets::{
-    SegmentPos, glide_begin, paint_image, press_content, press_layout, press_rect, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate, unsnapped,
+    SegmentPos, glide_begin, paint_image, press_content, press_layout, press_rect, pressed_radius, segment_gap, segment_radius, snap_plate, plate_shape,
 };
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
 /// строка шрифта иконок центрируется по метрикам шрифта, а не по самому рисунку (так же в `icons::paint`).
 pub(crate) fn paint_symbol(painter: &Painter, icon: MaterialIcon, center: Pos2, size: f32, color: Color32) {
-    painter.text(center - vec2(0.0, 0.05 * size), Align2::CENTER_CENTER, icon.codepoint, FontId::new(size, icon.font_family()), color);
+    crate::icons::paint_material(painter, icon, center, size, color);
 }
 
 /// Подпись раздела над блоком строк: «ОФОРМЛЕНИЕ», «ПОДКЛЮЧЕНИЯ»... Мелкие заглавные с разрядкой.
@@ -148,13 +149,13 @@ pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row
             let bg_slot = glide_begin(ui);
             let wave_slot = glide_begin(ui);
             let out = row_ui(ui, theme, id, i, row);
-            let radius = pressed_radius(theme, segment_radius(theme, SegmentPos { index: i, count }), (out.resp.rect, out.plate));
+            let rest = segment_radius(theme, SegmentPos { index: i, count });
+            let radius = pressed_radius(theme, rest, (out.resp.rect, out.plate));
             // В покое плашка ложится на пиксели экрана (ровный зазор между соседями); при нажатии она сжата целиком
             // (`press_rect`), и привязывать её к пикселям не нужно: это сломало бы плавность.
             let pressed = (out.resp.rect.size() - out.plate.size()).abs().max_elem() > 0.01;
             let plate = if pressed { out.plate } else { snap_plate(ui, out.resp.rect) };
-            let shape = segment_shape(plate, radius, theme.palette.surface_container_high);
-            ui.painter().set(bg_slot, unsnapped(shape, pressed));
+            ui.painter().set(bg_slot, plate_shape(theme, plate, rest, (out.resp.rect, out.plate), theme.palette.surface_container_high));
             if out.interactive {
                 press_sparkles(ui, theme, wave_slot, &out.resp, LayerArea { rect: plate, corner: radius });
             }
@@ -432,24 +433,26 @@ fn paint_chip(ui: &Ui, theme: &Theme, rect: Rect, resp: &Response, chip: &Chip<'
 /// Выкл: контурная дорожка и маленький бегунок; вкл: дорожка цвета primary и крупный бегунок с галочкой.
 fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: Pos2, on: bool) {
     let p = &theme.palette;
-    let time = if theme.settings.reduce_motion { 0.0 } else { 0.16 };
-    let t = ui.ctx().animate_bool_with_time(id.with("switch"), on, time);
+    // `t` может чуть выходить за 0..1 (отскок): положение и размер это показывают, цвета нет.
+    let motion = (DEFAULT_SPATIAL, 0.001, theme.settings.reduce_motion);
+    let t = spring_to(ui.ctx(), id.with("switch"), if on { 1.0 } else { 0.0 }, motion);
+    let mix = t.clamp(0.0, 1.0);
     let track = Rect::from_center_size(center, vec2(52.0, 32.0));
     let painter = ui.painter();
 
-    painter.rect_filled(track, 16.0, p.surface_container_highest.lerp_to_gamma(p.primary, t));
+    painter.rect_filled(track, crate::theme::radius::FULL, p.surface_container_highest.lerp_to_gamma(p.primary, mix));
     // Контур виден только у выключенного (по мере включения гаснет).
-    let outline_alpha = ((1.0 - t) * 255.0).round() as u8;
+    let outline_alpha = ((1.0 - mix) * 255.0).round() as u8;
     if outline_alpha > 0 {
-        painter.rect_stroke(track, 16.0, Stroke::new(2.0, with_alpha(p.outline, outline_alpha)), StrokeKind::Inside);
+        painter.rect_stroke(track, crate::theme::radius::FULL, Stroke::new(2.0, with_alpha(p.outline, outline_alpha)), StrokeKind::Inside);
     }
 
     let radius = 8.0 + 4.0 * t;
     let x = track.left() + 16.0 + (track.width() - 32.0) * t;
     let thumb = pos2(x, center.y);
-    painter.circle_filled(thumb, radius, p.outline.lerp_to_gamma(p.on_primary, t));
+    painter.circle_filled(thumb, radius, p.outline.lerp_to_gamma(p.on_primary, mix));
     if t > 0.02 {
-        paint_symbol(painter, mi::ICON_CHECK, thumb, 16.0, with_alpha(p.primary, (t * 255.0).round() as u8));
+        paint_symbol(painter, mi::ICON_CHECK, thumb, 16.0, with_alpha(p.primary, (mix * 255.0).round() as u8));
     }
 }
 

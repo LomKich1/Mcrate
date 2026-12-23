@@ -139,7 +139,7 @@ fn paint_selection_pill(ui: &mut Ui, theme: &Theme, compact: bool, pill_slot: Sh
 /// Диаметр круглой пилюли выбора в узкой рейке: как у кнопки настроек и как круг, который нажимается у пункта.
 const COMPACT_INDICATOR_DIAMETER: f32 = COMPACT_ITEM_DIAMETER;
 /// Радиус скругления пилюли выбора в обычной рейке (пилюля повторяет форму пункта).
-const INDICATOR_RADIUS: f32 = 24.0;
+const INDICATOR_RADIUS: f32 = crate::theme::radius::EXTRA_LARGE as f32;
 
 /// Прямоугольник и радиус пилюли выбора для пункта `target`, когда пружина довела её до высоты `y`.
 /// В узкой рейке это круг диаметром `COMPACT_INDICATOR_DIAMETER` по центру пункта (иконка остаётся в его центре),

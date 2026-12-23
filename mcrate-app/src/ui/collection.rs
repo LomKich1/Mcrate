@@ -15,6 +15,7 @@ use crate::theme::Theme;
 
 /// Сторона обложки плейлиста на его экране и скругление её внешних углов.
 const PLAYLIST_COVER_SIZE: f32 = 96.0;
+/// Скругление обложки плейлиста в Liquid Glass; в Material 3 берётся из общей шкалы.
 const PLAYLIST_COVER_RADIUS: f32 = 14.0;
 
 /// Кнопки экрана плейлиста.
@@ -44,7 +45,7 @@ impl McrateApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let (cover, _) = ui.allocate_exact_size(Vec2::splat(PLAYLIST_COVER_SIZE), Sense::hover());
-                playlist_cover(ui, theme, cover, (&name, &cover_tracks), PLAYLIST_COVER_RADIUS);
+                playlist_cover(ui, theme, cover, (&name, &cover_tracks), if theme.glass_active() { PLAYLIST_COVER_RADIUS } else { f32::from(crate::theme::radius::LARGE) });
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(tracks_count_text(count)).color(p.on_surface_variant));

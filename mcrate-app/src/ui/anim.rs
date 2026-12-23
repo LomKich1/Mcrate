@@ -1,6 +1,47 @@
 //! Общая математика анимаций: кубическая кривая Безье (CSS `cubic-bezier`) и физическая пружина.
 //! Здесь только вычисления, без рисования; экраны и виджеты берут отсюда кривые и шаг пружины.
 
+/// Токен пружины M3: жёсткость и коэффициент затухания (1.0: без отскока), масса 1.
+#[derive(Clone, Copy)]
+pub(super) struct SpringToken {
+    pub(super) stiffness: f32,
+    pub(super) ratio: f32,
+}
+
+/// M3 Expressive, default spatial: перемещение и размер, мягко, с едва заметным отскоком.
+pub(super) const DEFAULT_SPATIAL: SpringToken = SpringToken { stiffness: 380.0, ratio: 0.8 };
+
+/// Шаг интегрирования `spring_to`, с.
+const TOKEN_STEP: f32 = 1.0 / 240.0;
+
+/// Один кадр пружины по токену: новое положение и скорость после `dt` секунд.
+fn token_step((mut value, mut velocity): (f32, f32), target: f32, token: SpringToken, dt: f32) -> (f32, f32) {
+    let frame = dt.clamp(0.0, 0.1);
+    let steps = (frame / TOKEN_STEP).ceil().max(1.0);
+    let step = frame / steps;
+    let damping = 2.0 * token.ratio * token.stiffness.sqrt();
+    for _ in 0..steps as u32 {
+        velocity += (-token.stiffness * (value - target) - damping * velocity) * step;
+        value += velocity * step;
+    }
+    (value, velocity)
+}
+
+/// Значение, которое пружиной идёт к `target`; в первый кадр и при «уменьшении движения» (`still`) сразу на месте.
+/// `rest`: ближе этого (в единицах значения) пружина считается остановившейся.
+pub(super) fn spring_to(ctx: &egui::Context, id: egui::Id, target: f32, (token, rest, still): (SpringToken, f32, bool)) -> f32 {
+    let dt = ctx.input(|input| input.stable_dt);
+    let previous = ctx.data_mut(|data| data.get_temp::<(f32, f32)>(id)).filter(|_| !still);
+    let mut state = previous.map_or((target, 0.0), |state| token_step(state, target, token, dt));
+    if (state.0 - target).abs() < rest && state.1.abs() < rest * 10.0 {
+        state = (target, 0.0);
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|data| data.insert_temp(id, state));
+    state.0
+}
+
 /// Кривые Material (cubic-bezier x1, y1, x2, y2).
 pub(super) const STANDARD: [f32; 4] = [0.4, 0.0, 0.2, 1.0];
 pub(super) const STANDARD_ACCELERATE: [f32; 4] = [0.3, 0.0, 1.0, 1.0];

@@ -24,7 +24,7 @@ const PICKER_ROW_INSET: f32 = 12.0;
 const SEGMENT_EXTRA_INSET: f32 = 4.0;
 /// Сторона обложки плейлиста в строке и скругление её внешних углов.
 const ROW_COVER_SIZE: f32 = 44.0;
-const ROW_COVER_RADIUS: f32 = 8.0;
+const ROW_COVER_RADIUS: f32 = crate::theme::radius::SMALL as f32;
 /// Прозрачность слоя наведения на строке (8 % от 255); нажатие рисует `ripple`.
 const HOVER_ALPHA: u8 = 20;
 

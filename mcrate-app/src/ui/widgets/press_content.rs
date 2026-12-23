@@ -68,7 +68,8 @@ pub(in crate::ui) fn press_content<R>(ui: &mut Ui, shift: PressShift, paint: imp
         let list = g.entry(layer);
         for i in start..list.next_idx().0 {
             list.mutate_shape(ShapeIdx(i), |clipped| {
-                let bounds = clipped.shape.visual_bounding_rect();
+                // Значки нарисованы крупнее и уменьшаются после тесселяции: границы берём там, где их видно.
+                let bounds = clipped.transform_after_tessellation.mul_rect(clipped.shape.visual_bounding_rect());
                 if bounds.is_finite() {
                     // Фигура сначала тесселируется на своём месте в покое и только потом сдвигается: пиксельное
                     // округление текста и скруглений не меняется от кадра к кадру, и ступенек нет.

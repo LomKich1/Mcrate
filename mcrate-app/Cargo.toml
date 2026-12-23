@@ -32,8 +32,8 @@ serde = { version = "1", features = ["derive"] }
 
 # Только Windows: winit даёт доступ к DWM (Mica/Acrylic) через WindowExtWindows.
 # Версия должна совпадать с той, что использует eframe (0.30.x).
-[dev-dependencies]
-# Только для тестов хаба обложек: пишут настоящие картинки на диск
+
+# Уменьшение обложек под экран (Lanczos3); `png` нужен тестам хаба: они пишут настоящие картинки на диск.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
