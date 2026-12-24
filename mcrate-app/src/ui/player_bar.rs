@@ -203,11 +203,11 @@ impl McrateApp {
         let out = ui
             .scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| slider_bar(ui, theme, bar_rect.width(), frac, dur > 0.0, "Перемотка"))
             .inner;
-        if out.response.dragged() {
+        if out.response.is_pointer_button_down_on() {
             if let Some(v) = out.value {
                 self.seek_drag = Some(v);
             }
-        } else if out.response.has_focus() && !out.response.clicked() {
+        } else if out.response.has_focus() && !out.response.clicked() && !out.response.drag_stopped() {
             // Изменение с клавиатуры применяется сразу, без имитации мышиного drag.
             if let Some(v) = out.value {
                 self.ctl.seek_to(v * dur);

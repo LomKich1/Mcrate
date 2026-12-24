@@ -213,7 +213,7 @@ fn track_row_body(
         press_content(ui, shift, |ui| paint_cells(ui, theme, rect, &extra, cells));
     }
     paint_row_text(ui, theme, rect, cover.right(), track, (&metrics, extra.title_right, is_current, shift, row_id));
-    paint_row_buttons(ui, theme, rect, track, (metrics.show_like, shift), row_id);
+    paint_row_buttons(ui, theme, rect, track, (metrics.show_like, shift), (row_id, hover));
 
     let area = segment_area.unwrap_or_else(|| LayerArea { rect: body, corner: theme.shape_radius(ShapeRole::Large).into() });
     ripple::press_sparkles(ui, theme, ripple_slot, &resp, area);
@@ -366,21 +366,34 @@ fn paint_row_duration(ui: &Ui, theme: &Theme, at: Pos2, track: &Track) {
 /// Кнопки у правого края строки: «три точки» (меню трека) и левее неё сердечко «Нравится» (`show_like`).
 /// Нажатия только просят приложение что-то сделать (`track_menu::request_menu`, `request_like`),
 /// само действие выполняется там. `shift`: сдвиг содержимого при нажатии на строку, кнопки едут к центру строки вместе с остальным.
-fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, (show_like, shift): (bool, PressShift), row_id: Id) {
+/// Меню и пустое сердце видны, пока строка под курсором (`hover`: 0..1) или одна из кнопок в фокусе клавиатуры;
+/// залитое сердце видно всегда. Места под кнопки заняты постоянно: раскладка не прыгает.
+fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, (show_like, shift): (bool, PressShift), (row_id, hover): (Id, f32)) {
+    let focus_id = row_id.with("button_focus");
+    let focused = ui.ctx().data_mut(|data| data.get_temp::<bool>(focus_id)).unwrap_or(false);
+    let shown = if focused { 1.0 } else { hover };
     let more_center = pos2(rect.right() - MORE_INSET_RIGHT - MORE_SIZE / 2.0, rect.center().y);
     let more = place_in_row(ui, (more_center, MORE_SIZE, shift), |ui| {
+        ui.multiply_opacity(shown);
         icon_button(ui, theme, IconButton::new(Icon::MoreVertical, MORE_SIZE, "Ещё"))
     });
     if more.clicked() {
         request_menu(ui.ctx(), track, MenuAnchor::Button(more.rect), row_id);
     }
+    let mut has_focus = more.has_focus();
     if show_like {
         let like_center = pos2(more_center.x - MORE_SIZE / 2.0 - LIKE_SIZE / 2.0, rect.center().y);
         let liked = is_liked(ui.ctx(), track);
-        if place_in_row(ui, (like_center, LIKE_SIZE, shift), |ui| like_button(ui, theme, liked, LIKE_SIZE)).clicked() {
+        let like = place_in_row(ui, (like_center, LIKE_SIZE, shift), |ui| {
+            ui.multiply_opacity(if liked { 1.0 } else { shown });
+            like_button(ui, theme, liked, LIKE_SIZE)
+        });
+        has_focus |= like.has_focus();
+        if like.clicked() {
             request_like(ui.ctx(), track, row_id);
         }
     }
+    ui.ctx().data_mut(|data| data.insert_temp(focus_id, has_focus));
 }
 
 /// Кнопка внутри уже выделенной строки: как `buttons::place_at`, но курсор списка не сдвигается. Иначе видимая строка
@@ -395,7 +408,8 @@ fn place_in_row<R>(ui: &mut Ui, (center, size, shift): (Pos2, f32, PressShift), 
 /// Насколько строка «включена» (0..1): курсор над ней, нажатие или фокус с клавиатуры. Значение плавно растёт и спадает.
 /// `id` включает номер строки: один трек может стоять в списке дважды (история), а состояние у каждой строки своё.
 pub(crate) fn row_hover(ui: &Ui, theme: &Theme, id: Id, resp: &Response) -> f32 {
-    let active = resp.hovered() || resp.is_pointer_button_down_on() || resp.has_focus();
+    // `contains_pointer`: курсор над кнопкой внутри строки тоже считается, иначе кнопки гасли бы под ним.
+    let active = resp.contains_pointer() || resp.is_pointer_button_down_on() || resp.has_focus();
     let secs = if theme.settings.reduce_motion { 0.0 } else { HOVER_FADE_SECS };
     ui.ctx().animate_bool_with_time(id.with("hover"), active, secs)
 }

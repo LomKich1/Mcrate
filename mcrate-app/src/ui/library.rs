@@ -199,8 +199,6 @@ impl McrateApp {
     /// прозрачная: место под неё занято, а рисуется она после списка, который уходит под неё до верха панели.
     fn track_collection_page(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) -> bool {
         centered_column(ui, f32::INFINITY, |ui| {
-            let pane = ui.max_rect();
-            let pane_x = (pane.left() - self.bleed.left, pane.right() + self.bleed.right);
             let tabs_rect = self.liked_tabs_rect(ui, theme, kind);
             let height = tabs_rect.map_or(HEADER_ROW_H, |tabs| (tabs.bottom() - ui.cursor().top()).max(HEADER_ROW_H));
             let header = reserve_header(ui, height);
@@ -221,12 +219,7 @@ impl McrateApp {
                 // Прокрутка идёт под шапку и под плеер: края плавно уходят в цвет панели.
                 // Затемнение плотное, а последние `HEADER_FADE` px шапки растворяется по альфе и кончается на её нижнем крае.
                 let panel_top = header.top() - self.bleed.top;
-                let areas = edge_fade_areas(ui, pane_x, (panel_top, header.bottom() + HEADER_FADE_DROP), self.bottom_inset);
-                // Затемнение доходит до краёв панели, а углы у неё скруглены: `rounded_clip` возвращает углам вид.
-                let panel = Rect::from_min_max(pos2(pane_x.0, panel_top), pos2(pane_x.1, pane_bottom(ui)));
-                rounded_clip(ui, theme, panel, f32::from(theme.pane_radius()), |ui| {
-                    paint_edge_fades(ui, theme, areas, header.bottom() + HEADER_FADE_DROP - HEADER_FADE - panel_top);
-                });
+                page_edge_fades(ui, theme, self.bleed, (panel_top, panel_top, header.bottom()), self.bottom_inset);
             }
             draw_header_in(ui, header, |ui| self.track_collection_header(ui, theme, kind));
             if let Some(tabs) = tabs_rect {
@@ -602,15 +595,34 @@ fn edge_fade_areas(ui: &Ui, x: (f32, f32), top: (f32, f32), bottom_inset: f32) -
 /// низом панели (от верха плеера). Только Material 3: у Liquid Glass края держит стекло, а у полупрозрачной панели (Mica/Acrylic) нет сплошного
 /// цвета, в который строки могли бы раствориться.
 fn paint_edge_fades(ui: &Ui, theme: &Theme, (top, bottom): (Rect, Rect), top_solid: f32) {
+    let Some(pane) = edge_fade_color(theme) else { return };
+    if top.height() > 0.0 {
+        top_fade(ui.painter(), top, pane, top_solid);
+    }
+    bottom_fade(ui.painter(), bottom, pane);
+}
+
+/// Цвет, в который растворяются края списка. `None`: затемнения нет (Liquid Glass или полупрозрачная панель).
+pub(in crate::ui) fn edge_fade_color(theme: &Theme) -> Option<egui::Color32> {
     if theme.glass_active() {
-        return;
+        return None;
     }
     let surface = theme.palette.surface_container_low;
-    let pane = theme.pane_color(surface, surface);
-    if pane.a() == u8::MAX {
-        top_fade(ui.painter(), top, pane, top_solid);
-        bottom_fade(ui.painter(), bottom, pane);
-    }
+    Some(theme.pane_color(surface, surface)).filter(|pane| pane.a() == u8::MAX)
+}
+
+/// Затемнение краёв прокручиваемой страницы, как на «Понравившихся». `panel_top`: верх панели, `fade_from`: откуда
+/// начинается верхнее затемнение, `header_bottom`: низ закреплённой шапки. `ui`: колонка страницы.
+pub(in crate::ui) fn page_edge_fades(ui: &mut Ui, theme: &Theme, bleed: Bleed, (panel_top, fade_from, header_bottom): (f32, f32, f32), bottom_inset: f32) {
+    let column = ui.max_rect();
+    let x = (column.left() - bleed.left, column.right() + bleed.right);
+    let fade_end = header_bottom + HEADER_FADE_DROP;
+    let areas = edge_fade_areas(ui, x, (fade_from, fade_end), bottom_inset);
+    // Затемнение доходит до краёв панели, а углы у неё скруглены: `rounded_clip` возвращает углам вид.
+    let panel = Rect::from_min_max(pos2(x.0, panel_top), pos2(x.1, pane_bottom(ui)));
+    rounded_clip(ui, theme, panel, f32::from(theme.pane_radius()), |ui| {
+        paint_edge_fades(ui, theme, areas, fade_end - HEADER_FADE - fade_from);
+    });
 }
 
 /// Нижний край контентной панели: список доходит до него под плавающим мини-плеером.

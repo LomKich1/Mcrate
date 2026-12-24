@@ -1,5 +1,7 @@
 //! Ползунок для перемотки и громкости.
 
+use egui::Shape;
+use egui::epaint::RectShape;
 use crate::settings::Design;
 use crate::theme::{Theme, with_alpha};
 use egui::{Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -19,7 +21,10 @@ pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enab
     let pad = 10.0;
     let (left, right) = (rect.left() + pad, rect.right() - pad);
     let cy = rect.center().y;
-    let active = resp.hovered() || resp.dragged();
+    // Зажатая кнопка уже управляет ползунком: `dragged()` у egui включается только после сдвига на несколько
+    // пикселей, и ручка отзывалась с задержкой.
+    let held = resp.is_pointer_button_down_on();
+    let active = resp.hovered() || held;
     let frac = frac.clamp(0.0, 1.0);
     let x = left + (right - left) * frac;
 
@@ -32,7 +37,7 @@ pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enab
         Design::LiquidGlass => paint_glass_slider(ui, theme, paint),
     }
 
-    let pointer_value = if resp.dragged() || resp.clicked() || resp.drag_stopped() {
+    let pointer_value = if held || resp.clicked() || resp.drag_stopped() {
         resp.interact_pointer_pos().map(|pos| ((pos.x - left) / (right - left)).clamp(0.0, 1.0))
     } else {
         None
@@ -82,26 +87,26 @@ fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     let outer_r = (TRACK_H / 2.0) as u8;
 
     // Ширина ручки меняется плавно (0.1 с), как в M3.
-    let hw = ui.ctx().animate_value_with_time(resp.id.with("handle_w"), if resp.dragged() { HANDLE_W_PRESSED } else { HANDLE_W }, 0.1);
+    let hw = ui.ctx().animate_value_with_time(resp.id.with("handle_w"), if resp.is_pointer_button_down_on() { HANDLE_W_PRESSED } else { HANDLE_W }, 0.1);
     let handle_h = (rect.height() - 4.0).max(HANDLE_W);
     let active_end = x - hw / 2.0 - GAP;
     let inactive_start = x + hw / 2.0 + GAP;
 
     // Активная часть (слева от ручки). Если ручка у левого края, её нет.
     if active_end > left {
-        painter.rect_filled(
+        painter.add(smooth_rect(
             Rect::from_min_max(pos2(left, cy - TRACK_H / 2.0), pos2(active_end, cy + TRACK_H / 2.0)),
             CornerRadius { nw: outer_r, sw: outer_r, ne: INNER_R, se: INNER_R },
             fg,
-        );
+        ));
     }
     // Неактивная часть (справа от ручки) и точка-стоп у её дальнего края.
     if inactive_start < right {
-        painter.rect_filled(
+        painter.add(smooth_rect(
             Rect::from_min_max(pos2(inactive_start, cy - TRACK_H / 2.0), pos2(right, cy + TRACK_H / 2.0)),
             CornerRadius { nw: INNER_R, sw: INNER_R, ne: outer_r, se: outer_r },
             track_bg,
-        );
+        ));
         let dot_x = right - STOP_D / 2.0 - 1.0;
         if dot_x - STOP_D / 2.0 > inactive_start + 2.0 {
             painter.circle_filled(pos2(dot_x, cy), STOP_D / 2.0, fg);
@@ -109,10 +114,15 @@ fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     }
     // Ручка-палочка.
     let handle = Rect::from_center_size(pos2(x, cy), vec2(hw, handle_h));
-    painter.rect_filled(handle, hw / 2.0, fg);
+    painter.add(smooth_rect(handle, hw / 2.0, fg));
     if resp.has_focus() {
         painter.rect_stroke(handle.expand(3.0), 4.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
     }
+}
+
+/// Прямоугольник без привязки к пикселям: иначе ручка и заполнение двигались бы скачками по пикселю.
+fn smooth_rect(rect: Rect, radius: impl Into<CornerRadius>, color: Color32) -> Shape {
+    Shape::Rect(RectShape::filled(rect, radius, color).with_round_to_pixels(false))
 }
 
 /// Liquid Glass: тонкая дорожка и белая ручка, под курсором ручка растёт.
@@ -124,11 +134,11 @@ fn paint_glass_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     let track_rect = Rect::from_min_max(pos2(left, cy - track_height / 2.0), pos2(right, cy + track_height / 2.0));
     painter.rect_filled(track_rect, track_height / 2.0, track_bg);
     if x > left {
-        painter.rect_filled(
+        painter.add(smooth_rect(
             Rect::from_min_max(pos2(left, cy - track_height / 2.0), pos2(x, cy + track_height / 2.0)),
             track_height / 2.0,
             fg,
-        );
+        ));
     }
     let thumb_r = ui.ctx().animate_value_with_time(resp.id.with("glass_thumb_radius"), if active { 9.5 } else { 7.5 }, 0.12);
     // Ручка без обводки и без второго стекла: под курсором она просто растёт.

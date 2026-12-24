@@ -29,7 +29,7 @@ impl McrateApp {
 
         let spec =
             ShelfSpec {
-                id: "quick", title: "Быстрый выбор", subtitle: Some("Недавно добавленные: запустите музыку с любого трека")
+                id: "quick", title: "Быстрый выбор", subtitle: None
             };
         shelf(ui, theme, self.bleed, &spec, |ui| {
             for (idx, track) in &recents {

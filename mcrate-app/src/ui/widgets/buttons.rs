@@ -1,6 +1,7 @@
 //! Кнопки: иконочные и «пилюли» в Material 3 и Liquid Glass.
 
 use super::press::{press_button, press_progress};
+use super::play_pause;
 use super::press_content::{PressShift, press_content};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -135,7 +136,12 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
 /// чтобы не создавать второй оптический слой поверх стекла.
 pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Response {
     let IconButton { icon, diameter, kind, active, tint_only, tip, idle_fill } = spec;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
+    // Маленькая кнопка выглядит как раньше, а нажимается не меньше чем в `HIT_MIN`: раскладка не меняется.
+    if diameter < HIT_MIN {
+        let area = rect.expand((HIT_MIN - diameter) * 0.5);
+        resp = ui.interact(area, resp.id.with("hit"), Sense::click());
+    }
     let glass = theme.glass_active();
     let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
     let idle_fill = idle_fill.filter(|_| !active);
@@ -152,11 +158,22 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
     if icon == Icon::Play && theme.glass_active() {
         glyph_center.x += 1.2;
     }
-    icons::paint_scaled(theme, ui.painter(), icon, glyph_center, (diameter * 0.6, scale), fg);
+    // Material 3: значок 20 или 24 px по размеру кнопки. Liquid Glass считает от диаметра, как раньше.
+    let glyph = if glass { diameter * 0.6 } else if diameter >= HIT_MIN { 24.0 } else { 20.0 };
+    if !glass && matches!(icon, Icon::Play | Icon::Pause) {
+        // Пауза в значке 24 px высотой 14: рисуем сами, чтобы она превращалась в треугольник.
+        let height = glyph * scale * 14.0 / 24.0;
+        play_pause::paint(ui, resp.id, (glyph_center, height), (icon == Icon::Play, theme.settings.reduce_motion), fg);
+    } else {
+        icons::paint_scaled(theme, ui.painter(), icon, glyph_center, (glyph, scale), fg);
+    }
     let resp = crate::ui::tooltip::tip(resp, theme, tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
 }
+
+/// Самая маленькая область нажатия.
+const HIT_MIN: f32 = 40.0;
 
 /// Цвет иконки круглой кнопки.
 fn icon_button_foreground(theme: &Theme, kind: ButtonKind, active: bool, glass: bool) -> Color32 {
@@ -335,7 +352,7 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
 fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect) {
     let mut x = rect.left() + PILL_PAD_X;
     if let Some(icon) = icon {
-        icons::paint_scaled(theme, painter, icon, pos2(x + 10.0, rect.center().y), (18.0, 1.0), fg);
+        icons::paint_scaled(theme, painter, icon, pos2(x + 10.0, rect.center().y), (20.0, 1.0), fg);
         x += PILL_ICON_W;
     }
     let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);

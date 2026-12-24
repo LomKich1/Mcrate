@@ -58,12 +58,14 @@ pub(crate) enum SettingsSection {
     Performance,
     Integrations,
     Storage,
+    /// Скрыт из меню, пока в нём только «скоро» (нужен сервер). Вернуть: добавить в `ALL`.
+    #[allow(dead_code)]
     Account,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 10] = [
+    pub(crate) const ALL: [SettingsSection; 9] = [
         Self::General,
         Self::Profile,
         Self::Personalization,
@@ -72,7 +74,6 @@ impl SettingsSection {
         Self::Performance,
         Self::Integrations,
         Self::Storage,
-        Self::Account,
         Self::About,
     ];
 
@@ -191,6 +192,9 @@ impl McrateApp {
         // Обводка только у «яблочного» окна; в Material 3 окно отделяет от приложения затемнение.
         let outline = if st.apple { Stroke::new(1.0, st.line) } else { Stroke::NONE };
         let frame = Frame::new().fill(st.window).corner_radius(st.radius).stroke(outline);
+        // Размытие только в Material 3 с непрозрачным окном; фигуру под затемнение кладёт `fading_modal_frame`.
+        let underlay = if st.apple || theme.window_backdrop_active() { egui::Shape::Noop } else { self.blur.shape(ctx.content_rect(), fade) };
+        ctx.data_mut(|d| d.insert_temp(Id::unique(("modal_underlay", "settings_menu")), underlay));
         let out = fading_modal_frame(ctx, ("settings_menu", fade), (frame, st.scrim), |ui| {
             self.settings_menu_body(ui, theme, &st, size, &mut section).then_some(())
         });
@@ -349,7 +353,7 @@ fn nav_item(ui: &mut Ui, theme: &Theme, st: &Style, (section, selected, compact)
             }
         } else {
             let icon_x = if compact { area.center().x } else { area.left() + 16.0 + 11.0 };
-            paint_symbol(&painter, section.icon(), pos2(icon_x, cy), 22.0, color);
+            paint_symbol(&painter, section.icon(), pos2(icon_x, cy), 24.0, color);
             if !compact {
                 painter.text(pos2(area.left() + 16.0 + 22.0 + 14.0, cy), Align2::LEFT_CENTER, section.title(), font, color);
             }
@@ -357,7 +361,7 @@ fn nav_item(ui: &mut Ui, theme: &Theme, st: &Style, (section, selected, compact)
     });
 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, section.title()));
-    let resp = if compact { resp.on_hover_text(section.title()) } else { resp };
+    let resp = if compact { crate::ui::tooltip::tip(resp, theme, section.title()) } else { resp };
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -376,7 +380,7 @@ fn section_header(ui: &mut Ui, theme: &Theme, st: &Style, section: SettingsSecti
         ui.label(RichText::new(section.title()).size(theme.text_size(TextRole::HeadlineSmall)).strong().color(p.on_surface));
     });
     let card = shown.response.rect;
-    paint_symbol(ui.painter(), section.icon(), pos2(card.right() - 38.0, card.top() + 38.0), 26.0, p.on_surface_variant);
+    paint_symbol(ui.painter(), section.icon(), pos2(card.right() - 38.0, card.top() + 38.0), 24.0, p.on_surface_variant);
 }
 
 /// Можно ли сейчас принимать закрытие меню. Нельзя, пока окно без фокуса, сразу после возврата фокуса и при зажатом Alt:

@@ -28,6 +28,7 @@ use crate::settings::HomeVisual;
 use crate::theme::{TextRole, Theme};
 use crate::ui::components::{bleed_under_header, draw_header_in, reserve_header};
 use crate::ui::layout::{pane_scroll, scroll_end_padding};
+use crate::ui::library::page_edge_fades;
 use crate::ui::widgets::{ButtonKind, pill_button};
 use egui::{Rect, RichText, ScrollArea, Ui, vec2};
 
@@ -66,6 +67,11 @@ impl McrateApp {
                 scroll_end_padding(ui, self.bottom_inset);
             })
         });
+        // Под топографией затемнения нет: оно закрасило бы линии, а их вид не меняем.
+        if !topography {
+            let panel_top = header.top() - bleed.top;
+            page_edge_fades(ui, theme, bleed, (panel_top, panel_top, header.bottom()), self.bottom_inset);
+        }
         draw_header_in(ui, row, |ui| self.home_header(ui, theme));
         self.home_scope_pinned(ui, theme, tabs, swap.search_alpha());
     }

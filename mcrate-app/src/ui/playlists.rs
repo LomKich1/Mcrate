@@ -152,11 +152,6 @@ fn pick_body(ui: &mut Ui, theme: &Theme, playlists: &[Playlist], track: &Track) 
                 ui.add_space(PICKER_LIST_HEIGHT * 0.3);
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("Плейлистов пока нет").size(theme.text_size(TextRole::TitleMedium)).color(p.on_surface));
-                    ui.label(
-                        RichText::new("Создайте первый, и трек сразу попадёт в него.")
-                            .size(theme.text_size(TextRole::BodyMedium))
-                            .color(p.on_surface_variant),
-                    );
                 });
                 return;
             }

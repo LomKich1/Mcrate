@@ -74,7 +74,7 @@ const ARTIST_BIO_MAX_H: f32 = 150.0;
 /// Минимальная высота развёрнутой карточки текста, px.
 const LYRICS_OPEN_MIN_H: f32 = 180.0;
 /// Высота кнопки «Развернуть» / «Свернуть», px.
-const LYRICS_BUTTON_H: f32 = 30.0;
+const LYRICS_BUTTON_H: f32 = 40.0;
 /// Боковой отступ подписи внутри кнопки, px.
 const LYRICS_BUTTON_PAD_X: f32 = 14.0;
 /// Отступ кнопки от правого и нижнего краёв карточки, px.
@@ -168,7 +168,7 @@ impl McrateApp {
             wheel_scroll_area(ui, "side_panel", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
                 area.show(ui, |ui| match track.as_ref() {
                     Some(track) => self.side_track(ui, theme, track),
-                    None => side_empty(ui, theme),
+                    None => side_empty(ui),
                 })
             });
         });
@@ -579,12 +579,10 @@ fn paint_pill(
 }
 
 /// Панель, пока ничего не играет.
-fn side_empty(ui: &mut Ui, theme: &Theme) {
+fn side_empty(ui: &mut Ui) {
     ui.vertical_centered(|ui| {
         ui.add_space(40.0);
         ui.label(RichText::new("Сейчас ничего не играет").size(18.0).strong());
-        ui.add_space(8.0);
-        ui.label(RichText::new("Выберите трек в библиотеке или найдите на главной").color(theme.palette.on_surface_variant));
     });
 }
 

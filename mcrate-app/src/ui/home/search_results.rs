@@ -25,22 +25,18 @@ const EMPTY_TOP_SPACE: f32 = 24.0;
 const NOTE_GAP: f32 = 8.0;
 
 /// Вкладки выбора сервиса: подпись и область поиска, в порядке показа.
-pub(crate) const SCOPE_TABS: [(&str, SearchScope); 5] = [
+pub(crate) const SCOPE_TABS: [(&str, SearchScope); 3] = [
     ("Все", SearchScope::All),
     ("SoundCloud", SearchScope::Only(ProviderKind::SoundCloud)),
-    ("Spotify", SearchScope::Only(ProviderKind::Spotify)),
     ("YouTube Music", SearchScope::Only(ProviderKind::YoutubeMusic)),
-    ("VK", SearchScope::Only(ProviderKind::Vk)),
 ];
 
 /// Вкладки «Понравившихся»: те же, что в поиске, и ещё «Локальные» (лайки своих файлов). В поиск «Локальные» не входят:
 /// свои файлы там ищутся вместе со всем остальным во вкладке «Все».
-pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 6] = [
+pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 4] = [
     SCOPE_TABS[0],
     SCOPE_TABS[1],
     SCOPE_TABS[2],
-    SCOPE_TABS[3],
-    SCOPE_TABS[4],
     ("Локальные", SearchScope::Only(ProviderKind::Local)),
 ];
 

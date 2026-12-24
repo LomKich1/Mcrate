@@ -10,7 +10,7 @@ use super::controls::{Chip, Choice, Row, Trailing, group_label, hint_text, setti
 use crate::account::{AccountState, Service};
 use crate::app::McrateApp;
 use crate::platform;
-use crate::settings::{GlassQuality, GraphicsSettings, Language, PaneFill, WindowBackdrop};
+use crate::settings::{GraphicsSettings, Language, PaneFill, WindowBackdrop};
 use crate::theme::Theme;
 use crate::ui::components::{ConfirmDialog, DialogChoice, TokenDialog, confirm_dialog, token_dialog};
 use crate::ui::widgets::{ButtonKind, error_banner};
@@ -159,20 +159,6 @@ impl McrateApp {
             error_banner(ui, theme, err);
         }
 
-        group_label(ui, theme, "Графика");
-        let qualities = GlassQuality::ALL;
-        let mut q_idx = qualities.iter().position(|q| *q == app.settings.glass_quality).unwrap_or(1);
-        let chips = qualities.iter().map(|q| Chip::new(q.label())).collect();
-        settings_group(
-            ui,
-            theme,
-            "glass_quality",
-            vec![
-                Row::new(mi::ICON_SPEED, "Качество стекла", Trailing::Choice(Choice { chips, selected: &mut q_idx, stretch: true })),
-                Row::new(mi::ICON_MEMORY, "Графический API", Trailing::Label(app.gpu_backend.clone())),
-            ],
-        );
-        app.settings.glass_quality = qualities[q_idx];
         if app.gpu_backend != "Dx12" {
             hint_text(
                 ui,
@@ -196,21 +182,20 @@ impl McrateApp {
         let rows = vec![
             Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
             Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
-            Row::new(mi::ICON_LIBRARY_MUSIC, "VK Музыка", Trailing::Label("Скоро".into())),
             Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value)),
-            // Строка последняя: номера строк выше (1 и 3) не сдвигаются.
+            // Строка последняя: номера строк выше (1 и 2) не сдвигаются.
             Row::new(mi::ICON_LOCK, "Ключ SoundCloud (client_id)", Trailing::Value(client_id_value)),
         ];
         let clicked = settings_group(ui, theme, "integrations", rows);
         // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
-        for (row, service, id) in [(1, Service::SoundCloud, dialog_id), (3, Service::YoutubeMusic, yt_dialog_id)] {
+        for (row, service, id) in [(1, Service::SoundCloud, dialog_id), (2, Service::YoutubeMusic, yt_dialog_id)] {
             if clicked == Some(row) {
                 let signed_in = matches!(app.account_state(service), AccountState::SignedIn { .. });
                 let mode = if signed_in { AccountDialog::SignOut } else { AccountDialog::Token };
                 ui.ctx().data_mut(|d| d.insert_temp(id, mode));
             }
         }
-        if clicked == Some(4) {
+        if clicked == Some(3) {
             let mode = if app.ctl.soundcloud_has_own_client_id() { AccountDialog::SignOut } else { AccountDialog::Token };
             ui.ctx().data_mut(|d| d.insert_temp(client_id_dialog_id, mode));
         }

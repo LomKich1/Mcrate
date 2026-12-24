@@ -421,9 +421,9 @@ fn paint_chip(ui: &Ui, theme: &Theme, rect: Rect, resp: &Response, chip: &Chip<'
     let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
     if chip.locked {
         let tw = painter.layout_no_wrap(chip.label.to_string(), font.clone(), fg).size().x;
-        let start = rect.center().x - (tw + 22.0) * 0.5;
-        paint_symbol(painter, mi::ICON_LOCK, pos2(start + 8.0, rect.center().y), 16.0, fg);
-        painter.text(pos2(start + 22.0, rect.center().y), Align2::LEFT_CENTER, chip.label, font, fg);
+        let start = rect.center().x - (tw + 26.0) * 0.5;
+        paint_symbol(painter, mi::ICON_LOCK, pos2(start + 10.0, rect.center().y), 20.0, fg);
+        painter.text(pos2(start + 26.0, rect.center().y), Align2::LEFT_CENTER, chip.label, font, fg);
     } else {
         painter.text(rect.center(), Align2::CENTER_CENTER, chip.label, font, fg);
     }

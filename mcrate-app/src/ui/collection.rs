@@ -7,6 +7,7 @@ use mcrate_core::Track;
 
 use super::components::{empty_state, empty_state_top_space, same_track_as, track_list};
 use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
+use super::library::page_edge_fades;
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::widgets::{ButtonKind, apply_list_gap, collage_sample, pill_button, playlist_cover};
 use crate::app::{McrateApp, View};
@@ -66,6 +67,7 @@ impl McrateApp {
                 });
             });
             ui.add_space(6.0);
+            let list_top = ui.cursor().top();
             pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
                     match self.ctl.playlists.get(id) {
@@ -85,6 +87,9 @@ impl McrateApp {
                     scroll_end_padding(ui, self.bottom_inset);
                 })
             });
+            // Шапка плейлиста не перекрывает список, поэтому сверху только короткое растворение у его начала.
+            let panel_top = ui.max_rect().top() - self.bleed.top;
+            page_edge_fades(ui, theme, self.bleed, (panel_top, list_top, list_top + 6.0), self.bottom_inset);
         });
         match action {
             Some(PlaylistAction::Play) => clicked = clicked.or(Some(0)),

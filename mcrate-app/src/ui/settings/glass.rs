@@ -289,7 +289,7 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, swatch: Color32, preset: ThemePres
             fg,
         );
         if selected {
-            icons::paint(theme, painter, Icon::Checkmark, pos2(area.right() - 20.0, area.center().y), 18.0, fg);
+            icons::paint(theme, painter, Icon::Checkmark, pos2(area.right() - 20.0, area.center().y), 20.0, fg);
         }
     });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()

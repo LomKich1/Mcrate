@@ -117,6 +117,8 @@ pub struct McrateApp {
     /// Экраны растягивают прокрутку на это значение (`pane_scroll`), чтобы содержимое и полоса
     /// прокрутки доходили до краёв панели.
     pub bleed: Bleed,
+    /// Размытый фон за окном настроек.
+    pub(crate) blur: crate::ui::backdrop_blur::BackdropBlur,
     pub backdrop_error: Option<String>,
     /// Какой графический API (DX12, Vulkan...) реально работает. Показывается в настройках:
     /// для Mica/Acrylic нужен Dx12.
@@ -252,6 +254,7 @@ impl McrateApp {
             side_artist_dialog: false,
             side_credits_dialog: false,
             bleed: Bleed::default(),
+            blur: crate::ui::backdrop_blur::BackdropBlur::new(&render_state),
             backdrop_error: None,
             gpu_backend,
             ctl,
@@ -671,7 +674,13 @@ impl eframe::App for McrateApp {
         } else {
             // Рамка Surface::Content (material3.rs) даёт 20 px со всех сторон.
             self.bleed = Bleed::same(M3_CONTENT_INSET);
+            let origin = crate::ui::backdrop_blur::origin(ui);
             self.panel_layout(ui, &theme, (window, full), shell);
+            // Проверяем после раскладки: настройки могли открыть щелчком в этом же кадре.
+            if self.settings_menu.is_some() && !theme.window_backdrop_active() {
+                let blur = self.blur.clone();
+                blur.capture(&ctx, &theme, origin, |ui| self.panel_layout(ui, &theme, (window, full), shell));
+            }
         }
 
         self.show_track_menu(&ctx, &theme);
@@ -700,11 +709,10 @@ impl eframe::App for McrateApp {
             ctx.request_repaint();
         }
 
-        // На экране «Сейчас играет» не ограничиваем частоту перерисовки таймером:
-        // egui обновляет волну с частотой рендеринга окна. В остальных состояниях
-        // сохраняем редкий опрос движка, чтобы не тратить CPU впустую.
+        // Пока музыка играет, рисуем каждый кадр монитора: ползунок прогресса идёт плавно. В остальное время
+        // редкий опрос движка, чтобы не тратить CPU впустую.
         if self.ctl.needs_repaint() {
-            if self.view == View::NowPlaying && self.ctl.is_playing() && !self.ctl.is_loading() && !theme.settings.reduce_motion {
+            if self.ctl.is_playing() && !self.ctl.is_loading() && !theme.settings.reduce_motion {
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(100));

@@ -60,7 +60,7 @@ const ITEM_WIDTH: f32 = 208.0;
 /// Высота пункта: у Telegram отступы 8 и 7 плюс строка 13 px, около 32.
 const ITEM_HEIGHT: f32 = 32.0;
 /// Размер значка пункта и его отступ от левого края.
-const ITEM_ICON_SIZE: f32 = 18.0;
+const ITEM_ICON_SIZE: f32 = 20.0;
 const ITEM_ICON_INSET: f32 = 14.0;
 /// Отступ окна от края экрана и от курсора, пт.
 const SCREEN_MARGIN: f32 = 8.0;

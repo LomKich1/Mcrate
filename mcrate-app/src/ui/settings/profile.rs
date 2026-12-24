@@ -96,7 +96,7 @@ impl McrateApp {
             ActionButton {
                 icon: mi::ICON_ADD_A_PHOTO, label: if busy { "Обработка…" } else { "Выбрать фото" }, enabled: !busy
             },
-            ActionButton { icon: mi::ICON_EDIT, label: "Изменить", enabled: true },
+            ActionButton { icon: mi::ICON_EDIT, label: "Изменить имя", enabled: true },
             ActionButton { icon: mi::ICON_DELETE, label: "Убрать фото", enabled: has_avatar && !busy },
         ];
         let actions = [Action::PickAvatar, Action::Nickname, Action::RemoveAvatar];
@@ -106,12 +106,12 @@ impl McrateApp {
 
         ui.add_space(16.0);
         let created = format_date(app.ctl.profile.created_date());
+        // Никнейм отдельной строкой не повторяем: он уже крупно написан в шапке.
         if apple {
-            let rows =
-                vec![Row::plain("Никнейм", Trailing::Label(name.clone())), Row::plain("Профиль создан", Trailing::Label(created.clone()))];
+            let rows = vec![Row::plain("Профиль создан", Trailing::Label(created.clone()))];
             settings_group(ui, theme, "profile_info", rows);
         } else {
-            info_rows(ui, theme, &[(&name, "Никнейм"), (&created, "Профиль создан")]);
+            info_rows(ui, theme, &[(&created, "Профиль создан")]);
         }
 
         if has_nickname {
@@ -277,7 +277,7 @@ fn paint_action_content(ui: &mut Ui, theme: &Theme, (base, scale): (Rect, f32), 
             painter.text(pos2(base.left() + 56.0, cy), Align2::LEFT_CENTER, button.label, font, color);
         } else {
             let center = base.center();
-            paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0), 28.0, color);
+            paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0), 24.0, color);
             painter.text(pos2(center.x, center.y + 19.0), Align2::CENTER_CENTER, button.label, font, color);
         }
     });

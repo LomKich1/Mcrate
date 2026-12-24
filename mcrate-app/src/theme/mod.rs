@@ -105,6 +105,9 @@ pub enum Surface {
     Dialog,
 }
 
+/// Сколько курсор должен постоять на значке, прежде чем покажется подсказка, с (оба дизайна).
+pub(crate) const TOOLTIP_DELAY: f32 = 1.0;
+
 /// Ключ признака «прежний вид нажатия» в памяти egui (`Theme::classic_press`).
 pub(crate) fn classic_press_id() -> egui::Id {
     egui::Id::unique("classic_press")
@@ -250,6 +253,8 @@ impl Theme {
 
         // Типографика по шкале M3 (размеры в пикселях).
         ctx.all_styles_mut(|style| {
+            // Подсказки egui (Liquid Glass) ждут столько же, сколько свои (`ui/tooltip.rs`).
+            style.interaction.tooltip_delay = TOOLTIP_DELAY;
             use egui::{FontFamily::Proportional, FontId, TextStyle};
             style.text_styles.insert(TextStyle::Heading, FontId::new(self.text_size(TextRole::HeadlineSmall), Proportional));
             style.text_styles.insert(TextStyle::Body, FontId::new(self.text_size(TextRole::BodyMedium), Proportional));

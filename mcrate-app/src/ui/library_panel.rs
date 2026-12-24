@@ -49,7 +49,7 @@ const COMPACT_ITEM_DIAMETER: f32 = 40.0;
 /// Высота строки в узкой панели: как у пункта навигации, чтобы обложки встали в один столбец, px.
 const COMPACT_ROW_HEIGHT: f32 = 48.0;
 /// Размер значка на плитке своей коллекции, px.
-const TILE_ICON: f32 = 22.0;
+const TILE_ICON: f32 = 24.0;
 
 impl McrateApp {
     /// Содержимое левой панели. `compact`: узкая панель (только обложки).
@@ -224,7 +224,7 @@ impl McrateApp {
             let resp = ui.interact(search_button, ui.scope_id().with("library_search"), Sense::click());
             let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), HOVER_SECS);
             ui.painter().circle_filled(search_button.center(), TOOLS_HEIGHT / 2.0, theme.hover_lift(hover));
-            icons::paint(theme, ui.painter(), Icon::Search, search_button.center(), 18.0, p.on_surface_variant);
+            icons::paint(theme, ui.painter(), Icon::Search, search_button.center(), 20.0, p.on_surface_variant);
             if crate::ui::tooltip::tip(resp, theme, "Поиск в медиатеке").on_hover_cursor(CursorIcon::PointingHand).clicked()
             {
                 self.library.search_open = true;

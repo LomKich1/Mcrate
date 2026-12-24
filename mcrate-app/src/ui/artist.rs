@@ -17,6 +17,7 @@ use super::components::{Tab, ease_in_out, same_track_as, tab_strip, track_list};
 use super::format::{clamped_text, followers_text};
 use super::home::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
+use super::library::{edge_fade_color, page_edge_fades};
 use super::playlists::tracks_count_text;
 use super::widgets::{ButtonKind, IconButton, apply_list_gap, artist_avatar, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover};
 use crate::app::{McrateApp, View};
@@ -145,6 +146,9 @@ impl McrateApp {
                 })
             });
 
+            // То же затемнение, что на «Понравившихся»: сверху под мини-шапкой, снизу над плеером.
+            let panel_top = sticky_rect.top() - self.bleed.top;
+            page_edge_fades(ui, theme, self.bleed, (panel_top, panel_top, sticky_rect.bottom()), self.bottom_inset);
             let offset = output.state.clamped_offset().y;
             let dock = DockInput { head_avatar, offset, bleed: self.bleed };
             back = artist_sticky_header(ui, theme, (&artist.name, page), dock, sticky_rect);
@@ -339,10 +343,17 @@ fn artist_sticky_header(ui: &mut Ui, theme: &Theme, who: (&str, &ArtistPage), do
     // Фон уходит за внутренний отступ содержимого на весь вылет панели (`Bleed` экрана): прокрутка тоже доходит до края панели,
     // и без этого строки были бы видны над мини-шапкой и слева от неё.
     let paint_rect = Rect::from_min_max(panel.min - vec2(bleed.left, bleed.top), panel.max);
-    let radius = egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: COMPACT_PANEL_RADIUS };
-    ui.painter().rect_filled(paint_rect, radius, ui.visuals().panel_fill);
-    // Нажатия по панели не должны доходить до строк, которые лежат под ней.
-    ui.interact(paint_rect, ui.scope_id().with("artist_compact_panel"), Sense::click());
+    // Где есть общее затемнение, своей подложки у мини-шапки нет. Иначе (Liquid Glass, Mica) строки были бы видны
+    // сквозь неё, и плашка остаётся.
+    let blocked = if edge_fade_color(theme).is_some() {
+        Rect::from_min_max(paint_rect.min, pos2(row.right() + bleed.right, paint_rect.bottom()))
+    } else {
+        let radius = egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: COMPACT_PANEL_RADIUS };
+        ui.painter().rect_filled(paint_rect, radius, ui.visuals().panel_fill);
+        paint_rect
+    };
+    // Нажатия по шапке не должны доходить до строк, которые лежат под ней.
+    ui.interact(blocked, ui.scope_id().with("artist_compact_panel"), Sense::click());
 
     let details_left = row.left() + COMPACT_HEADER_BACK_WIDTH;
 

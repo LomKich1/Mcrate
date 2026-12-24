@@ -108,6 +108,10 @@ pub(crate) fn fading_modal_frame<R>(
         let bg_rect = ui.ctx().content_rect();
         let mut backdrop = ui.new_child(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG).max_rect(bg_rect));
         backdrop.set_min_size(bg_rect.size());
+        // То, что окно просит положить под затемнение (размытие у настроек).
+        if let Some(underlay) = ui.ctx().data(|d| d.get_temp::<egui::Shape>(egui::Id::unique(("modal_underlay", key)))) {
+            ui.painter().add(underlay);
+        }
         ui.painter().rect_filled(bg_rect, 0.0, Color32::from_black_alpha(scrim));
         let backdrop_response = backdrop.response();
         // Рамка сама нажатия не ловит: без этой области щелчок по карточке уходил бы в затемнение и закрывал окно.

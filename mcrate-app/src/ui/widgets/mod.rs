@@ -13,6 +13,7 @@ pub(crate) use sync_button::paint_sync_button;
 mod feedback;
 mod glide;
 mod loading_indicator;
+mod play_pause;
 mod press;
 mod press_content;
 mod search;

@@ -11,12 +11,10 @@ use std::time::Duration;
 use egui::{Align2, Area, Order, Pos2, Response, Sense, Stroke, StrokeKind, Vec2, vec2};
 
 use crate::settings::Design;
-use crate::theme::{TextRole, Theme};
+use crate::theme::{TOOLTIP_DELAY, TextRole, Theme};
 use crate::ui::anim::{STANDARD, cubic_bezier};
 use crate::ui::track_menu::reveal_radius;
 
-/// Сколько курсор должен постоять на элементе, прежде чем покажется подсказка, секунды.
-const SHOW_DELAY: f64 = 0.5;
 /// Зазор между элементом и подсказкой (Material 3: 4 px).
 const ANCHOR_GAP: f32 = 4.0;
 /// Отступы текста внутри плашки: по бокам 12 px, сверху и снизу 6 px.
@@ -47,7 +45,7 @@ pub(crate) fn tip(response: Response, theme: &Theme, text: &str) -> Response {
     }
     let now = ctx.input(|i| i.time);
     let start = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || now));
-    let shown_at = start + SHOW_DELAY;
+    let shown_at = start + f64::from(TOOLTIP_DELAY);
     if now < shown_at {
         ctx.request_repaint_after(Duration::from_secs_f64(shown_at - now));
         return response;

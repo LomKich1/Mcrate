@@ -26,7 +26,7 @@ const CAPTION_SIZE: f32 = 11.0;
 /// Диаметр круглой кнопки «+», px.
 const ADD_DIAMETER: f32 = 28.0;
 /// Размер плюса внутри кнопки, px.
-const ADD_GLYPH: f32 = 16.0;
+const ADD_GLYPH: f32 = 20.0;
 
 /// Высота строки плейлиста, px.
 const ROW_HEIGHT: f32 = 56.0;
@@ -155,7 +155,8 @@ fn section_caption(ui: &mut Ui, theme: &Theme, label: &str) -> bool {
     );
     let button = Rect::from_center_size(pos2(rect.right() - ADD_DIAMETER * 0.5, rect.center().y), Vec2::splat(ADD_DIAMETER));
     let id = ui.scope_id().with("rail_playlist_add");
-    let resp = ui.interact(button, id, Sense::click());
+    // Кружок 28 px, а нажимается 40.
+    let resp = ui.interact(button.expand((40.0 - ADD_DIAMETER) * 0.5), id, Sense::click());
     let t = ui.ctx().animate_bool_with_time(id.with("hover"), resp.hovered(), HOVER_SECS);
     ui.painter().circle_filled(button.center(), ADD_DIAMETER * 0.5, theme.hover_lift(t));
     icons::paint(theme, ui.painter(), Icon::Plus, button.center(), ADD_GLYPH, theme.palette.on_surface);

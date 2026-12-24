@@ -107,7 +107,7 @@ impl McrateApp {
                 ui.painter().circle_filled(rect.center(), size / 2.0, Color32::from_white_alpha(AVATAR_HOVER_ALPHA));
             }
         });
-        if response.on_hover_text("Профиль").clicked() {
+        if crate::ui::tooltip::tip(response, theme, "Профиль").clicked() {
             self.open_settings(SettingsSection::Profile);
         }
     }

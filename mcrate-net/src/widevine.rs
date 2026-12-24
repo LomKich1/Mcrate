@@ -43,6 +43,293 @@ pub const CDM_INTERFACE_VERSION: u32 = 10;
 /// Имя DLL CDM в комплекте Edge/Chromium (Windows x64).
 pub const CDM_DLL: &str = "widevinecdm.dll";
 
+// ---------------------------------------------------------------------------
+// Диагностика: перехват AV (STATUS_ACCESS_VIOLATION) для локализации падения
+// ---------------------------------------------------------------------------
+
+/// `EXCEPTION_RECORD` (Windows SDK). Для ACCESS_VIOLATION
+/// `exception_information[0]` = тип (0=чтение, 1=запись, 8=исполнение),
+/// `exception_information[1]` = адрес Cause.
+#[repr(C)]
+struct WinExceptionRecord {
+    exception_code: u32,
+    exception_flags: u32,
+    exception_record: *mut WinExceptionRecord,
+    exception_address: *mut c_void,
+    number_parameters: u32,
+    _pad: u32,
+    exception_information: [usize; 15],
+}
+
+/// `EXCEPTION_POINTERS` (Windows SDK).
+#[repr(C)]
+struct WinExceptionPointers {
+    exception_record: *mut WinExceptionRecord,
+    context_record: *mut c_void,
+}
+
+/// Vectored-обработчик: ловит AV, печатает модуль и адрес падения, затем
+/// передаёт исключение дальше (EXCEPTION_CONTINUE_SEARCH = 0).
+unsafe extern "system" fn av_vex_handler(info: *mut WinExceptionPointers) -> i32 {
+    if info.is_null() {
+        return 0;
+    }
+    // SAFETY: info валиден (передан ОС при исключении).
+    let ep = unsafe { &*info };
+    if ep.exception_record.is_null() {
+        return 0;
+    }
+    // SAFETY: exception_record валиден (передан ОС).
+    let er = unsafe { &*ep.exception_record };
+    if er.exception_code != 0xC0000005 {
+        return 0; // Прочие исключения пропускаем.
+    }
+    let instr = er.exception_address as usize;
+    let access = er.exception_information[1];
+    let kind = er.exception_information[0];
+    eprintln!("[av] STATUS_ACCESS_VIOLATION: инструкция=0x{instr:x}, адрес=0x{access:x}, тип={kind} (0=чтение, 1=запись, 8=исполнение)");
+    // Пытаемся определить модуль, которому принадлежит падающая инструкция.
+    unsafe { report_fault_module(instr) };
+    // Перечисляем все модули процесса и ищем тот, внутрь которого попадает инструкция.
+    unsafe { dump_modules_containing(instr) };
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+/// `MEMORY_BASIC_INFORMATION` (Windows SDK) — описание области виртуальной памяти.
+#[repr(C)]
+struct WinMemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    type_: u32,
+}
+
+/// Печатает имя модуля и состояние страницы для указанного адреса (диагностика AV).
+///
+/// # Safety
+/// `address` — произвольный адрес (падающая инструкция или causa).
+unsafe fn report_fault_module(address: usize) {
+    // kernel32 всегда загружен в процесс; VirtualQuery/GetModuleFileNameW
+    // экспортируются из него (или kernelbase с форвардерами).
+    let k32 = match unsafe { Library::new("kernel32.dll") } {
+        Ok(l) => l,
+        Err(_) => {
+            eprintln!("[av] модуль: ? (kernel32 не загружен)");
+            return;
+        }
+    };
+    // VirtualQuery(address, &mbi, size) — состояние страницы causa.
+    let virtual_query = match unsafe {
+        k32.get::<
+            unsafe extern "system" fn(*const c_void, *mut WinMemoryBasicInformation, usize) -> usize,
+        >(b"VirtualQuery\0")
+    } {
+        Ok(f) => f,
+        Err(_) => {
+            eprintln!("[av] VirtualQuery не найден");
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    let mut mbi = WinMemoryBasicInformation {
+        base_address: ptr::null_mut(),
+        allocation_base: ptr::null_mut(),
+        allocation_protect: 0,
+        region_size: 0,
+        state: 0,
+        protect: 0,
+        type_: 0,
+    };
+    // SAFETY: mbi валиден, размер корректен.
+    let ret = unsafe { virtual_query(address as *const c_void, &mut mbi, std::mem::size_of::<WinMemoryBasicInformation>()) };
+    if ret == 0 {
+        eprintln!("[av] VirtualQuery не сработал для адреса causa");
+        std::mem::forget(k32);
+        return;
+    }
+    // State: MEM_COMMIT=0x1000, MEM_FREE=0x10000, MEM_RESERVE=0x2000.
+    // Type: MEM_PRIVATE=0x20000, MEM_MAPPED=0x40000, MEM_IMAGE=0x100000.
+    let state_name = match mbi.state {
+        0x1000 => "COMMIT",
+        0x10000 => "FREE",
+        0x2000 => "RESERVE",
+        _ => "?",
+    };
+    let type_name = match mbi.type_ {
+        0x20000 => "PRIVATE",
+        0x40000 => "MAPPED",
+        0x100000 => "IMAGE",
+        _ => "?",
+    };
+    eprintln!(
+        "[av] страница causa: base={:?}, state={state_name}, type={type_name}, protect={:#x}, region_size={:#x}",
+        mbi.base_address, mbi.protect, mbi.region_size
+    );
+    // Пытаемся определить модуль по instruction-адресу.
+    let get_module_ex = match unsafe {
+        k32.get::<unsafe extern "system" fn(u32, *const u16, *mut *mut c_void) -> i32>(
+            b"GetModuleHandleExW\0",
+        )
+    } {
+        Ok(f) => f,
+        Err(_) => {
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    let mut hmodule: *mut c_void = ptr::null_mut();
+    // GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 0x4, UNCHANGED_REFCOUNT = 0x2.
+    let ok = unsafe { get_module_ex(0x4 | 0x2, address as *const u16, &mut hmodule) };
+    if ok == 0 || hmodule.is_null() {
+        eprintln!("[av] модуль инструкции: ? (не привязан к DLL — private/JIT/stack)");
+        std::mem::forget(k32);
+        return;
+    }
+    let get_module_name = match unsafe {
+        k32.get::<unsafe extern "system" fn(*mut c_void, *mut u16, u32) -> u32>(
+            b"GetModuleFileNameW\0",
+        )
+    } {
+        Ok(f) => f,
+        Err(_) => {
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    let mut buf = [0u16; 260];
+    let len = unsafe { get_module_name(hmodule, buf.as_mut_ptr(), buf.len() as u32) };
+    if len == 0 {
+        eprintln!("[av] модуль инструкции: ? (GetModuleFileName не сработал)");
+    } else {
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        eprintln!("[av] модуль инструкции: {path}");
+    }
+    // Library не освобождаем: обработчик живёт до конца процесса.
+    std::mem::forget(k32);
+}
+
+/// `MODULEENTRY32` (Windows SDK, ANSI) — запись модуля в snapshot.
+#[repr(C)]
+struct ModuleEntry32 {
+    dw_size: u32,
+    th32_module_id: u32,
+    th32_process_id: u32,
+    glbl_cnt_use: u32,
+    mod_base_addr: usize,
+    mod_base_size: usize,
+    h_module: *mut c_void,
+    sz_module: [u8; 260],
+    sz_exe_path: [u8; 260],
+}
+
+/// Перечисляет все модули процесса и печатает тот, внутрь которого попадает
+/// `address`. Даёт точный ответ, где исполляется падающая инструкция.
+///
+/// # Safety
+/// `address` — произвольный адрес (падающая инструкция).
+unsafe fn dump_modules_containing(address: usize) {
+    let k32 = match unsafe { Library::new("kernel32.dll") } {
+        Ok(l) => l,
+        Err(_) => return,
+    };
+    let create_snapshot = match unsafe {
+        k32.get::<unsafe extern "system" fn(u32, u32) -> *mut c_void>(
+            b"CreateToolhelp32Snapshot\0",
+        )
+    } {
+        Ok(f) => f,
+        Err(_) => {
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    let module32_first = match unsafe {
+        k32.get::<unsafe extern "system" fn(*mut c_void, *mut ModuleEntry32) -> i32>(
+            b"Module32First\0",
+        )
+    } {
+        Ok(f) => f,
+        Err(_) => {
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    let module32_next = match unsafe {
+        k32.get::<unsafe extern "system" fn(*mut c_void, *mut ModuleEntry32) -> i32>(
+            b"Module32Next\0",
+        )
+    } {
+        Ok(f) => f,
+        Err(_) => {
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    let close_handle = match unsafe { k32.get::<unsafe extern "system" fn(*mut c_void) -> i32>(
+        b"CloseHandle\0",
+    ) } {
+        Ok(f) => f,
+        Err(_) => {
+            std::mem::forget(k32);
+            return;
+        }
+    };
+    // TH32CS_SNAPMODULE = 0x8 (модули 64-битного процесса).
+    let snapshot = unsafe { create_snapshot(0x8, 0) };
+    // INVALID_HANDLE_VALUE = (HANDLE)~0.
+    if snapshot.is_null() || snapshot as usize == usize::MAX {
+        eprintln!("[av] CreateToolhelp32Snapshot не сработал");
+        std::mem::forget(k32);
+        return;
+    }
+    let mut entry: ModuleEntry32 = unsafe { std::mem::zeroed() };
+    entry.dw_size = std::mem::size_of::<ModuleEntry32>() as u32;
+    let mut ok = unsafe { module32_first(snapshot, &mut entry) };
+    let mut count = 0u32;
+    while ok != 0 {
+        let base = entry.mod_base_addr as usize;
+        let size = entry.mod_base_size as usize;
+        if address >= base && address < base.wrapping_add(size) {
+            let name = String::from_utf8_lossy(&entry.sz_module)
+                .trim_end_matches('\u{0}')
+                .to_string();
+            eprintln!(
+                "[av] ИНСТРУКЦИЯ {address:#x} внутри модуля {name} (base={base:#x}, size={size:#x})"
+            );
+        }
+        count += 1;
+        ok = unsafe { module32_next(snapshot, &mut entry) };
+    }
+    eprintln!("[av] перечислено модулей: {count}");
+    unsafe { close_handle(snapshot) };
+    std::mem::forget(k32);
+}
+
+/// Регистрирует vectored-обработчик исключений для диагностики AV.
+/// Вызывается один раз при старте, до любых операций с CDM.
+pub fn install_av_handler() {
+    // SAFETY: kernel32 всегда доступен; AddVectoredExceptionHandler — чистый C-вызов.
+    if let Ok(k32) = unsafe { Library::new("kernel32.dll") } {
+        // SAFETY: символ DLL — чистая C-функция.
+        if let Ok(add_vex) = unsafe {
+            k32.get::<
+                unsafe extern "system" fn(
+                    u32,
+                    unsafe extern "system" fn(*mut WinExceptionPointers) -> i32,
+                ) -> *mut c_void,
+            >(b"AddVectoredExceptionHandler\0")
+        } {
+            // SAFETY: обработчик — статическая fn-итitem ('static), валиден весь процесс.
+            unsafe { add_vex(1, av_vex_handler) };
+            // Library держим в памяти: хендлер должен оставаться валидным.
+            std::mem::forget(k32);
+        }
+    }
+}
+
 /// Максимальное число попыток дождаться коллбэка хоста от CDM.
 const CALLBACK_WAIT_ATTEMPTS: u32 = 400;
 
@@ -289,10 +576,13 @@ unsafe extern "C" fn h_get_current_wall_time(_obj: *mut u8) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// `OnInitialized(bool success)` — слот 3.
+/// `OnInitialized(bool success)` — слот 3. `bool` в ABI x64 передаётся в
+/// младшем байте регистра, верхние биты — мусор, поэтому проверяем только
+/// младший байт.
 unsafe extern "C" fn h_on_initialized(obj: *mut u8, success: i32) {
+    eprintln!("[dbg] h_on_initialized(obj={obj:?}, success={success})");
     let state = unsafe { state_from_obj(obj) };
-    if state.is_null() || success == 0 {
+    if state.is_null() || (success & 0xff) == 0 {
         return;
     }
     // SAFETY: state валиден (проверен выше); HostState утекает намеренно
@@ -315,6 +605,7 @@ unsafe extern "C" fn h_on_resolve_new_session_promise(
     session_id: *const u8,
     session_id_size: u32,
 ) {
+    eprintln!("[dbg] h_on_resolve_new_session_promise(size={session_id_size})");
     let state = unsafe { state_from_obj(obj) };
     if state.is_null() {
         return;
@@ -365,6 +656,7 @@ unsafe extern "C" fn h_on_session_message(
     message: *const u8,
     message_size: u32,
 ) {
+    eprintln!("[dbg] h_on_session_message(size={message_size})");
     let state = unsafe { state_from_obj(obj) };
     if state.is_null() || message.is_null() {
         return;
@@ -389,6 +681,7 @@ unsafe extern "C" fn h_on_session_keys_change(
     keys_info: *const KeyInformation,
     keys_info_count: u32,
 ) {
+    eprintln!("[dbg] h_on_session_keys_change(count={keys_info_count})");
     let state = unsafe { state_from_obj(obj) };
     if state.is_null() || keys_info.is_null() {
         return;
@@ -486,7 +779,8 @@ unsafe fn state_from_obj(obj: *mut u8) -> *mut HostState {
 
 /// Хост-коллбэк `GetCdmHostFunc`: CDM передаёт версию host-интерфейса и
 /// user_data; возвращаем указатель на `HostObject` (vptr + state).
-unsafe extern "C" fn get_cdm_host(_version: i32, _user_data: *mut u8) -> *mut u8 {
+unsafe extern "C" fn get_cdm_host(version: i32, _user_data: *mut u8) -> *mut u8 {
+    eprintln!("[dbg] get_cdm_host: CDM запросил host_interface_version={version}");
     let state = host_state_ptr();
     if state.is_null() {
         return ptr::null_mut();
@@ -642,12 +936,18 @@ impl WidevineCdm {
     /// Создаёт `ContentDecryptionModule_10` и инициализирует его.
     ///
     /// Возвращает сырой указатель на CDM-объект: вызывающий обязан вызвать
-    /// `Destroy` (слот 21 vtable) по завершении.
+    /// `Destroy` (слот 19 vtable, сверено с content_decryption_module.h) по завершении.
     ///
     /// # Safety
     /// Вызывать после `WidevineCdm::load`; результат — владеемый C++ объект.
     pub unsafe fn create_cdm(&self) -> Result<*mut u8, Box<dyn std::error::Error>> {
         set_host_state(Box::into_raw(Box::new(HostState::new())));
+        // По API CDM `InitializeCdmModule` обязан вызываться ДО `CreateCdmInstance`:
+        // он грузит/инициализирует сам модуль CDM в процессе.
+        eprintln!("[dbg] create_cdm: вызываю InitializeCdmModule");
+        // SAFETY: DLL загружена (Library держит её), функция — чистый C-вызов.
+        unsafe { (self.initialize_module)() };
+        eprintln!("[dbg] create_cdm: вызываю CreateCdmInstance");
         // SAFETY: DLL загружена (Library держит её), функция — чистый C-вызов.
         let cdm = unsafe { (self.create_instance)(
             CDM_INTERFACE_VERSION,
@@ -656,11 +956,10 @@ impl WidevineCdm {
             Some(get_cdm_host),
             ptr::null_mut(),
         ) };
+        eprintln!("[dbg] CreateCdmInstance вернул {:?}", cdm);
         if cdm.is_null() {
             return Err("CreateCdmInstance вернул null (неподдерживаемая версия/key system)".into());
         }
-        // SAFETY: DLL загружена, функция — чистый C-вызов.
-        unsafe { (self.initialize_module)() };
         Ok(cdm)
     }
 
@@ -673,28 +972,46 @@ impl WidevineCdm {
         let cdm = unsafe { self.create_cdm()? };
         // SAFETY: cdm — валидный указатель на ContentDecryptionModule_10.
         // Вызываем Initialize(3 bools) через vtable слот 0.
+        eprintln!("[dbg] vtable_init: вызываю Initialize");
         unsafe { vtable_init(cdm) };
+        eprintln!("[dbg] Initialize вызван, жду OnInitialized");
         // Ждём OnInitialized от CDM.
         let state = host_state_ptr() as *mut HostState;
         if state.is_null() || !unsafe { (*state).wait_initialized() } {
-            unsafe { vtable_call1(cdm, 21) }; // Destroy
+            eprintln!("[dbg] таймаут инициализации");
+            unsafe { vtable_call1(cdm, 19) }; // Destroy (слот 19 по content_decryption_module.h)
             return Err("CDM не инициализировался (таймаут)".into());
         }
+        eprintln!("[dbg] OnInitialized получен");
         // SAFETY: state валиден.
         let state_ref = unsafe { &*state };
         // Создаём сессию: CreateSessionAndGenerateRequest(promise_id=1,
-        // SessionType::Temporary=1, InitDataType::kCenc=0, init_data, size).
+        // SessionType::kTemporary=0, InitDataType::kCenc=0, init_data, size).
+        // (kTemporary=0 по content_decryption_module.h; persistent=1 требует FileIO.)
         // SAFETY: cdm валиден; pssh — валидный срез.
+        eprintln!("[dbg] vtable_create_session: вызываю CreateSessionAndGenerateRequest ({} байт PSSH)", pssh.len());
         unsafe {
-            vtable_create_session(cdm, 1, 1, 0, pssh.as_ptr() as *mut c_void, pssh.len() as u32);
+            vtable_create_session(cdm, 1, 0, 0, pssh.as_ptr() as *mut c_void, pssh.len() as u32);
         }
+        eprintln!("[dbg] CreateSessionAndGenerateRequest вернулся");
         // Ждём OnResolveNewSessionPromise (session_id) и OnSessionMessage (challenge).
         // Оба коллбэка приходят из потока CDM; ждём по одному.
+        // Если CDM отклонил promise (OnRejectPromise) — выходим с его сообщением.
         let mut session_id = None;
         let mut challenge = None;
         for _ in 0..CALLBACK_WAIT_TIMEOUT_TICKS {
             if let Some(id) = state_ref.session_id.lock().unwrap().as_ref() {
                 session_id = Some(id.clone());
+            }
+            if state_ref.reject_ready.load(Ordering::Acquire) {
+                let (e, s, err_msg) = state_ref.reject.lock().unwrap()
+                    .as_ref()
+                    .map(|(e, s, m)| (*e, *s, m.clone()))
+                    .unwrap_or((0, 0, Vec::new()));
+                let msg = String::from_utf8_lossy(&err_msg).into_owned();
+                eprintln!("[dbg] OnRejectPromise: exception={e:#x}, system_code={s:#x}, msg={msg:?}");
+                unsafe { vtable_call1(cdm, 19) }; // Destroy
+                return Err(format!("CDM отклонил создание сессии: exception={e:#x}, system_code={s:#x}, msg={msg}").into());
             }
             if state_ref.message_ready.load(Ordering::Acquire) {
                 challenge = state_ref.message.lock().unwrap().clone();
@@ -785,9 +1102,9 @@ impl WvineSession {
 
     /// Закрывает сессию и уничтожает CDM-инстанс.
     pub fn destroy(&mut self) {
-        // SAFETY: cdm валиден; CloseSession(promise_id=3, session_id, size).
+        // SAFETY: cdm валиден; CloseSession(promise_id=3, session_id, size) — слот 6 по content_decryption_module.h.
         unsafe {
-            vtable_call1(self.cdm, 8);
+            vtable_close_session(self.cdm, 3);
         }
         // Ждём OnSessionClosed (или таймаут).
         #[allow(unused_variables)] let state_ref = unsafe { &*self.state };
@@ -795,8 +1112,8 @@ impl WvineSession {
             // OnSessionClosed — no-op в нашей реализации, но ждём его для чистоты.
             std::thread::sleep(std::time::Duration::from_millis(CALLBACK_WAIT_STEP_MS));
         }
-        // SAFETY: cdm валиден; Destroy (слот 21 vtable).
-        unsafe { vtable_call1(self.cdm, 21) };
+        // SAFETY: cdm валиден; Destroy — слот 19 vtable (сверено с заголовком).
+        unsafe { vtable_call1(self.cdm, 19) };
     }
 }
 
@@ -822,8 +1139,10 @@ unsafe fn vtable_init(cdm: *mut u8) {
     // SAFETY: vptr указывает на массив функций; слот 0 = Initialize.
     let func: unsafe extern "C" fn(*mut u8, bool, bool, bool) =
         unsafe { std::mem::transmute(*((vptr as *mut *mut c_void))) };
-    // Initialize(allow_distinctive_identifier=true, allow_persistent_state=true, use_hw_secure_codecs=false)
-    unsafe { func(cdm, true, true, false) };
+    // Минимальный режим (как в рабочем мосте api.cpp): без distinctive id и без
+    // persistent state — тогда CDM не требует FileIO/RequestStorageId, которые
+    // у нас no-op. Иначе CDM падает (AV), читая незакоммиченную страницу state.
+    unsafe { func(cdm, false, false, false) };
 }
 
 /// Вызывает виртуальный метод CDM с 1 аргументом (this, u32).
@@ -838,7 +1157,21 @@ unsafe fn vtable_call1(cdm: *mut u8, slot: usize) {
     // SAFETY: vptr указывает на массив функций; slot — валидный индекс.
     let func: unsafe extern "C" fn(*mut u8, u32) =
         unsafe { std::mem::transmute(*((vptr as *mut *mut c_void).add(slot))) };
-    unsafe { func(cdm, 0) };
+    // promise_id=1 (не 0): CDM может считать 0 невалидным.
+    unsafe { func(cdm, 1) };
+}
+
+/// Вызывает `CloseSession(promise_id, session_id, session_id_size)` — слот 6.
+///
+/// # Safety
+/// `cdm` — валидный указатель на ContentDecryptionModule_10.
+unsafe fn vtable_close_session(cdm: *mut u8, promise_id: u32) {
+    // SAFETY: cdm указывает на объект с vptr в первом слове.
+    let vptr = unsafe { *(cdm as *mut *mut c_void) };
+    // SAFETY: vptr указывает на массив функций.
+    let func: unsafe extern "C" fn(*mut u8, u32, *const u8, u32) =
+        unsafe { std::mem::transmute(*((vptr as *mut *mut c_void).add(6))) };
+    unsafe { func(cdm, promise_id, ptr::null(), 0) };
 }
 
 /// Вызывает `CreateSessionAndGenerateRequest(promise_id, session_type, init_data_type, init_data, init_data_size)`.
@@ -846,6 +1179,7 @@ unsafe fn vtable_call1(cdm: *mut u8, slot: usize) {
 /// # Safety
 /// `cdm` — валидный указатель на ContentDecryptionModule_10.
 unsafe fn vtable_create_session(cdm: *mut u8, promise_id: u32, session_type: u32, init_data_type: u32, init_data: *mut c_void, init_data_size: u32) {
+    eprintln!("[dbg] vtable_create_session: слот 3, promise_id={promise_id}, session_type={session_type}, init_data_type={init_data_type}, init_data={:?}, size={init_data_size}", init_data);
     // SAFETY: cdm указывает на объект с vptr в первом слове.
     let vptr = unsafe { *(cdm as *mut *mut c_void) };
     // SAFETY: vptr указывает на массив функций; слот 3 = CreateSessionAndGenerateRequest.
@@ -931,9 +1265,11 @@ pub fn request_license(challenge: &[u8], license_token: Option<&str>) -> Result<
 // ---------------------------------------------------------------------------
 
 /// System ID Widevine (UUID из стандарта): `edef8ba9-79d6-4ace-a3c8-27dcd51d21ed`.
-/// В ISO BMFF represented as 16-byte big-endian.
+/// В ISO BMFF represented as 16-byte big-endian: ed ef 8b a9 79 d6 4a ce a3 c8 27 dc d5 1d 21 ed.
+/// (Порядок байтов UUID: первые три поля пишутся big-endian по два байта на поле,
+/// поэтому `edef8ba9` даёт байты ed ef 8b a9, а не ed e8 ba a9.)
 const WIDEVINE_SYSTEM_ID: [u8; 16] = [
-    0xed, 0xe8, 0xba, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed,
+    0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed,
 ];
 
 /// Извлекает PSSH (Protection System Header Header) из init-сегмента fMP4.
