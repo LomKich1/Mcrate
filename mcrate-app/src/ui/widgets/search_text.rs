@@ -21,20 +21,14 @@ const FALL_SECS: f64 = 0.2;
 const FALL_PX: f32 = 18.0;
 /// Степень разгона падения: сначала медленно, потом быстрее.
 const FALL_EASE: f32 = 1.7;
-/// Постоянная времени скольжения каретки, с: около 70 % пути за кадр при 30 кадрах в секунду.
-const GLIDE_TAU: f32 = 0.03;
+/// Постоянная времени скольжения каретки и прокрутки текста, с: путь в одну букву занимает около 0,15 с.
+const GLIDE_TAU: f32 = 0.045;
 /// Ближе этого к цели (px) каретка считается доехавшей.
 const GLIDE_REST: f32 = 0.3;
 /// За сколько секунд светлая вспышка выделения становится обычной заливкой.
 const FLASH_SECS: f64 = 0.17;
 /// Непрозрачность обычной заливки выделения.
 const SELECTION_ALPHA: f32 = 0.42;
-/// Период пульсации каретки, с: вспыхивает целиком и плавно бледнеет.
-const PULSE_SECS: f64 = 0.345;
-/// Насколько каретка бледнеет к концу периода.
-const PULSE_DEPTH: f32 = 0.45;
-/// Шаг перерисовки ради пульсации, с.
-const PULSE_FRAME_SECS: f64 = 1.0 / 30.0;
 /// Ширина каретки, px.
 const CARET_WIDTH: f32 = 2.0;
 /// Высота каретки в долях кегля.
@@ -61,9 +55,9 @@ struct TextAnim {
     ghosts: Vec<Ghost>,
     caret: f32,
     anchor: f32,
+    /// Нарисованная прокрутка длинного текста: догоняет прокрутку редактора вместе с кареткой.
+    scroll: f32,
     selected_since: Option<f64>,
-    /// Последнее изменение текста или курсора: от него считается пульсация.
-    touched: f64,
     pass: u64,
 }
 
@@ -80,7 +74,6 @@ impl TextAnim {
             let added = chars.len() - tail - head;
             self.born.splice(head..old_end, std::iter::repeat_n(Some(now), added));
             self.chars = chars;
-            self.touched = now;
         }
         self.xs = xs;
         self.born.iter_mut().for_each(|b| *b = b.filter(|since| now - *since < APPEAR_SECS));
@@ -89,8 +82,8 @@ impl TextAnim {
         self.ghosts.drain(..extra);
     }
 
-    /// Двигает каретку и второй край выделения к целям; `true`, пока что-то ещё анимируется.
-    fn glide(&mut self, (caret, anchor): (f32, f32), dt: f32) -> bool {
+    /// Двигает каретку, второй край выделения и прокрутку к целям; `true`, пока что-то ещё анимируется.
+    fn glide(&mut self, (caret, anchor): (f32, f32), scroll: f32, dt: f32) -> bool {
         let k = 1.0 - (-dt / GLIDE_TAU).exp();
         let step = |value: &mut f32, target: f32| {
             *value += (target - *value) * k;
@@ -99,7 +92,7 @@ impl TextAnim {
             }
             *value != target
         };
-        let moving = step(&mut self.caret, caret) | step(&mut self.anchor, anchor);
+        let moving = step(&mut self.caret, caret) | step(&mut self.anchor, anchor) | step(&mut self.scroll, scroll);
         moving || !self.ghosts.is_empty() || self.born.iter().any(Option::is_some)
     }
 }
@@ -139,15 +132,15 @@ pub(super) fn animated_edit(ui: &mut Ui, theme: &Theme, rect: Rect, edit_id: Id,
         })
         .inner;
     *ui.visuals_mut() = saved;
-    paint_animated(ui, theme, &output, value, text_color);
+    paint_animated(ui, theme, (&output, rect), value, text_color);
     output.response.response
 }
 
 /// Обновляет состояние анимации по итогам кадра редактора и рисует выделение, буквы и каретку.
-fn paint_animated(ui: &Ui, theme: &Theme, output: &TextEditOutput, value: &str, text_color: Color32) {
+fn paint_animated(ui: &Ui, theme: &Theme, (output, rect): (&TextEditOutput, Rect), value: &str, text_color: Color32) {
     let id = output.response.response.id;
     let galley = &output.galley;
-    let (now, dt, pass) = (ui.input(|i| i.time), ui.input(|i| i.stable_dt).min(0.05), ui.ctx().cumulative_pass_nr());
+    let (now, dt, pass) = (ui.input(|i| i.time), ui.input(|i| i.stable_dt).min(1.0 / 30.0), ui.ctx().cumulative_pass_nr());
     let focused = ui.memory(|m| m.has_focus(id));
     let range = output.state.cursor.range(galley).filter(|_| focused);
     let x_of = |cursor| galley.pos_from_cursor(cursor).min.x - galley.rect.left();
@@ -165,19 +158,20 @@ fn paint_animated(ui: &Ui, theme: &Theme, output: &TextEditOutput, value: &str, 
 
     let selected = range.is_some_and(|r| !r.is_empty());
     anim.selected_since = selected.then(|| anim.selected_since.unwrap_or(now));
-    if output.response.response.changed() || output.response.response.clicked() {
-        anim.touched = now;
-    }
-    // Без фокуса и в первый кадр каретка не едет, а стоит сразу на месте.
-    if let Some((caret, anchor)) = targets.filter(|_| fresh) {
-        (anim.caret, anim.anchor) = (caret, anchor);
-    }
-    let moving = anim.glide(targets.unwrap_or((anim.caret, anim.caret)), dt);
-
-    let origin = output.galley_pos;
     let field = output.text_clip_rect;
-    // По горизонтали обрезаем как редактор, а вниз оставляем место падающим буквам.
-    let clip = Rect::from_x_y_ranges(field.x_range().expand(CARET_WIDTH), field.top()..=field.bottom() + FALL_PX);
+    // Прокрутку редактора не берём сразу: иначе при стирании длинного текста каретка дёргается.
+    let scroll = field.left() - output.galley_pos.x;
+    // В первый кадр всё не едет, а стоит сразу на месте.
+    if fresh {
+        (anim.caret, anim.anchor) = targets.unwrap_or_default();
+        anim.scroll = scroll;
+    }
+    let moving = anim.glide(targets.unwrap_or((anim.caret, anim.caret)), scroll, dt);
+
+    let origin = pos2(field.left() - anim.scroll, output.galley_pos.y);
+    // Обрезаем по всему полю, а не по `text_clip_rect`: тот шириной с нынешний текст, и при стирании за ним
+    // пропадали бы падающие буквы и ещё не доехавшая каретка. Вниз оставляем место падению.
+    let clip = Rect::from_x_y_ranges(rect.x_range().expand(CARET_WIDTH), rect.top()..=rect.bottom() + FALL_PX);
     let canvas = Canvas {
         painter: ui.painter().with_clip_rect(clip.intersect(ui.clip_rect())),
         origin,
@@ -190,7 +184,7 @@ fn paint_animated(ui: &Ui, theme: &Theme, output: &TextEditOutput, value: &str, 
     }
     paint_letters(&canvas, galley, &anim, value, now);
     if focused {
-        paint_caret(ui, &canvas, &anim, selected, now);
+        paint_caret(ui, &canvas, &anim, selected);
     }
     if moving {
         ui.ctx().request_repaint();
@@ -244,15 +238,12 @@ fn paint_ghosts(canvas: &Canvas, anim: &TextAnim, now: f64) {
     }
 }
 
-/// Каретка: при выделении скрыта, в покое пульсирует.
-fn paint_caret(ui: &Ui, canvas: &Canvas, anim: &TextAnim, selected: bool, now: f64) {
+/// Каретка: горит ровно, при выделении скрыта.
+fn paint_caret(ui: &Ui, canvas: &Canvas, anim: &TextAnim, selected: bool) {
     if selected || !ui.input(|i| i.focused) {
         return;
     }
-    let phase = ((now - anim.touched).max(0.0) % PULSE_SECS / PULSE_SECS) as f32;
-    let color = canvas.text.gamma_multiply(1.0 - PULSE_DEPTH * phase);
     let center = pos2(canvas.origin.x + anim.caret + CARET_WIDTH / 2.0, canvas.axis);
     let rect = Rect::from_center_size(center, vec2(CARET_WIDTH, canvas.font.size * CARET_HEIGHT));
-    canvas.painter.rect_filled(rect, CARET_WIDTH / 2.0, color);
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(PULSE_FRAME_SECS));
+    canvas.painter.rect_filled(rect, CARET_WIDTH / 2.0, canvas.text);
 }

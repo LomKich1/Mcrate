@@ -92,24 +92,21 @@ pub(super) struct SliderPaint<'a> {
     pub(super) fg: Color32,
 }
 
-/// Material 3 Expressive: рисует дорожку из двух частей, точку-стоп и ручку-палочку.
+/// Material 3 Expressive: рисует дорожку из двух частей и ручку-палочку.
 fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     let SliderPaint { resp, rect, left, right, cy, x, track_bg, fg, .. } = s;
     let painter = ui.painter();
     // M3 Expressive Slider (спецификация 2024): ручка — вертикальная палочка
     // (4dp, при перетаскивании сужается до 2dp), дорожка разрезана на две части
-    // зазором 6dp вокруг ручки, у концов, обращённых к ручке, углы 2dp,
-    // а на дальнем конце неактивной части стоит точка-стоп 4dp.
-    const GAP: f32 = 6.0; // зазор между ручкой и дорожкой
+    // с тем же просветом вокруг ручки, что у прогрессбара, у концов, обращённых к ручке, углы 2dp.
     const TRACK_H: f32 = 6.0;
     const INNER_R: u8 = 2; // скругление «внутренних» углов дорожки
-    const STOP_D: f32 = 4.0; // диаметр точки-стопа
     let outer_r = (TRACK_H / 2.0) as u8;
 
     // Палочка при нажатии сужается, а зазоры считаются от её краёв, поэтому сначала она.
     let hw = paint_m3_handle(ui, theme, resp, (pos2(x, cy), (rect.height() - 4.0).max(HANDLE_W)), fg);
-    let active_end = x - hw / 2.0 - GAP;
-    let inactive_start = x + hw / 2.0 + GAP;
+    let active_end = x - hw / 2.0 - wavy_bar::GAP;
+    let inactive_start = x + hw / 2.0 + wavy_bar::GAP;
 
     // Активная часть (слева от ручки). Если ручка у левого края, её нет.
     if active_end > left {
@@ -119,17 +116,13 @@ fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
             fg,
         ));
     }
-    // Неактивная часть (справа от ручки) и точка-стоп у её дальнего края.
+    // Неактивная часть (справа от ручки).
     if inactive_start < right {
         painter.add(smooth_rect(
             Rect::from_min_max(pos2(inactive_start, cy - TRACK_H / 2.0), pos2(right, cy + TRACK_H / 2.0)),
             CornerRadius { nw: INNER_R, sw: INNER_R, ne: outer_r, se: outer_r },
             track_bg,
         ));
-        let dot_x = right - STOP_D / 2.0 - 1.0;
-        if dot_x - STOP_D / 2.0 > inactive_start + 2.0 {
-            painter.circle_filled(pos2(dot_x, cy), STOP_D / 2.0, fg);
-        }
     }
 }
 
