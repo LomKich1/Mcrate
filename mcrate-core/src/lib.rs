@@ -10,6 +10,7 @@ pub mod downloads; // метаданные скачанных онлайн-тр�
 pub mod filters; // теги-фильтры коллекций (жанр, сервис, источник)
 pub mod genres; // кэш жанров треков и состояние «жанр неизвестен»
 pub mod history; // история прослушивания на диске
+pub mod home_feed; // лента главной: микс, подборки по тегам, любимые авторы
 pub mod import; // импорт списков треков из файлов (m3u, csv) в коллекции
 pub mod likes; // понравившиеся треки на диске
 pub mod likes_sync; // сверка понравившихся с аккаунтом сервиса
@@ -17,6 +18,7 @@ pub mod meta; // автор, альбом и жанр трека
 pub mod paths; // где лежат файлы приложения
 pub mod playlists; // плейлисты на диске
 pub mod playlists_sync; // получение плейлистов аккаунта сервиса для сверки
+pub mod tags; // теги треков и профиль вкуса
 pub mod sync_schedule; // когда повторять сверки с аккаунтами
 pub mod profile; // никнейм и дата создания профиля владельца
 pub mod queue_store; // очередь воспроизведения на диске
@@ -30,6 +32,8 @@ pub use downloads::Downloads;
 pub use filters::{FilterContext, SourceKind, Tag, TagGroup, TagInfo, TagSelection, available_tags, filter_tracks};
 pub use genres::{GenreCache, GenreState};
 pub use history::{HISTORY_MAX, History, PlayStats};
+pub use home_feed::{FeedArtist, FeedSources, HomeFeed, TagMix, build_feed, taste_profile};
+pub use tags::{TagCache, TasteProfile};
 pub use likes::Likes;
 pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};
 pub use meta::{AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, PlaylistInfo};
@@ -253,6 +257,16 @@ pub trait MusicProvider: Send + Sync {
     /// Все плейлисты аккаунта пользователя на сервисе (без альбомов). Без входа `NotAuthorized`. Как и `liked_tracks`,
     /// список обязан быть полным: по нему сверка решает, что плейлист удалён на сервисе.
     async fn my_playlists(&self) -> ProviderResult<Vec<PlaylistInfo>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Свежие теги треков этого сервиса. В ответе только те треки, про которые сервис ответил (пустой список = тегов нет).
+    async fn track_tags(&self, _tracks: &[Track]) -> ProviderResult<Vec<(Track, Vec<String>)>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Треки с данным тегом или жанром.
+    async fn tracks_by_tag(&self, _tag: &str) -> ProviderResult<Vec<Track>> {
         Err(ProviderError::Unsupported)
     }
 

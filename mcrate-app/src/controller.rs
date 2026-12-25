@@ -18,6 +18,7 @@
 //! Жанры: `GenreCache` (ядро), файл `genres.txt`. Жанры из тегов игравшего трека запоминаются, чтобы знать их
 //! и у копии того же трека без тегов.
 
+mod home; // лента главной и рекомендации
 mod likes_sync; // лайки и плейлисты аккаунтов: отправка и повторяющаяся сверка
 mod reset;
 mod youtube_account; // вход в YouTube Music по cookie // полный сброс: стирание локальных данных и выход из сервисов
@@ -197,6 +198,8 @@ pub struct Controller {
     albums: AlbumPages,
     /// Кэш жанров треков (на диске, `genres.txt`).
     genres: GenreCache,
+    /// Лента главной: теги, кандидаты и готовые подборки.
+    home: home::HomeState,
     /// Подписки на авторов (на диске, `subscriptions.txt`).
     pub subscriptions: Subscriptions,
     /// Ответы фоновых задач подписок (шлёт задача в среде tokio, читает `tick`).
@@ -335,6 +338,7 @@ impl Controller {
         let (likes_tx, likes_rx) = std::sync::mpsc::channel();
         let (mut downloaded, downloaded_times) = split_download_times(PlaybackEngine::list_downloaded_tracks_dated());
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
+        let home = home::HomeState::new(new_discovery(&rt, soundcloud.as_ref()));
         let now = restore_playback(engine.as_ref(), &history, QueueStore::new(paths::queue_file()));
         Self {
             rt: Some(rt),
@@ -379,6 +383,7 @@ impl Controller {
             side_artist,
             albums,
             genres,
+            home,
             subscriptions,
             subscriptions_tx,
             subscriptions_rx,
@@ -494,6 +499,7 @@ impl Controller {
         self.poll_avatar();
         self.poll_subscriptions();
         self.poll_likes();
+        self.poll_home();
         self.drive_sync();
         // Первая сверка подписок после входа: одна на сеанс входа, повторно не дёргаем.
         if !self.subscriptions_synced_since_sign_in && matches!(self.soundcloud_state(), AccountState::SignedIn { .. }) {
@@ -598,6 +604,7 @@ impl Controller {
         self.is_playing()
             || self.loading
             || self.find.is_busy()
+            || self.home_loading()
             || self.artists.is_busy()
             || self.side_artist.is_busy()
             || self.albums.is_busy()
@@ -1212,6 +1219,11 @@ impl Drop for Controller {
 
 /// Имя «папки» в хранилище паролей для своего client_id SoundCloud: отдельно от токена входа (`mcrate`).
 const CLIENT_ID_SERVICE: &str = "mcrate-client-id";
+
+/// Подбор рекомендаций умеет только SoundCloud.
+fn new_discovery(rt: &tokio::runtime::Runtime, soundcloud: Option<&Arc<SoundCloudProvider>>) -> Option<mcrate_providers::Discovery> {
+    soundcloud.map(|sc| mcrate_providers::Discovery::new(rt.handle().clone(), sc.clone()))
+}
 
 /// Запускает провайдер SoundCloud и в фоне готовит ему `client_id`. Ошибка: не создался HTTP-клиент.
 fn start_soundcloud(rt: &tokio::runtime::Runtime) -> Result<Arc<SoundCloudProvider>, String> {

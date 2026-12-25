@@ -64,7 +64,8 @@ If a request conflicts with this architecture, explain the conflict before writi
 - Never remove a track from the cache while it is playing, loading, or prepared.
 - Refactoring must not change existing behavior or appearance.
 - If you discover a bug during refactoring, describe it first. Fix it only after the user approves.
-- Material 3 intentionally has no background fill on the "Quick Pick" and "My Tracks" cards, and no hover effects on shelf cards.
+- Material 3 intentionally has no hover effects on shelf cards.
+- The Material 3 home screen is built from `HomeFeed` (`ui/home/feed.rs`); recommendation logic lives in `mcrate-core/src/home_feed.rs`.
 
 ## Verification
 

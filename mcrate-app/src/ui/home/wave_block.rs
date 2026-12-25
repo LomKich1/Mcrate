@@ -1,4 +1,4 @@
-//! Блок «Моя волна» на главной: холст с анимированной волной и её связь с плеером.
+//! Волна и топография главной: холст с анимацией и связь с плеером.
 
 use crate::app::McrateApp;
 use crate::theme::Theme;
@@ -19,9 +19,19 @@ const WAVE_COLS_MAX: usize = 900;
 const TOPO_FRAME_MS: u64 = 16;
 
 impl McrateApp {
-    /// «Моя волна»: заголовок, две кнопки и анимированная волна из точек.
+    /// Волна во всю ширину страницы (Liquid Glass).
     pub(super) fn home_wave(&mut self, ui: &mut Ui, theme: &Theme) {
-        let p = &theme.palette;
+        let wave_height = if ui.clip_rect().height() < WAVE_COMPACT_BELOW_HEIGHT { WAVE_H_COMPACT } else { WAVE_H };
+        // Волна идёт от края до края панели: холст шире страницы на её боковые отступы.
+        let wave_bleed = self.bleed.left.min(self.bleed.right);
+        let (page_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), wave_height), Sense::hover());
+        let canvas = page_rect.expand2(vec2(wave_bleed, 0.0));
+        let colors = wave::WaveColors { base: theme.palette.on_surface, accent: theme.palette.primary };
+        self.paint_wave(ui, theme, canvas, colors);
+    }
+
+    /// Анимированная волна на холсте `canvas`; слушает курсор и клики. Кнопки поверх неё добавляют ПОСЛЕ вызова.
+    pub(super) fn paint_wave(&mut self, ui: &mut Ui, theme: &Theme, canvas: Rect, colors: wave::WaveColors) {
         let playing = self.ctl.is_playing();
         // Время берём у основного контекста (в закадровом проходе стекла свои часы).
         let ctx_time = ui.input(|i| i.time);
@@ -30,16 +40,6 @@ impl McrateApp {
         let backdrop_pass = (ctx_time - now).abs() > 1e-3;
         let wave_id = ui.scope_id().with("wave_state");
         let reduce_motion = theme.settings.reduce_motion;
-
-        // Заголовок «Моя волна» выведен в строку с поиском (см. `home_header`).
-
-        // Холст волны слушает курсор (hover), нажатие и клик.
-        let wave_height = if ui.clip_rect().height() < WAVE_COMPACT_BELOW_HEIGHT { WAVE_H_COMPACT } else { WAVE_H };
-        // Волна идёт от края до края панели в обеих темах: холст шире страницы на её боковые отступы.
-        // Нажатие и наведение ловим на всём широком холсте (`interact`), а не на узкой рамке.
-        let wave_bleed = self.bleed.left.min(self.bleed.right);
-        let (page_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), wave_height), Sense::hover());
-        let canvas = page_rect.expand2(vec2(wave_bleed, 0.0));
         let resp = ui.interact(canvas, wave_id.with("hit"), Sense::click());
         // Волна прокручена за экран (или скрыта): не считаем и не рисуем, и не просим перерисовку.
         if !ui.is_rect_visible(canvas) {
@@ -73,14 +73,8 @@ impl McrateApp {
         let cols = ((canvas.width() / COL_STEP_PX / WAVE_COLS_QUANTUM as f32).round() as usize * WAVE_COLS_QUANTUM)
             .clamp(WAVE_COLS_MIN, WAVE_COLS_MAX);
         let table = wave::wave_table(ui.ctx(), cols);
-        wave::paint(
-            ui.painter(),
-            canvas,
-            &sim,
-            &table,
-            wave::WaveColors { base: p.on_surface, accent: p.primary },
-            if backdrop_pass { 3 } else { 1 },
-        );
+        let painter = ui.painter().with_clip_rect(canvas.intersect(ui.clip_rect()));
+        wave::paint(&painter, canvas, &sim, &table, colors, if backdrop_pass { 3 } else { 1 });
         ui.ctx().data_mut(|d| d.insert_temp(wave_id, sim));
     }
 

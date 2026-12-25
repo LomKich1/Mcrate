@@ -18,6 +18,7 @@ fn state_files() -> Vec<PathBuf> {
         paths::queue_file(),
         paths::likes_file(),
         paths::genres_file(),
+        paths::tags_file(),
         paths::subscriptions_file(),
         paths::playlists_file(),
         paths::profile_file(),

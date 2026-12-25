@@ -758,6 +758,29 @@ impl MusicProvider for SoundCloudProvider {
         self.request_text(method, &self.api(&format!("/me/followings/{id}")), &[], Some(&token)).await.map(|_| ())
     }
 
+    async fn track_tags(&self, tracks: &[Track]) -> ProviderResult<Vec<(Track, Vec<String>)>> {
+        let ours: Vec<&Track> = tracks.iter().filter(|t| t.provider == ProviderKind::SoundCloud && numeric_id(&t.id).is_ok()).collect();
+        let mut out = Vec::new();
+        for chunk in ours.chunks(IDS_CHUNK) {
+            let ids = chunk.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(",");
+            let page = self.get_json(&self.api("/tracks"), &[("ids", ids.as_str())]).await?;
+            let Some(list) = page.as_array() else { continue };
+            for track in chunk {
+                let item = list.iter().find(|item| item["id"].as_u64().is_some_and(|id| id.to_string() == track.id));
+                out.push(((*track).clone(), item.map(parse_tags).unwrap_or_default()));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn tracks_by_tag(&self, tag: &str) -> ProviderResult<Vec<Track>> {
+        // `filter.genre_or_tag` это фильтр поиска сайта (НЕОФИЦИАЛЬНО). Если сервис его проигнорирует,
+        // останется обычный поиск по тексту тега, а лишнее отсеет оценка по тегам.
+        let params = [("q", tag), ("filter.genre_or_tag", tag), ("limit", "30")];
+        let json = self.get_json(&self.api("/search/tracks"), &params).await?;
+        Ok(json["collection"].as_array().map(|items| self.collect_tracks(items)).unwrap_or_default())
+    }
+
     async fn similar_tracks(&self, track: &Track) -> ProviderResult<Vec<Track>> {
         if track.provider != ProviderKind::SoundCloud {
             return Err(ProviderError::Unsupported);
@@ -993,6 +1016,24 @@ fn parse_credits(item: &Value) -> TrackCredits {
     let meta = &item["publisher_metadata"];
     let text = |key: &str| meta[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     TrackCredits { writers: text("writer_composer"), publisher: text("publisher") }
+}
+
+/// Жанр и `tag_list` одним списком.
+fn parse_tags(item: &Value) -> Vec<String> {
+    let mut tags = parse_genres(item);
+    tags.extend(split_tag_list(item["tag_list"].as_str().unwrap_or("")));
+    tags
+}
+
+/// `tag_list`: теги через пробел, многословные в кавычках. Служебные метки вида `geo:lat=1` пропускаются.
+fn split_tag_list(list: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for (i, part) in list.split('"').enumerate() {
+        // Нечётные куски стояли в кавычках: это один тег целиком.
+        let words: Vec<&str> = if i % 2 == 1 { vec![part] } else { part.split_whitespace().collect() };
+        tags.extend(words.iter().map(|w| w.trim()).filter(|w| !w.is_empty() && !w.contains('=')).map(str::to_owned));
+    }
+    tags
 }
 
 /// Жанр: одно поле `genre` (пустое и пробельное считаются отсутствием).
@@ -1232,6 +1273,12 @@ mod tests {
         assert_eq!(track.provider, ProviderKind::SoundCloud);
         assert_eq!(cached.authorization, "auth-token");
         assert_eq!(cached.transcodings.len(), 4);
+    }
+
+    #[test]
+    fn tag_list_keeps_quoted_tags_and_drops_machine_ones() {
+        let tags = split_tag_list(r#"phonk "drum and bass" geo:lat=1.5 liquid"#);
+        assert_eq!(tags, ["phonk", "drum and bass", "liquid"]);
     }
 
     #[test]

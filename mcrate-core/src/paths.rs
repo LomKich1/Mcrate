@@ -71,6 +71,11 @@ pub fn genres_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("genres.txt"))
 }
 
+/// Теги треков для рекомендаций: `tags.txt`.
+pub fn tags_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("tags.txt"))
+}
+
 /// Подписки на авторов: `subscriptions.txt`.
 pub fn subscriptions_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("subscriptions.txt"))
