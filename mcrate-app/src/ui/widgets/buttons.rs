@@ -1,9 +1,9 @@
 //! Кнопки: иконочные и «пилюли» в Material 3 и Liquid Glass.
 
-use super::press::{press_button, press_progress};
 use super::play_pause;
-use super::skip;
+use super::press::{press_button, press_progress};
 use super::press_content::{PressShift, press_content};
+use super::skip;
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple;
@@ -160,7 +160,13 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
         glyph_center.x += 1.2;
     }
     // Material 3: значок 20 или 24 px по размеру кнопки. Liquid Glass считает от диаметра, как раньше.
-    let glyph = if glass { diameter * 0.6 } else if diameter >= HIT_MIN { 24.0 } else { 20.0 };
+    let glyph = if glass {
+        diameter * 0.6
+    } else if diameter >= HIT_MIN {
+        24.0
+    } else {
+        20.0
+    };
     // Значок рисуется как в покое и сжимается готовой картинкой: если каждый кадр раскладывать его под новый масштаб,
     // положение шрифта округляется до пикселя то так, то так, и значок дрожит.
     press_content(ui, PressShift::uniform(visual_rect.center(), scale), |ui| {

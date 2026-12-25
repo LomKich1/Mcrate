@@ -11,7 +11,7 @@ use super::cover::track_cover;
 use super::download_icon::paint_download_overlay;
 use super::press::press_rect;
 use super::press_content::{PressShift, press_content};
-use super::segment::{pressed_radius, SEGMENT_INNER_RADIUS, SegmentPos, segment_radius, track_plate, pressed_plate, plate_shape};
+use super::segment::{SEGMENT_INNER_RADIUS, SegmentPos, plate_shape, pressed_plate, pressed_radius, segment_radius, track_plate};
 use super::track_columns::{ColumnSpec, ExtraColumns, LIKE_SIZE, MORE_INSET_RIGHT, MORE_SIZE, RowCells, RowMetrics, paint_cells};
 use super::track_links::{ArtistLinks, LinkRequest, TitleLink, artist_links, request_link, title_link};
 use crate::controller::DownloadVisual;
@@ -368,7 +368,14 @@ fn paint_row_duration(ui: &Ui, theme: &Theme, at: Pos2, track: &Track) {
 /// само действие выполняется там. `shift`: сдвиг содержимого при нажатии на строку, кнопки едут к центру строки вместе с остальным.
 /// Меню и пустое сердце видны, пока строка под курсором (`hover`: 0..1) или одна из кнопок в фокусе клавиатуры;
 /// залитое сердце видно всегда. Места под кнопки заняты постоянно: раскладка не прыгает.
-fn paint_row_buttons(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, (show_like, shift): (bool, PressShift), (row_id, hover): (Id, f32)) {
+fn paint_row_buttons(
+    ui: &mut Ui,
+    theme: &Theme,
+    rect: Rect,
+    track: &Track,
+    (show_like, shift): (bool, PressShift),
+    (row_id, hover): (Id, f32),
+) {
     let focus_id = row_id.with("button_focus");
     let focused = ui.ctx().data_mut(|data| data.get_temp::<bool>(focus_id)).unwrap_or(false);
     let shown = if focused { 1.0 } else { hover };

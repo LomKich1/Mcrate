@@ -9,7 +9,8 @@
 //! идёт тем же путём, что в плеере. Экран «Сейчас играет» занимает всё окно сам, поэтому там панель уезжает.
 
 use egui::{
-    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, scroll_area::ScrollBarVisibility, vec2,
+    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2,
+    scroll_area::ScrollBarVisibility, vec2,
 };
 use mcrate_core::Track;
 
@@ -18,6 +19,7 @@ use mcrate_core::{ArtistInfo, ArtistRef};
 use mcrate_providers::Part;
 
 use super::anim::{EMPHASIZED_DECELERATE, STANDARD, cubic_bezier};
+use super::autoscroll;
 use super::components::{Tab, fading_modal_card, same_track_as, tab_strip, track_list};
 use super::format::{clamped_text, followers_text};
 use super::layout::{rows_in_view, wheel_scroll_area};
@@ -26,7 +28,8 @@ use super::pager::{Pager, Slide};
 use super::rounded_clip::rounded_clip;
 use super::side_extra::{can_follow_artist, follow_button};
 use super::widgets::{
-    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_content, press_layout, press_rect, remote_cover, track_cover,
+    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_content, press_layout, press_rect,
+    remote_cover, track_cover,
 };
 use crate::app::McrateApp;
 use crate::controller::provider_label;
@@ -165,12 +168,20 @@ impl McrateApp {
         let track = self.ctl.now.clone();
         let rect = ui.available_rect_before_wrap();
         rounded_clip(ui, theme, rect, list_clip_radius(theme), |ui| {
-            wheel_scroll_area(ui, "side_panel", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
-                area.show(ui, |ui| match track.as_ref() {
-                    Some(track) => self.side_track(ui, theme, track),
-                    None => side_empty(ui),
-                })
-            });
+            wheel_scroll_area(
+                ui,
+                "side_panel",
+                ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden),
+                |area, ui| {
+                    area.show(ui, |ui| {
+                        autoscroll::apply_to_area(ui);
+                        match track.as_ref() {
+                            Some(track) => self.side_track(ui, theme, track),
+                            None => side_empty(ui),
+                        }
+                    })
+                },
+            );
         });
     }
 
@@ -232,16 +243,22 @@ impl McrateApp {
         let current = self.ctl.now.as_ref().map(|t| (t.id.clone(), t.provider));
         let playing = self.ctl.is_playing();
         let is_current = |track: &Track| same_track_as(current.as_ref(), track);
-        let clicked = wheel_scroll_area(ui, "side_recent", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
-            area.show(ui, |ui| {
-                apply_list_gap(ui, theme);
-                let picked = rows_in_view(ui, items.len(), theme.list_item_height(2), |ui, range| {
-                    track_list(ui, theme, range.map(|i| (i, &items[i])), items.len(), is_current, playing)
-                });
-                ui.add_space(SECTION_GAP);
-                picked
-            })
-        })
+        let clicked = wheel_scroll_area(
+            ui,
+            "side_recent",
+            ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden),
+            |area, ui| {
+                area.show(ui, |ui| {
+                    autoscroll::apply_to_area(ui);
+                    apply_list_gap(ui, theme);
+                    let picked = rows_in_view(ui, items.len(), theme.list_item_height(2), |ui, range| {
+                        track_list(ui, theme, range.map(|i| (i, &items[i])), items.len(), is_current, playing)
+                    });
+                    ui.add_space(SECTION_GAP);
+                    picked
+                })
+            },
+        )
         .inner;
         if let Some(i) = clicked {
             // Копия очереди делается только по клику, не каждый кадр.
@@ -438,7 +455,9 @@ fn artist_dialog_body(ui: &mut Ui, theme: &Theme, artist: &ArtistRef, info: Opti
     }
     if let Some(text) = info.and_then(|i| i.details.description.as_deref()) {
         ui.add_space(10.0);
-        ScrollArea::vertical().max_height(ARTIST_BIO_MAX_H).id_salt("side_artist_bio").show(ui, |ui| {
+        let area = ScrollArea::vertical().max_height(ARTIST_BIO_MAX_H).id_salt("side_artist_bio");
+        area.show(ui, |ui| {
+            autoscroll::apply_to_area(ui);
             ui.add(egui::Label::new(RichText::new(text).size(14.0)).wrap());
         });
     }

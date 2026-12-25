@@ -8,8 +8,8 @@
 //! Случайность детерминирована положением зерна на сетке, поэтому крапинки не «пляшут» от кадра к кадру,
 //! а мерцают только по времени. Всё обрезано по скруглённому прямоугольнику элемента.
 
-use egui::{CornerRadius, Color32, Id, Mesh, Painter, Pos2, Rect, Response, Shape, Ui, layers::ShapeIdx, pos2};
-use std::f32::consts::{PI};
+use egui::{Color32, CornerRadius, Id, Mesh, Painter, Pos2, Rect, Response, Shape, Ui, layers::ShapeIdx, pos2};
+use std::f32::consts::PI;
 
 use crate::theme::{Theme, with_alpha};
 

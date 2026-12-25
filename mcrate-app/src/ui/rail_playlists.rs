@@ -7,6 +7,7 @@
 use egui::{Align2, CursorIcon, FontId, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, scroll_area::ScrollBarVisibility, vec2};
 use mcrate_core::Playlist;
 
+use super::autoscroll;
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::ripple;
 use super::widgets::{COMPACT_ITEM_DIAMETER, IconButton, collage_sample, elided, icon_button, playlist_cover, press_content, press_layout, press_rect};
@@ -88,18 +89,20 @@ impl McrateApp {
         ui.scope(|ui| {
             // `show_rows` прибавляет к высоте строки вертикальный зазор из стиля: задаём его заранее.
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            ScrollArea::vertical()
+            // Кадр СКМ применяется внутри замыкания области: список рисуется напрямую, а не через `pane_scroll`.
+            let mut area = ScrollArea::vertical()
                 .id_salt("rail_playlists")
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                .show_rows(ui, ROW_HEIGHT, playlists.len(), |ui, range| {
-                    for playlist in &playlists[range] {
-                        if playlist_item(ui, theme, playlist, selected == Some(playlist.id)) {
-                            clicked = Some(playlist.id);
-                        }
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+            area.show_rows(ui, ROW_HEIGHT, playlists.len(), |ui, range| {
+                autoscroll::apply_to_area(ui);
+                for playlist in &playlists[range] {
+                    if playlist_item(ui, theme, playlist, selected == Some(playlist.id)) {
+                        clicked = Some(playlist.id);
                     }
-                });
+                }
+            });
         });
         if let Some(id) = clicked {
             self.open_playlist = Some(id);
@@ -123,18 +126,19 @@ impl McrateApp {
         ui.scope(|ui| {
             // `show_rows` прибавляет к высоте строки вертикальный зазор из стиля: задаём его заранее.
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            ScrollArea::vertical()
+            let mut area = ScrollArea::vertical()
                 .id_salt("rail_playlists_compact")
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                .show_rows(ui, COMPACT_ROW_HEIGHT, playlists.len(), |ui, range| {
-                    for playlist in &playlists[range] {
-                        if compact_playlist_item(ui, theme, playlist, selected == Some(playlist.id)) {
-                            clicked = Some(playlist.id);
-                        }
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+            area.show_rows(ui, COMPACT_ROW_HEIGHT, playlists.len(), |ui, range| {
+                autoscroll::apply_to_area(ui);
+                for playlist in &playlists[range] {
+                    if compact_playlist_item(ui, theme, playlist, selected == Some(playlist.id)) {
+                        clicked = Some(playlist.id);
                     }
-                });
+                }
+            });
         });
         if let Some(id) = clicked {
             self.open_playlist = Some(id);

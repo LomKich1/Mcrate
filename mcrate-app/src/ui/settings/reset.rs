@@ -36,7 +36,9 @@ impl McrateApp {
 
     /// Окно «Сбросить приложение?». `pending_id`: флаг «окно открыто» во временной памяти egui, после выбора он снимается.
     fn reset_all_dialog(&mut self, ctx: &Context, theme: &Theme, pending_id: Id) {
-        let spec = ConfirmDialog { key: "reset_all", title: "Сбросить приложение?", text: RESET_TEXT, confirm_label: "Сбросить" };
+        let spec = ConfirmDialog {
+            key: "reset_all", title: "Сбросить приложение?", text: RESET_TEXT, confirm_label: "Сбросить"
+        };
         let Some(choice) = confirm_dialog(ctx, theme, &spec) else { return };
         ctx.data_mut(|d| d.insert_temp(pending_id, false));
         if choice == DialogChoice::Confirm {
@@ -57,7 +59,8 @@ impl McrateApp {
         self.reset_home_search();
         let errors = self.ctl.reset_local_data();
         if !errors.is_empty() {
-            self.ctl.status = Some(format!("Не всё удалось стереть (файлов: {}). Закройте программы, которые их используют, и повторите.", errors.len()));
+            self.ctl.status =
+                Some(format!("Не всё удалось стереть (файлов: {}). Закройте программы, которые их используют, и повторите.", errors.len()));
         }
     }
 }

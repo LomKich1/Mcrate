@@ -692,10 +692,7 @@ mod tests {
 
     #[test]
     fn embermire_uses_red_dark_palette_in_both_designs() {
-        let settings = crate::settings::GraphicsSettings {
-            theme: ThemePreset::Embermire,
-            ..Default::default()
-        };
+        let settings = crate::settings::GraphicsSettings { theme: ThemePreset::Embermire, ..Default::default() };
         let material = Palette::from_settings(&settings, Design::Material3);
         let glass = Palette::from_settings(&settings, Design::LiquidGlass);
 

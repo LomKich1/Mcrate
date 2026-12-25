@@ -128,26 +128,32 @@ impl McrateApp {
         let pager = self.side_now.get_or_insert_with(|| Pager::new(key.clone()));
         pager.go(key, Slide::Up, time, animate);
         let (mut toggle, mut picked) = (false, None);
-        wheel_scroll_area(ui, "side_queue", ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden), |area, ui| {
-            area.show(ui, |ui| {
-                apply_list_gap(ui, theme);
-                queue_heading(ui, theme, "Сейчас играет");
-                let row = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), theme.list_item_height(2)));
-                pager.show(ui, row, |ui, key| {
-                    toggle |= track_list(ui, theme, std::iter::once((0, &key.0)), 1, |_| true, playing).is_some();
-                });
-                ui.add_space(12.0);
-                queue_heading(ui, theme, "Далее");
-                if upcoming.is_empty() {
-                    ui.label(RichText::new("Дальше ничего нет.").size(13.0).color(muted));
-                    return;
-                }
-                picked = rows_in_view(ui, upcoming.len(), theme.list_item_height(2), |ui, range| {
-                    track_list(ui, theme, range.map(|i| (i, &upcoming[i])), upcoming.len(), |_| false, playing)
-                });
-                ui.add_space(12.0);
-            })
-        });
+        wheel_scroll_area(
+            ui,
+            "side_queue",
+            ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden),
+            |area, ui| {
+                area.show(ui, |ui| {
+                    super::autoscroll::apply_to_area(ui);
+                    apply_list_gap(ui, theme);
+                    queue_heading(ui, theme, "Сейчас играет");
+                    let row = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), theme.list_item_height(2)));
+                    pager.show(ui, row, |ui, key| {
+                        toggle |= track_list(ui, theme, std::iter::once((0, &key.0)), 1, |_| true, playing).is_some();
+                    });
+                    ui.add_space(12.0);
+                    queue_heading(ui, theme, "Далее");
+                    if upcoming.is_empty() {
+                        ui.label(RichText::new("Дальше ничего нет.").size(13.0).color(muted));
+                        return;
+                    }
+                    picked = rows_in_view(ui, upcoming.len(), theme.list_item_height(2), |ui, range| {
+                        track_list(ui, theme, range.map(|i| (i, &upcoming[i])), upcoming.len(), |_| false, playing)
+                    });
+                    ui.add_space(12.0);
+                })
+            },
+        );
         if toggle {
             self.ctl.toggle_pause();
         }

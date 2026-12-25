@@ -354,7 +354,13 @@ fn design_card(ui: &mut Ui, theme: &Theme, design: Design, name: &str, selected:
             Design::LiquidGlass => paint_preview_glass(painter, theme, pv),
         }
 
-        painter.text(pos2(area.left() + 16.0, area.bottom() - 20.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(15.0), p.on_surface);
+        painter.text(
+            pos2(area.left() + 16.0, area.bottom() - 20.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(15.0),
+            p.on_surface,
+        );
         if selected {
             painter.circle_filled(pos2(area.right() - 22.0, area.bottom() - 20.0), 6.0, p.primary);
         }

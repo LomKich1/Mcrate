@@ -1222,7 +1222,8 @@ unsafe fn vtable_update_session(cdm: *mut u8, promise_id: u32, session_id: *mut 
 pub fn request_license(challenge: &[u8], license_token: Option<&str>, proxy: Option<&str>) -> Result<Vec<u8>, crate::drm::DrmError> {
     // Диагностика: сохраняем challenge на диск, чтобы можно было повторить
     // запрос через curl и отделить проблему HTTP-клиента от проблемы challenge.
-    std::fs::write("challenge.bin", challenge).ok();
+    std::fs::create_dir_all("tests").ok();
+    std::fs::write("tests/challenge.bin", challenge).ok();
     let mut url = String::from(LICENSE_ENDPOINT);
     if let Some(token) = license_token {
         url.push_str("?license_token=");

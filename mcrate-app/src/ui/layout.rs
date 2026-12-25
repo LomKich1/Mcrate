@@ -354,16 +354,6 @@ pub(crate) fn wheel_scroll_area<T>(
     out
 }
 
-/// Обычная область прокрутки egui без колеса `wheel_step` (списки разделов настроек Liquid Glass): при новом посещении
-/// экрана встаёт наверх. `key` отличает области одного экрана.
-pub(crate) fn scroll_from_top_on_visit(ui: &Ui, key: &str, area: ScrollArea) -> ScrollArea {
-    if scroll_visits::needs_reset(ui.ctx(), ui.make_persistent_id(("scroll_visit_area", key))) {
-        area.vertical_scroll_offset(0.0)
-    } else {
-        area
-    }
-}
-
 /// Единый запас в конце прокручиваемых страниц. В Material 3 это небольшой край,
 /// в Liquid Glass к нему добавляется область, перекрываемая плавающим плеером.
 pub(crate) fn scroll_end_padding(ui: &mut Ui, bottom_inset: f32) {

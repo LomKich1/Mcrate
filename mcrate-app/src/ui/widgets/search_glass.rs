@@ -7,11 +7,12 @@
 
 use super::press::press_button;
 use super::search::{press_area, press_focus, text_lift};
+use super::search_text::animated_edit;
 use crate::icons::{self, Icon};
 use crate::theme::glass::clear_glass;
 use crate::theme::{ShapeRole, Theme, with_alpha};
 use crate::ui::ripple;
-use egui::{Align, Align2, Context, Frame, Id, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, vec2};
+use egui::{Align, Context, Id, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, vec2};
 
 /// Поле поиска, которое страница заказала в этом кадре.
 #[derive(Clone)]
@@ -64,7 +65,8 @@ pub(crate) fn paint_glass_search(ui: &mut Ui, theme: &Theme, slot: &GlassSearchS
     // стекло с радиусом больше капсулы рисуется криво.
     let radius = (theme.shape_radius(ShapeRole::Full) as f32).min(rect.height() / 2.0);
     // `new_child`: курсор родителя не двигаем, поле лежит над страницей и в раскладку не входит.
-    let mut host = ui.new_child(UiBuilder::new().id_salt(("glass_search", hint)).max_rect(rect).layout(Layout::left_to_right(Align::Center)));
+    let mut host =
+        ui.new_child(UiBuilder::new().id_salt(("glass_search", hint)).max_rect(rect).layout(Layout::left_to_right(Align::Center)));
     host.set_opacity(slot.opacity);
     let ui = &mut host;
 
@@ -87,16 +89,7 @@ pub(crate) fn paint_glass_search(ui: &mut Ui, theme: &Theme, slot: &GlassSearchS
             let clear_width = if show_clear { 28.0 } else { 0.0 };
             let field_width = (ui.available_width() - clear_width - if show_clear { 8.0 } else { 0.0 }).max(40.0);
             let (slot_rect, _) = ui.allocate_exact_size(vec2(field_width, 36.0), Sense::hover());
-            let edit = ui.put(
-                slot_rect.translate(vec2(0.0, -lift)),
-                egui::TextEdit::singleline(value)
-                    .id(edit_id)
-                    .frame(Frame::NONE)
-                    .hint_text(hint)
-                    .desired_width(field_width)
-                    .margin(Margin::ZERO)
-                    .align(Align2::LEFT_CENTER),
-            );
+            let edit = animated_edit(ui, theme, slot_rect.translate(vec2(0.0, -lift)), edit_id, value, hint);
 
             if show_clear {
                 glass_clear_button(ui, theme, value);
@@ -128,5 +121,6 @@ fn glass_clear_button(ui: &mut Ui, theme: &Theme, value: &mut String) {
     icons::paint_scaled(theme, ui.painter(), Icon::Close, clear_rect.center(), (16.0, scale), color);
     if clear_resp.clicked() {
         value.clear();
+        ui.ctx().request_repaint();
     }
 }

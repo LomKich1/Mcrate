@@ -221,14 +221,6 @@ impl Language {
             Self::English => "English",
         }
     }
-
-    /// Двухбуквенный код (крупная надпись на плитке «Язык»).
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Russian => "RU",
-            Self::English => "EN",
-        }
-    }
 }
 
 /// Качество потока при воспроизведении. Пока только настройка: движок (`PlaybackEngine`)
@@ -239,17 +231,6 @@ pub enum StreamQuality {
     Medium,
     High,
     Lossless,
-}
-
-impl StreamQuality {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Low => "Низкое",
-            Self::Medium => "Среднее",
-            Self::High => "Высокое",
-            Self::Lossless => "Lossless",
-        }
-    }
 }
 
 /// Размер текста: на самом деле масштаб всего интерфейса (размеры шрифтов зашиты в десятках

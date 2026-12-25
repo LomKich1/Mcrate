@@ -7,14 +7,19 @@
 //! Линию-разделитель можно тянуть мышью, меняя ширину областей друг относительно друга
 //! (двойной клик возвращает исходное соотношение). Минимумы: `LEFT_MIN` и `RIGHT_MIN`.
 
-use egui::{Align, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{
+    Align, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
+};
 
 use super::anim::spring_step;
-use super::format::artists_text;
+use super::autoscroll;
 use super::column_resize::{handle, paint_grip, pixel_center};
+use super::format::artists_text;
 use super::layout::{cover_side, wheel_scroll_area};
+use super::widgets::{
+    ArtistLinks, ButtonKind, IconButton, LinkRequest, album_or_single, artist_links, icon_button, like_button, request_link, track_cover,
+};
 use super::window_layout::HANDLE_HIT;
-use super::widgets::{ArtistLinks, ButtonKind, IconButton, LinkRequest, album_or_single, artist_links, icon_button, like_button, request_link, track_cover};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
 use crate::icons::Icon;
@@ -334,42 +339,44 @@ impl McrateApp {
             // Заголовок экрана теперь внутри карточки, в левом верхнем углу.
             ui.heading("Сейчас играет");
             ui.add_space(6.0);
-            wheel_scroll_area(ui, "np_track", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| area.show(ui, |ui| {
-                ui.add_space(4.0);
-                if let Some(track) = track {
-                    ui.vertical_centered(|ui| {
-                        let compact = ui.available_height() < 560.0;
-                        let side = cover_side(ui.available_width(), ui.available_height(), compact).min(340.0);
-                        let (cover, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                        track_cover(ui, theme, cover, track, 28.0);
-                        ui.add_space(18.0);
-                        np_title(ui, track, if compact { 21.0 } else { 25.0 });
-                        ui.add_space(4.0);
-                        np_artists(ui, theme, track);
-                        ui.add_space(10.0);
-                        if like_button(ui, theme, self.ctl.is_liked(track), NP_LIKE_SIZE).clicked() {
-                            crate::ui::track_menu::like_from_player(self, ui.ctx(), track);
-                        }
-                        ui.add_space(10.0);
-                        let queue_count = self.ctl.queue.len();
-                        let queue_position = if queue_count > 0 {
-                            format!("В очереди · {} из {queue_count}", self.ctl.queue.index().saturating_add(1).min(queue_count))
-                        } else {
-                            "Очередь пуста".to_owned()
-                        };
-                        ui.label(
-                            RichText::new(format!("{}  ·  {queue_position}", provider_label(track.provider)))
-                                .size(12.5)
-                                .color(p.on_surface_variant),
-                        );
-                    });
-                } else {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(60.0);
-                        ui.label(RichText::new("Сейчас ничего не играет").size(20.0).strong());
-                    });
-                }
-            }));
+            wheel_scroll_area(ui, "np_track", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+                area.show(ui, |ui| {
+                    autoscroll::apply_to_area(ui);
+                    if let Some(track) = track {
+                        ui.vertical_centered(|ui| {
+                            let compact = ui.available_height() < 560.0;
+                            let side = cover_side(ui.available_width(), ui.available_height(), compact).min(340.0);
+                            let (cover, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                            track_cover(ui, theme, cover, track, 28.0);
+                            ui.add_space(18.0);
+                            np_title(ui, track, if compact { 21.0 } else { 25.0 });
+                            ui.add_space(4.0);
+                            np_artists(ui, theme, track);
+                            ui.add_space(10.0);
+                            if like_button(ui, theme, self.ctl.is_liked(track), NP_LIKE_SIZE).clicked() {
+                                crate::ui::track_menu::like_from_player(self, ui.ctx(), track);
+                            }
+                            ui.add_space(10.0);
+                            let queue_count = self.ctl.queue.len();
+                            let queue_position = if queue_count > 0 {
+                                format!("В очереди · {} из {queue_count}", self.ctl.queue.index().saturating_add(1).min(queue_count))
+                            } else {
+                                "Очередь пуста".to_owned()
+                            };
+                            ui.label(
+                                RichText::new(format!("{}  ·  {queue_position}", provider_label(track.provider)))
+                                    .size(12.5)
+                                    .color(p.on_surface_variant),
+                            );
+                        });
+                    } else {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(60.0);
+                            ui.label(RichText::new("Сейчас ничего не играет").size(20.0).strong());
+                        });
+                    }
+                })
+            });
         }
     }
 
@@ -380,27 +387,30 @@ impl McrateApp {
             ui.set_min_size(ui.available_size());
             ui.label(RichText::new("Текст трека").size(18.0).strong());
             ui.add_space(8.0);
-            wheel_scroll_area(ui, "np_lyrics", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| area.show(ui, |ui| {
-                ui.add_space(18.0);
-                if let Some(track) = track {
-                    ui.label(RichText::new(&track.title).size(15.0).strong());
-                    ui.label(RichText::new(artists_text(track)).size(12.5).color(p.on_surface_variant));
-                    ui.add_space(32.0);
-                }
-                ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    let (icon_rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-                    crate::icons::paint(theme, ui.painter(), Icon::Note, icon_rect.center(), 38.0, p.on_surface_variant);
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Текст пока недоступен").size(16.0).strong());
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("В текущем бэкенде ещё нет источника и API для получения текстов песен.")
-                            .size(13.0)
-                            .color(p.on_surface_variant),
-                    );
-                });
-            }));
+            wheel_scroll_area(ui, "np_lyrics", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+                area.show(ui, |ui| {
+                    autoscroll::apply_to_area(ui);
+                    if let Some(track) = track {
+                        ui.add_space(18.0);
+                        ui.label(RichText::new(&track.title).size(15.0).strong());
+                        ui.label(RichText::new(artists_text(track)).size(12.5).color(p.on_surface_variant));
+                        ui.add_space(32.0);
+                    }
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(24.0);
+                        let (icon_rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
+                        crate::icons::paint(theme, ui.painter(), Icon::Note, icon_rect.center(), 38.0, p.on_surface_variant);
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("Текст пока недоступен").size(16.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("В текущем бэкенде ещё нет источника и API для получения текстов песен.")
+                                .size(13.0)
+                                .color(p.on_surface_variant),
+                        );
+                    });
+                })
+            });
         }
     }
 

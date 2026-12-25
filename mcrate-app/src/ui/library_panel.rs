@@ -9,10 +9,13 @@ use egui::{
 };
 use mcrate_core::ArtistRef;
 
+use super::autoscroll;
 use super::library_entries::{Chip, Entry, EntryKind, Target, visible};
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::ripple;
-use super::widgets::{IconButton, artist_avatar, collage_sample, elided, icon_button, playlist_cover, press_content, press_layout, press_rect};
+use super::widgets::{
+    IconButton, artist_avatar, collage_sample, elided, icon_button, playlist_cover, press_content, press_layout, press_rect,
+};
 use crate::app::{McrateApp, View};
 use crate::fonts;
 use crate::icons::{self, Icon};
@@ -265,18 +268,20 @@ impl McrateApp {
         ui.scope(|ui| {
             // `show_rows` прибавляет к высоте строки вертикальный зазор из стиля: задаём его заранее.
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            ScrollArea::vertical()
+            // Кадр СКМ применяется внутри замыкания области: она рисуется напрямую, а не через `pane_scroll`.
+            let area = ScrollArea::vertical()
                 .id_salt("library_list")
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                .show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
-                    for entry in &shown[range] {
-                        if self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
-                            clicked = Some(entry.target);
-                        }
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+            area.show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
+                autoscroll::apply_to_area(ui);
+                for entry in &shown[range] {
+                    if self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
+                        clicked = Some(entry.target);
                     }
-                });
+                }
+            });
         });
         clicked
     }
@@ -288,18 +293,19 @@ impl McrateApp {
         let mut clicked = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            ScrollArea::vertical()
+            let area = ScrollArea::vertical()
                 .id_salt("library_list_compact")
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                .show_rows(ui, COMPACT_ROW_HEIGHT, shown.len(), |ui, range| {
-                    for entry in &shown[range] {
-                        if self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
-                            clicked = Some(entry.target);
-                        }
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+            area.show_rows(ui, COMPACT_ROW_HEIGHT, shown.len(), |ui, range| {
+                autoscroll::apply_to_area(ui);
+                for entry in &shown[range] {
+                    if self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
+                        clicked = Some(entry.target);
                     }
-                });
+                }
+            });
         });
         clicked
     }

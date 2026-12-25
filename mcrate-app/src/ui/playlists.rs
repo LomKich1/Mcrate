@@ -145,25 +145,25 @@ fn pick_body(ui: &mut Ui, theme: &Theme, playlists: &[Playlist], track: &Track) 
     ui.add_space(12.0);
 
     let mut chosen = None;
-    ScrollArea::vertical().min_scrolled_height(PICKER_LIST_HEIGHT).max_height(PICKER_LIST_HEIGHT).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
-            if playlists.is_empty() {
-                ui.add_space(PICKER_LIST_HEIGHT * 0.3);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("Плейлистов пока нет").size(theme.text_size(TextRole::TitleMedium)).color(p.on_surface));
-                });
-                return;
+    // Список рисуется напрямую, поэтому кадр СКМ применяется внутри замыкания области.
+    let area = ScrollArea::vertical().min_scrolled_height(PICKER_LIST_HEIGHT).max_height(PICKER_LIST_HEIGHT).auto_shrink([false, false]);
+    area.show(ui, |ui| {
+        super::autoscroll::apply_to_area(ui);
+        if playlists.is_empty() {
+            ui.add_space(PICKER_LIST_HEIGHT * 0.3);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("Плейлистов пока нет").size(theme.text_size(TextRole::TitleMedium)).color(p.on_surface));
+            });
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for playlist in playlists {
+            let already = playlist.tracks.iter().any(|t| t.provider == track.provider && t.id == track.id);
+            if playlist_row(ui, theme, playlist, already.then_some("Уже добавлен"), None) {
+                chosen = Some(PickChoice::Add(playlist.id));
             }
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for playlist in playlists {
-                let already = playlist.tracks.iter().any(|t| t.provider == track.provider && t.id == track.id);
-                if playlist_row(ui, theme, playlist, already.then_some("Уже добавлен"), None) {
-                    chosen = Some(PickChoice::Add(playlist.id));
-                }
-            }
-        },
-    );
+        }
+    });
     ui.add_space(16.0);
     let footer = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         // В right_to_left первой рисуется самая правая кнопка.

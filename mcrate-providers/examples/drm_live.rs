@@ -109,7 +109,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let license_token = stream_json["licenseAuthToken"].as_str().map(|t| t.to_string());
     // Диагностика: сохраняем licenseAuthToken на диск для проверки через curl.
     if let Some(ref t) = license_token {
-        std::fs::write("sc_license_token.txt", t).ok();
+        std::fs::create_dir_all("tests").ok();
+        std::fs::write("tests/sc_license_token.txt", t).ok();
     }
     println!("licenseAuthToken: {}", license_token.as_ref().map(|t| format!("{}… ({} симв.)", &t[..t.len().min(40)], t.len())).unwrap_or_else(|| "НЕТ".into()));
     let stream_url = stream_json["url"].as_str().unwrap_or("");
@@ -133,8 +134,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             })
         });
     // Сохраняем плейлист для анализа (data: URI с PSSH, SESSION-DATA и т.п.)
-    std::fs::write("drm_playlist.m3u8", &playlist_text).ok();
-    println!("плейлист сохранён в drm_playlist.m3u8");
+    std::fs::create_dir_all("tests").ok();
+    std::fs::write("tests/drm_playlist.m3u8", &playlist_text).ok();
+    println!("плейлист сохранён в tests/drm_playlist.m3u8");
     
     let Some(init_url) = init_url else {
         println!("#EXT-X-MAP не найден в плейлисте — трек без init-сегмента?");
@@ -146,8 +148,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let init_bytes = init_resp.bytes().await?.to_vec();
     println!("init-сегмент: {} байт, начало: {:02x?}", init_bytes.len(), &init_bytes[..init_bytes.len().min(32)]);
     // Сохраняем init-сегмент для анализа структуры (tenc/senc/pssh/sinf)
-    std::fs::write("drm_init.mp4", &init_bytes).ok();
-    println!("init сохранён в drm_init.mp4");
+    std::fs::create_dir_all("tests").ok();
+    std::fs::write("tests/drm_init.mp4", &init_bytes).ok();
+    println!("init сохранён в tests/drm_init.mp4");
 
     match mcrate_net::cenc::parse_schm(&init_bytes) {
         Some(info) => println!("schm: {:?}, version: {:#x}", info.scheme, info.scheme_version),

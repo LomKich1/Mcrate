@@ -34,7 +34,7 @@ use egui::{Rect, RichText, ScrollArea, Ui, vec2};
 
 use header::{HEADER_GAP, HOME_HEADER_H};
 
-pub(crate) use media_card::{MediaCard, MediaCardInteraction, media_card, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH};
+pub(crate) use media_card::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
 pub(crate) use search_results::{LIKED_SCOPE_TABS, SCOPE_TABS};
 pub(crate) use search_swap::SearchSwap;
 
@@ -64,6 +64,7 @@ impl McrateApp {
         let swap = self.home_swap_step(theme);
         pane_scroll(ui, scroll_bleed, ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
             area.show(ui, |ui| {
+                crate::ui::autoscroll::apply_to_area(ui);
                 self.home_body(ui, theme, swap);
                 scroll_end_padding(ui, self.bottom_inset);
             })
@@ -117,4 +118,3 @@ impl McrateApp {
         }
     }
 }
-

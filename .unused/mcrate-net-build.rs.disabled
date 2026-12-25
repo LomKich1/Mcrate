@@ -1,0 +1,9 @@
+// Генерация Rust-кода из proto/widevine.proto через prost.
+// protoc не нужен в системе: берётся собранный бинарник из protoc-bin-vendored.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let protoc = protoc_bin_vendored::protoc_bin_path()?;
+    // В edition 2024 set_var — unsafe.
+    unsafe { std::env::set_var("PROTOC", protoc) };
+    prost_build::compile_protos(&["proto/widevine.proto"], &["proto"])?;
+    Ok(())
+}

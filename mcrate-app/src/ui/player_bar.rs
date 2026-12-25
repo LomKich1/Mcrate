@@ -7,8 +7,8 @@ use super::format::{artists_text, fmt_time};
 use super::layout::bar_columns;
 use super::ripple;
 use super::widgets::{
-    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, like_button, loading_outline, place_at, press_button, seek_bar, slider_bar,
-    title_link, track_cover,
+    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, like_button, loading_outline,
+    place_at, press_button, seek_bar, slider_bar, title_link, track_cover,
 };
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
@@ -73,8 +73,15 @@ impl McrateApp {
                 let text_w = (width - cover_size - 14.0 - like_slot).max(60.0);
                 let painter = ui.painter().clone();
                 let title = elided(&painter, &t.title, FontId::proportional(if compact { 13.5 } else { 15.0 }), p.on_surface, text_w);
-                let artists =
-                    (!compact).then(|| elided(&painter, &artists_text(&t), FontId::proportional(theme.text_size(TextRole::BodySmall)), p.on_surface_variant, text_w));
+                let artists = (!compact).then(|| {
+                    elided(
+                        &painter,
+                        &artists_text(&t),
+                        FontId::proportional(theme.text_size(TextRole::BodySmall)),
+                        p.on_surface_variant,
+                        text_w,
+                    )
+                });
                 let gap = 3.0;
                 let block_h = title.size().y + artists.as_ref().map_or(0.0, |a| gap + a.size().y);
                 let x = rect.right() + 14.0;

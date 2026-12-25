@@ -193,7 +193,8 @@ impl McrateApp {
         let outline = if st.apple { Stroke::new(1.0, st.line) } else { Stroke::NONE };
         let frame = Frame::new().fill(st.window).corner_radius(st.radius).stroke(outline);
         // Размытие только в Material 3 с непрозрачным окном; фигуру под затемнение кладёт `fading_modal_frame`.
-        let underlay = if st.apple || theme.window_backdrop_active() { egui::Shape::Noop } else { self.blur.shape(ctx.content_rect(), fade) };
+        let underlay =
+            if st.apple || theme.window_backdrop_active() { egui::Shape::Noop } else { self.blur.shape(ctx.content_rect(), fade) };
         ctx.data_mut(|d| d.insert_temp(Id::unique(("modal_underlay", "settings_menu")), underlay));
         let out = fading_modal_frame(ctx, ("settings_menu", fade), (frame, st.scrim), |ui| {
             self.settings_menu_body(ui, theme, &st, size, &mut section).then_some(())
@@ -216,7 +217,7 @@ impl McrateApp {
     fn settings_menu_body(&mut self, ui: &mut Ui, theme: &Theme, st: &Style, size: Vec2, section: &mut SettingsSection) -> bool {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         // Пустое место окна само нажатия не ловит: без этой области щелчок по нему уходил бы в затемнение и закрывал меню.
-        ui.interact(rect, ui.id().with("settings_card"), Sense::click_and_drag());
+        ui.interact(rect, ui.make_persistent_id("settings_card"), Sense::click_and_drag());
 
         let compact = size.x < COMPACT_BELOW;
         let side_w = if compact { SIDEBAR_COMPACT_WIDTH } else { SIDEBAR_WIDTH };
@@ -241,6 +242,7 @@ impl McrateApp {
             let area = ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
             wheel_scroll_area(ui, "settings_sidebar", area, |area, ui| {
                 area.show(ui, |ui| {
+                    crate::ui::autoscroll::apply_to_area(ui);
                     ui.spacing_mut().item_spacing.y = NAV_GAP;
                     for item in SettingsSection::ALL {
                         if nav_item(ui, theme, st, (item, item == *section, compact)) {
@@ -259,6 +261,7 @@ impl McrateApp {
                 let area = ScrollArea::vertical().id_salt(key).auto_shrink([false, false]);
                 pane_scroll(ui, Bleed::default(), area, |area, ui| {
                     area.show(ui, |ui| {
+                        crate::ui::autoscroll::apply_to_area(ui);
                         Frame::new().inner_margin(Margin::symmetric(CONTENT_PAD, 0)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add_space(20.0);
@@ -307,7 +310,7 @@ fn menu_header(ui: &mut Ui, theme: &Theme, st: &Style, header: Rect) -> bool {
     let diameter = if st.apple { 28.0 } else { 40.0 };
     let center = pos2(header.right() - 20.0 - diameter * 0.5, header.center().y);
     let hit = Rect::from_center_size(center, vec2(diameter, diameter));
-    let resp = ui.interact(hit, ui.id().with("settings_close"), Sense::click());
+    let resp = ui.interact(hit, ui.make_persistent_id("settings_close"), Sense::click());
     let fill = if st.apple {
         with_alpha(p.on_surface, if resp.hovered() { 44 } else { 26 })
     } else if resp.hovered() {

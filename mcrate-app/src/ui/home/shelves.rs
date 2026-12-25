@@ -1,6 +1,6 @@
 //! Горизонтальные полки главной: «Быстрый выбор» (Liquid Glass) и «Ваши исполнители».
 
-use super::media_card::{MediaCard, MediaCardInteraction, media_card, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH};
+use super::media_card::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD_WIDTH, media_card};
 use super::shelf::{ShelfSpec, shelf};
 use crate::app::McrateApp;
 use crate::theme::Theme;
@@ -27,10 +27,7 @@ impl McrateApp {
         let time = ui.input(|i| i.time);
         let mut play_index: Option<usize> = None;
 
-        let spec =
-            ShelfSpec {
-                id: "quick", title: "Быстрый выбор", subtitle: None
-            };
+        let spec = ShelfSpec { id: "quick", title: "Быстрый выбор", subtitle: None };
         shelf(ui, theme, self.bleed, &spec, |ui| {
             for (idx, track) in &recents {
                 let is_current = current_id == Some(track.id.as_str());

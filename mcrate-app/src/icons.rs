@@ -278,7 +278,14 @@ pub fn paint_scaled_centered(theme: &Theme, painter: &Painter, icon: Icon, cente
 }
 
 /// Общая часть `paint_scaled` и `paint_scaled_centered`. `centered`: ставить по середине рисунка, а не строки шрифта.
-fn paint_scaled_impl(theme: &Theme, painter: &Painter, (icon, centered): (Icon, bool), center: Pos2, (size, scale): (f32, f32), color: Color32) {
+fn paint_scaled_impl(
+    theme: &Theme,
+    painter: &Painter,
+    (icon, centered): (Icon, bool),
+    center: Pos2,
+    (size, scale): (f32, f32),
+    color: Color32,
+) {
     let (galley, anchor, shift_up) = icon_layout(theme, painter, (icon, centered), size, color);
     // Куда в итоге встанет точка `anchor` значка: сдвиг вверх тоже сжимается вместе со значком.
     let target = center - vec2(0.0, shift_up * scale);

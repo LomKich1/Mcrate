@@ -1,0 +1,61 @@
+// Минимальное подмножество Widevine license-протокола (proto2, как оригинал).
+// Field-номера сверены с license_protocol.proto из pywidevine (devine-dl/pywidevine).
+// Имена полей в Rust-коде изменены там, где оригинал пересекается с ключевыми
+// словами (type -> msg_type/request_type/key_type); на wire это не влияет —
+// номер поля неизменен.
+syntax = "proto2";
+package wv;
+
+// Подписанное сообщение: challenge (type=1) или license-ответ (type=2).
+message SignedMessage {
+  optional int32 msg_type = 1; // 1 = LICENSE_REQUEST, 2 = LICENSE
+  optional bytes msg = 2;
+  // Для запроса — подпись (RSA-PSS-SHA1 ключом устройства) по байтам msg;
+  // для ответа — HMAC-SHA256 по (oemcrypto_core_message || msg).
+  optional bytes signature = 3;
+  // В ответе: AES-ключ сессии, обёрнутый RSA-OAEP(SHA1) публичным ключом сервера? нет —
+  // приватным ключом устройства (см. parse_license).
+  optional bytes session_key = 4;
+  // Появился в OEMCrypto API v16; если есть — префиксуется при проверке HMAC.
+  optional bytes oemcrypto_core_message = 9;
+}
+
+message LicenseRequest {
+  message WidevinePsshData {
+    repeated bytes pssh_data = 1; // init_data из PSSH-бокса (без заголовка)
+    optional int32 license_type = 2; // 1 = STREAMING
+    optional bytes request_id = 3; // opaque; сервер эхоит в ответе
+  }
+  message ContentIdentification {
+    optional WidevinePsshData widevine_pssh_data = 1;
+  }
+
+  // Сериализованный ClientIdentification из .wvd как есть (length-delimited —
+  // на wire идентично вложенному сообщению).
+  optional bytes client_id = 1;
+  optional ContentIdentification content_id = 2;
+  optional int32 request_type = 3; // 1 = NEW
+  optional int64 request_time = 4; // unix-секунды
+  optional int32 protocol_version = 6; // 21 = VERSION_2_1
+  optional uint32 key_control_nonce = 7; // случайный 1..2^31-1
+}
+
+message LicenseIdentification {
+  optional bytes request_id = 1;
+  optional bytes session_id = 2;
+  optional int32 type = 4;
+  optional int32 version = 5;
+}
+
+message KeyContainer {
+  optional bytes id = 1; // KID
+  optional bytes iv = 2;
+  optional bytes key = 3; // обёрнутый AES-CBC под ключом сессии
+  optional int32 key_type = 4; // 2 = CONTENT (нужны только они)
+}
+
+// License-ответ: id + набор ключей.
+message License {
+  optional LicenseIdentification id = 1;
+  repeated KeyContainer key = 3;
+}

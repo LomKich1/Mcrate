@@ -5,7 +5,7 @@
 
 use super::slider::{SliderPaint, paint_m3_handle, smooth_rect};
 use crate::theme::Theme;
-use egui::{Color32, Id, Painter, Shape, Stroke, Ui, Rect, pos2};
+use egui::{Color32, Id, Painter, Rect, Shape, Stroke, Ui, pos2};
 use std::f64::consts::TAU;
 use std::time::Duration;
 

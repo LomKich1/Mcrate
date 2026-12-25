@@ -60,6 +60,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         StreamSource::HlsPlaylist(_) => ("HLS-плейлист", "m4a"),
         StreamSource::DirectUrl(_) => ("прямая ссылка", "mp3"),
         StreamSource::LocalFile(_) => ("локальный файл", "bin"),
+        StreamSource::DrmCenc { .. } => ("DRM CENC", "bin"),
     };
     println!("получили: {kind}");
 

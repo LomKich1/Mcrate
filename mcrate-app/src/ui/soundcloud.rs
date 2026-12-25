@@ -48,6 +48,7 @@ impl McrateApp {
             let view_height = ui.available_height();
             pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
+                    crate::ui::autoscroll::apply_to_area(ui);
                     centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
                         self.soundcloud_status(ui, theme, view_height);
                         self.soundcloud_empty_states(ui, theme, view_height);

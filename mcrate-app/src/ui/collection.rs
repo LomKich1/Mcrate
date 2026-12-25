@@ -46,7 +46,13 @@ impl McrateApp {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let (cover, _) = ui.allocate_exact_size(Vec2::splat(PLAYLIST_COVER_SIZE), Sense::hover());
-                playlist_cover(ui, theme, cover, (&name, &cover_tracks), if theme.glass_active() { PLAYLIST_COVER_RADIUS } else { f32::from(crate::theme::radius::LARGE) });
+                playlist_cover(
+                    ui,
+                    theme,
+                    cover,
+                    (&name, &cover_tracks),
+                    if theme.glass_active() { PLAYLIST_COVER_RADIUS } else { f32::from(crate::theme::radius::LARGE) },
+                );
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(tracks_count_text(count)).color(p.on_surface_variant));
@@ -70,6 +76,7 @@ impl McrateApp {
             let list_top = ui.cursor().top();
             pane_scroll(ui, self.bleed.below_header(), ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
                 area.show(ui, |ui| {
+                    crate::ui::autoscroll::apply_to_area(ui);
                     match self.ctl.playlists.get(id) {
                         Some(pl) if !pl.tracks.is_empty() => clicked = self.track_rows_in_view(ui, theme, &pl.tracks),
                         _ => {

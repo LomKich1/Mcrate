@@ -191,7 +191,7 @@ fn measure(ui: &Ui, theme: &Theme, row: &Row<'_>, width: f32) -> Measure {
 fn apple_row(ui: &mut Ui, theme: &Theme, (group, index, count): (&str, usize, usize), mut row: Row<'_>, width: f32) -> RowOutcome {
     let p = &theme.palette;
     let m = measure(ui, theme, &row, width);
-    let row_id = ui.id().with(("apple_row", group, index));
+    let row_id = ui.make_persistent_id(("apple_row", group, index));
     let sense = if m.is_choice { Sense::hover() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(width, m.height), sense);
     let painter = ui.painter();

@@ -22,7 +22,8 @@ use mcrate_providers::CoverImage;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::ripple::{LayerArea, press_sparkles, state_layer};
 use crate::ui::widgets::{
-    SegmentPos, glide_begin, paint_image, press_content, press_layout, press_rect, pressed_radius, segment_gap, segment_radius, snap_plate, plate_shape,
+    SegmentPos, glide_begin, paint_image, plate_shape, press_content, press_layout, press_rect, pressed_radius, segment_gap,
+    segment_radius, snap_plate,
 };
 
 /// Рисует глиф Material Symbols по центру точки. Поправка вверх на 5% размера нужна потому, что
@@ -112,7 +113,8 @@ impl<'a> Row<'a> {
         Self { icon: None, title, subtitle: None, trailing }
     }
 
-    pub(crate) fn subtitle(mut self, text: &'a str) -> Self {
+    /// Серое пояснение под названием (`subtitle`); переносится по ширине строки.
+    pub(crate) fn with_subtitle(mut self, text: &'a str) -> Self {
         self.subtitle = Some(text);
         self
     }

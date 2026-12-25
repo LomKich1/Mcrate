@@ -15,7 +15,8 @@ use crate::ui::playlists::PlaylistDialog;
 use crate::ui::ripple;
 use crate::ui::thanos::{self, RemovalKind};
 use egui::{
-    Align2, Area, Color32, Context, FontId, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shadow, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
+    Align2, Area, Color32, Context, FontId, Frame, Id, Key, Margin, Order, Pos2, Rect, Sense, Shadow, Shape, Stroke, StrokeKind, Ui, Vec2,
+    vec2,
 };
 use mcrate_core::{ProviderKind, Track};
 use std::collections::{HashMap, HashSet};
@@ -199,14 +200,7 @@ impl McrateApp {
                 // Одновременно поддерживаем только один распад: иначе виртуализированный
                 // список изменит геометрию под уже захваченным снимком.
                 if !thanos::has_active_removal(ctx)
-                    && !thanos::start(
-                        ctx,
-                        row_id,
-                        track.clone(),
-                        RemovalKind::Liked,
-                        self.frame_time,
-                        self.theme.settings.reduce_motion,
-                    )
+                    && !thanos::start(ctx, row_id, track.clone(), RemovalKind::Liked, self.frame_time, self.theme.settings.reduce_motion)
                 {
                     self.ctl.remove_like(&track);
                 }
@@ -355,7 +349,13 @@ impl Reveal {
             return Self { rect: full, progress: 1.0, content_opacity: 1.0, elapsed, animating: false };
         }
         let progress = open_spring(elapsed);
-        Self { rect: reveal_rect(full, open.anchor.origin(), Vec2::splat(REVEAL_START_SIZE), progress), progress, content_opacity: content_opacity(progress), elapsed, animating: true }
+        Self {
+            rect: reveal_rect(full, open.anchor.origin(), Vec2::splat(REVEAL_START_SIZE), progress),
+            progress,
+            content_opacity: content_opacity(progress),
+            elapsed,
+            animating: true,
+        }
     }
 }
 
@@ -368,15 +368,16 @@ fn m3_background(theme: &Theme, rect: Rect, radius: f32, opacity: f32) -> Shape 
         color: Color32::from_black_alpha((f32::from(SHADOW_ALPHA) * opacity) as u8),
     };
     let corner = egui::CornerRadius::same(radius.round() as u8);
-    Shape::Vec(vec![shadow.as_shape(rect, corner).into(), egui::epaint::RectShape::filled(rect, corner, theme.palette.surface_container).into()])
+    Shape::Vec(vec![
+        shadow.as_shape(rect, corner).into(),
+        egui::epaint::RectShape::filled(rect, corner, theme.palette.surface_container).into(),
+    ])
 }
 
 /// Пункты меню в порядке показа. Удаление зависит от коллекции, в которой показан трек.
 fn menu_items(downloadable: bool, removal: Option<RemovalKind>) -> Vec<(MenuAction, Icon, &'static str)> {
-    let mut items = vec![
-        (MenuAction::AddToQueue, Icon::Queue, "Добавить в очередь"),
-        (MenuAction::AddToPlaylist, Icon::Plus, "Добавить в плейлист"),
-    ];
+    let mut items =
+        vec![(MenuAction::AddToQueue, Icon::Queue, "Добавить в очередь"), (MenuAction::AddToPlaylist, Icon::Plus, "Добавить в плейлист")];
     if downloadable {
         items.push((MenuAction::Download, Icon::Download, "Скачать трек"));
     }
@@ -455,7 +456,8 @@ pub(super) struct ItemSize {
 
 impl ItemSize {
     /// Размеры пункта в меню трека (Material 3).
-    pub(super) const TRACK: Self = Self { width: MENU_WIDTH, height: ITEM_HEIGHT, icon: ITEM_ICON_SIZE, inset: ITEM_ICON_INSET, text: None };
+    pub(super) const TRACK: Self =
+        Self { width: MENU_WIDTH, height: ITEM_HEIGHT, icon: ITEM_ICON_SIZE, inset: ITEM_ICON_INSET, text: None };
 }
 
 /// Один пункт меню трека: слой наведения/нажатия, значок и подпись. Возвращает true, если по нему кликнули.

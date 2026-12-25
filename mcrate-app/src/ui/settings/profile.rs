@@ -22,7 +22,8 @@ use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::{DialogChoice, TextDialog, text_dialog};
 use crate::ui::ripple::state_layer;
 use crate::ui::widgets::{
-    SegmentPos, SelectableText, error_banner, PressShift, press_button, press_content, segment_gap, segment_radius, segment_shape, selectable_galley, snap_plate,
+    PressShift, SegmentPos, SelectableText, error_banner, press_button, press_content, segment_gap, segment_radius, segment_shape,
+    selectable_galley, snap_plate,
 };
 
 /// Сторона большой аватарки в шапке экрана, в точках.

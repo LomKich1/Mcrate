@@ -4,6 +4,3 @@
 
 /// Скругление блока меню и строки-перехода, px (как MENU_CORNER в sheduleappreload).
 pub(super) const MENU_CORNER: u8 = 24;
-
-/// Высота строки-перехода («Библиотека», «Настройки») в обеих темах, px.
-pub(super) const NAV_ROW_H: f32 = 64.0;

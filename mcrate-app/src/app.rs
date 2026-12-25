@@ -557,8 +557,7 @@ impl McrateApp {
             self.liked_scope = scope;
             self.filter_key = None;
         }
-        if self.view == View::CollectionDownloaded
-            && !self.filter_key.as_ref().is_some_and(|(_, view)| *view == View::CollectionDownloaded)
+        if self.view == View::CollectionDownloaded && !self.filter_key.as_ref().is_some_and(|(_, view)| *view == View::CollectionDownloaded)
         {
             self.ctl.refresh_downloads();
         }

@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use egui::epaint::Primitive;
-use egui::{ClippedPrimitive, Color32, Context, Id, Layout, Rect, Shape, TexturesDelta, Ui, UiBuilder, Vec2};
+use egui::{ClippedPrimitive, Color32, Context, Id, Layout, Rect, Shape, TexturesDelta, Ui, UiBuilder};
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 
 use crate::settings::Design;
@@ -136,7 +136,12 @@ impl Resources {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("mcrate_blur"),
                 layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fragment),

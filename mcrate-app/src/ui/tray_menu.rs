@@ -43,17 +43,17 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use egui::{
-    CentralPanel, Color32, Context, CornerRadius, Frame, Key, Pos2, Rect, Shadow, Stroke, Ui, UiBuilder, Vec2,
-    ViewportBuilder, ViewportCommand, ViewportId, vec2,
+    CentralPanel, Color32, Context, CornerRadius, Frame, Key, Pos2, Rect, Shadow, Stroke, Ui, UiBuilder, Vec2, ViewportBuilder,
+    ViewportCommand, ViewportId, vec2,
 };
 
 use crate::app::McrateApp;
 use crate::icons::Icon;
+use crate::theme::TextRole;
 use crate::theme::Theme;
 use crate::tray::TrayCommand;
 use crate::ui::panel_reveal::{self, Origin, Reveal};
 use crate::ui::track_menu::{ItemSize, MENU_PADDING, glass_frame, m3_frame, menu_item_sized};
-use crate::theme::TextRole;
 
 /// Ширина меню (в Telegram от 156 до 300 по тексту; здесь одна, под самую длинную подпись).
 const ITEM_WIDTH: f32 = 208.0;
@@ -304,11 +304,9 @@ mod dwm {
             if hwnd.is_null() {
                 return false;
             }
-            for (attribute, value) in [
-                (TRANSITIONS_FORCEDISABLED, 1u32),
-                (WINDOW_CORNER_PREFERENCE, CORNER_DO_NOT_ROUND),
-                (BORDER_COLOR, COLOR_NONE),
-            ] {
+            for (attribute, value) in
+                [(TRANSITIONS_FORCEDISABLED, 1u32), (WINDOW_CORNER_PREFERENCE, CORNER_DO_NOT_ROUND), (BORDER_COLOR, COLOR_NONE)]
+            {
                 DwmSetWindowAttribute(hwnd, attribute, std::ptr::from_ref(&value).cast(), size_of::<u32>() as u32);
             }
             true

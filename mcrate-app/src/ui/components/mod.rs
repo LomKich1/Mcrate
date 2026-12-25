@@ -14,7 +14,7 @@ mod track_list;
 pub(super) use confirm_dialog::{ConfirmDialog, DialogChoice, confirm_dialog, fading_modal_card, fading_modal_frame, modal_card};
 pub(super) use empty_state::{EmptyText, empty_state, empty_state_top_space, empty_state_with};
 pub(super) use screen_header::{
-    HEADER_ROW_H, TitleRow, back_header, bleed_under_header, draw_header_in, header_tabs_rect, reserve_header, screen_title, title_row,
+    HEADER_ROW_H, TitleRow, bleed_under_header, draw_header_in, header_tabs_rect, reserve_header, screen_title, title_row,
 };
 pub(super) use tab_strip::{
     Tab, TabsField, clear_tab_slots, ease_in_out, floating_tab_strip, paint_glass_tab_strip, pinned_tab_strip, tab_strip, take_tab_slots,

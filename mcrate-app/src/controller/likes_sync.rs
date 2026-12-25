@@ -251,7 +251,10 @@ impl Controller {
             self.sync_problem(format!("Не удалось сверить лайки {name}: {why}"), true);
         } else if outcome.failed() > 0 {
             // Часть лайков не ушла: повторим при следующей сверке в обычный срок, это не повод частить.
-            self.sync_problem(format!("Не все лайки отправлены на {name} ({} шт.): повторим при следующей сверке", outcome.failed()), false);
+            self.sync_problem(
+                format!("Не все лайки отправлены на {name} ({} шт.): повторим при следующей сверке", outcome.failed()),
+                false,
+            );
         }
         self.start_playlists_stage(kind);
     }
@@ -276,7 +279,13 @@ impl Controller {
         match result {
             Ok(list) => {
                 let report = self.playlists.apply_remote(kind, &list);
-                eprintln!("{}: плейлисты сверены (новых {}, обновлено {}, отвязано {})", provider_label(kind), report.created, report.updated, report.detached);
+                eprintln!(
+                    "{}: плейлисты сверены (новых {}, обновлено {}, отвязано {})",
+                    provider_label(kind),
+                    report.created,
+                    report.updated,
+                    report.detached
+                );
                 if report.created > 0 {
                     self.status = Some(format!("Из {} добавлено плейлистов: {}", provider_label(kind), report.created));
                 }
@@ -310,7 +319,9 @@ impl Controller {
                 LikesEvent::Pushed { provider, remote, outcome } if self.expects(provider, SyncStage::Likes) => {
                     self.finish_likes_sync(provider, remote, outcome);
                 }
-                LikesEvent::PlaylistsFetched(kind, result) if self.expects(kind, SyncStage::Playlists) => self.apply_playlists(kind, result),
+                LikesEvent::PlaylistsFetched(kind, result) if self.expects(kind, SyncStage::Playlists) => {
+                    self.apply_playlists(kind, result)
+                }
                 // Ответы сверки, которая уже не ждётся (вышли из аккаунта, полный сброс): ничего не меняют.
                 LikesEvent::Fetched(..) | LikesEvent::Pushed { .. } | LikesEvent::PlaylistsFetched(..) => {}
                 LikesEvent::SendRetried(kind) => {

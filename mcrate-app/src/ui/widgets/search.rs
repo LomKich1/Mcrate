@@ -1,10 +1,11 @@
 //! Поисковая строка, общая для всех экранов.
 
 use super::press::press_button;
+use super::search_text::animated_edit;
 use crate::icons::{self, Icon};
-use crate::theme::{ShapeRole, Theme, with_alpha};
+use crate::theme::{ShapeRole, Theme};
 use crate::ui::ripple;
-use egui::{Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, pos2, vec2};
+use egui::{CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
 /// Опорная строка для оси текста: две строчные буквы без выносных элементов (латиница: есть в любом шрифте, а высота
 /// строчных у кириллицы та же).
@@ -71,15 +72,13 @@ fn search_bar_glass(ui: &mut Ui, hint: &str, width: f32) -> Response {
 fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, max_width: f32) -> Response {
     let p = &theme.palette;
 
-    // Поле фиксированной высоты 56 px, общая ось у лупы и редактора, заметная обводка при фокусе
+    // Поле фиксированной высоты 56 px, общая ось у лупы и редактора, обводка при фокусе
     // и кнопка очистки.
     let width = ui.available_width().min(max_width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, M3_SEARCH_HEIGHT), Sense::hover());
     let radius = theme.shape_radius(ShapeRole::Full);
     let edit_id = ui.make_persistent_id(("mcrate_search_field", hint));
     let focused_before = ui.memory(|memory| memory.has_focus(edit_id));
-    // Не `Response::hovered`: редактор и крестик лежат поверх поля и забирали бы наведение себе.
-    let hovered = ui.rect_contains_pointer(rect);
     ui.painter().rect_filled(rect, radius, p.surface_container_high);
     let area = press_area(ui, rect, edit_id);
 
@@ -92,25 +91,9 @@ fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, max
     let field_left = rect.left() + 56.0;
     let field_right = (rect.right() - 20.0 - clear_space).max(field_left + 32.0);
     // Редактор центрируем по геометрии поля (без скрытого смещения); оптическая ось считается в `text_lift`.
-    let field_rect = Rect::from_min_size(
-        pos2(field_left, rect.center().y - 18.0 - text_lift(ui)),
-        vec2((field_right - field_left).max(32.0), 36.0),
-    );
-    let response = ui
-        .scope_builder(UiBuilder::new().max_rect(field_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add_sized(
-                field_rect.size(),
-                egui::TextEdit::singleline(value)
-                    .id(edit_id)
-                    .frame(Frame::NONE)
-                    .hint_text(hint)
-                    .desired_width(field_rect.width())
-                    .margin(Margin::ZERO)
-                    .align(Align2::LEFT_CENTER),
-            )
-        })
-        .inner
-        .accessible_name(hint);
+    let field_rect =
+        Rect::from_min_size(pos2(field_left, rect.center().y - 18.0 - text_lift(ui)), vec2((field_right - field_left).max(32.0), 36.0));
+    let response = animated_edit(ui, theme, field_rect, edit_id, value, hint).accessible_name(hint);
     press_focus(ui, &area, edit_id);
 
     if show_clear {
@@ -118,7 +101,7 @@ fn search_bar_m3(ui: &mut Ui, theme: &Theme, value: &mut String, hint: &str, max
     }
 
     let focused = focused_before || response.has_focus();
-    paint_m3_search_border(ui, theme, (rect, radius), (focused, hovered));
+    paint_m3_search_border(ui, theme, (rect, radius), focused);
     response
 }
 
@@ -136,36 +119,18 @@ fn m3_clear_button(ui: &mut Ui, theme: &Theme, rect: Rect, hint: &str, value: &m
     ui.painter().line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], Stroke::new(1.6, color));
     if clear_resp.clicked() {
         value.clear();
+        // Следующий кадр нужен сразу: в нём стартует падение удалённых букв.
+        ui.ctx().request_repaint();
     }
     clear_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Очистить поиск"));
     crate::ui::tooltip::tip(clear_resp, theme, "Очистить поиск");
 }
 
-/// Обводка поля поиска Material 3: толще и ярче при фокусе, тонкая при наведении, без обводки в покое.
-fn paint_m3_search_border(ui: &Ui, theme: &Theme, (rect, radius): (Rect, u8), (focused, hovered): (bool, bool)) {
-    let p = &theme.palette;
-    let border = if focused {
-        p.primary
-    } else if hovered {
-        p.outline
-    } else {
-        with_alpha(p.outline_variant, 0)
-    };
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        Stroke::new(
-            if focused {
-                2.0
-            } else if hovered {
-                1.0
-            } else {
-                0.0
-            },
-            border,
-        ),
-        StrokeKind::Inside,
-    );
+/// Обводка поля поиска Material 3 только как знак фокуса: при наведении и в покое её нет.
+fn paint_m3_search_border(ui: &Ui, theme: &Theme, (rect, radius): (Rect, u8), focused: bool) {
+    if focused {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, theme.palette.primary), StrokeKind::Inside);
+    }
 }
 
 #[cfg(test)]
@@ -184,11 +149,8 @@ mod tests {
             let theme = Theme::new(&GraphicsSettings { design, ..GraphicsSettings::default() });
             let mut text = String::new();
             let mut frame = |events: Vec<Event>| {
-                let input = RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))),
-                    events,
-                    ..RawInput::default()
-                };
+                let input =
+                    RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 300.0))), events, ..RawInput::default() };
                 let mut output = ctx.run_ui(input, |ui| {
                     if matches!(design, Design::LiquidGlass) {
                         let slot = GlassSearchSlot::new(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 52.0)), "Поиск");

@@ -1,10 +1,10 @@
 //! Ползунок для перемотки и громкости. Прогрессбар мини-плеера в Material 3 рисует `wavy_bar.rs`.
 
-use egui::Shape;
-use egui::epaint::RectShape;
 use super::wavy_bar;
 use crate::settings::Design;
 use crate::theme::{Theme, with_alpha};
+use egui::Shape;
+use egui::epaint::RectShape;
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// Результат ползунка: `value` = Some(доля 0..1), пока пользователь тянет или кликает.

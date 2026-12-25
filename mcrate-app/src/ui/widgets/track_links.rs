@@ -178,7 +178,6 @@ mod tests {
         assert_eq!(album_or_single(&t).id, "7", "известный альбом важнее");
     }
 
-
     #[test]
     fn name_lookup_preserves_the_matching_service_artist_reference() {
         let refs = vec![

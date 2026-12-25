@@ -150,7 +150,13 @@ pub(crate) struct WheelEase {
 impl WheelEase {
     /// Новое движение из `from` к `to`, начатое в момент `now`.
     pub(crate) fn start(now: f64, from: f64, to: f64) -> Self {
-        Self { initial: from, target: to, last_retarget: now, end: now + segment_duration(to - from), curve: Bezier::with_initial_velocity(0.0) }
+        Self {
+            initial: from,
+            target: to,
+            last_retarget: now,
+            end: now + segment_duration(to - from),
+            curve: Bezier::with_initial_velocity(0.0),
+        }
     }
 
     /// Куда движение придёт в конце.

@@ -101,7 +101,13 @@ pub(in crate::ui) fn tabs_total_width(ui: &Ui, tabs: &[Tab]) -> f32 {
 }
 
 /// Общая отрисовка полос. В Material 3 оба варианта остаются обычными подчёркнутыми вкладками.
-fn tab_strip_with_look(ui: &mut Ui, theme: &Theme, (salt, look, centered): (&str, TabLook, bool), tabs: &[Tab], selected: usize) -> Option<usize> {
+fn tab_strip_with_look(
+    ui: &mut Ui,
+    theme: &Theme,
+    (salt, look, centered): (&str, TabLook, bool),
+    tabs: &[Tab],
+    selected: usize,
+) -> Option<usize> {
     if tabs.is_empty() {
         return None;
     }

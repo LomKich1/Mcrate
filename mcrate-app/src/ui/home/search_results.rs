@@ -10,8 +10,7 @@ use crate::controller::provider_label;
 use crate::icons::Icon;
 use crate::theme::Theme;
 use crate::ui::components::{
-    Tab, TabsField, badged_track_list, draw_header_in, empty_state, floating_tab_strip, header_tabs_rect, pinned_tab_strip,
-    same_track_as,
+    Tab, TabsField, badged_track_list, draw_header_in, empty_state, floating_tab_strip, header_tabs_rect, pinned_tab_strip, same_track_as,
 };
 use crate::ui::format::tracks_word;
 use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view};
@@ -33,12 +32,8 @@ pub(crate) const SCOPE_TABS: [(&str, SearchScope); 3] = [
 
 /// Вкладки «Понравившихся»: те же, что в поиске, и ещё «Локальные» (лайки своих файлов). В поиск «Локальные» не входят:
 /// свои файлы там ищутся вместе со всем остальным во вкладке «Все».
-pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 4] = [
-    SCOPE_TABS[0],
-    SCOPE_TABS[1],
-    SCOPE_TABS[2],
-    ("Локальные", SearchScope::Only(ProviderKind::Local)),
-];
+pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 4] =
+    [SCOPE_TABS[0], SCOPE_TABS[1], SCOPE_TABS[2], ("Локальные", SearchScope::Only(ProviderKind::Local))];
 
 /// Вкладки набора `scopes` и номер выбранной (`current`).
 fn scope_tabs<'a>(ui: &Ui, theme: &Theme, scopes: &[(&'a str, SearchScope)], current: SearchScope) -> (Vec<Tab<'a>>, usize) {

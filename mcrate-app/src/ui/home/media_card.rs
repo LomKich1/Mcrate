@@ -5,8 +5,8 @@ use crate::icons::{self, Icon};
 use crate::theme::{TextRole, Theme, with_alpha};
 use crate::ui::ripple;
 use crate::ui::widgets::{
-    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_tile, elided, request_link, row_hover, press_content, press_layout, press_rect,
-    remote_cover, title_link, track_cover,
+    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_tile, elided, press_content, press_layout, press_rect,
+    remote_cover, request_link, row_hover, title_link, track_cover,
 };
 use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use mcrate_core::{ArtistRef, Track};
@@ -165,7 +165,13 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
             let spec = TitleLink { id: card_id.with("title_link"), pos: pos2(tx, ty), color: on_container, clip };
             // Название трека на карточке не кликабельно: нажатие по карточке запускает трек.
             title_link(ui, spec, title, false);
-            let spec = ArtistLinks { id: card_id.with("artist_links"), pos: pos2(tx, sub_y), max_w: text_w, font: FontId::proportional(theme.text_size(TextRole::BodySmall)), color: on_variant };
+            let spec = ArtistLinks {
+                id: card_id.with("artist_links"),
+                pos: pos2(tx, sub_y),
+                max_w: text_w,
+                font: FontId::proportional(theme.text_size(TextRole::BodySmall)),
+                color: on_variant,
+            };
             if let Some(artist) = artist_links(ui, spec, track) {
                 request_link(ui.ctx(), LinkRequest::Artist(artist));
             }

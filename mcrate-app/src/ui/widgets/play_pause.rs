@@ -40,11 +40,7 @@ fn outlines(p: f32) -> Vec<Vec<Vec2>> {
     let right = half(p);
     // Левая полоска зеркальна правой; порядок вершин снова по часовой стрелке.
     let left = [1, 0, 3, 2].map(|i| vec2(-right[i].x, right[i].y));
-    if p >= MERGED_AT {
-        vec![vec![left[0], right[1], right[2], left[3]]]
-    } else {
-        vec![left.to_vec(), right.to_vec()]
-    }
+    if p >= MERGED_AT { vec![vec![left[0], right[1], right[2], left[3]]] } else { vec![left.to_vec(), right.to_vec()] }
 }
 
 /// Выпуклый многоугольник со скруглёнными вершинами. Совпавшие вершины считаются одной.

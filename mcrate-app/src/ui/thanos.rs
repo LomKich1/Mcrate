@@ -209,10 +209,7 @@ impl ThanosGpuResources {
                 })],
                 compilation_options: Default::default(),
             }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
@@ -273,9 +270,10 @@ pub(crate) fn begin_frame(ctx: &Context) {
     let mut state = lock_state(&shared);
     state.rows.clear();
 
-    let ready = state.pending.as_ref().and_then(|pending| {
-        pending.result.lock().unwrap_or_else(|error| error.into_inner()).take().map(|image| (pending.row_id, image))
-    });
+    let ready = state
+        .pending
+        .as_ref()
+        .and_then(|pending| pending.result.lock().unwrap_or_else(|error| error.into_inner()).take().map(|image| (pending.row_id, image)));
     let expired = state.pending.as_ref().is_some_and(|pending| now - pending.requested_at >= CAPTURE_TIMEOUT);
 
     if let Some((row_id, image)) = ready {
@@ -336,12 +334,7 @@ pub(crate) fn row_id_for_track(ctx: &Context, track: &Track) -> Option<Id> {
 
 /// Возвращает прогресс появления новых внешних углов у соседней строки.
 /// Удаляемая строка не меняет собственные углы: её снимок должен сохранить исходный вид.
-pub(crate) fn segment_corner_progress(
-    ctx: &Context,
-    row_id: Id,
-    index: usize,
-    now: f64,
-) -> Option<(bool, bool, f32)> {
+pub(crate) fn segment_corner_progress(ctx: &Context, row_id: Id, index: usize, now: f64) -> Option<(bool, bool, f32)> {
     let shared = shared_state(ctx);
     let state = lock_state(&shared);
     let transition = state.segment_transition.as_ref()?;
@@ -350,8 +343,7 @@ pub(crate) fn segment_corner_progress(
     }
 
     let reveal_top = transition.removed_index == 0 && index == 1;
-    let reveal_bottom = transition.removed_index + 1 == transition.original_count
-        && index + 1 == transition.removed_index;
+    let reveal_bottom = transition.removed_index + 1 == transition.original_count && index + 1 == transition.removed_index;
     if !reveal_top && !reveal_bottom {
         return None;
     }
@@ -368,8 +360,7 @@ pub(crate) fn start(ctx: &Context, row_id: Id, track: Track, kind: RemovalKind, 
     }
     let shared = shared_state(ctx);
     let mut state = lock_state(&shared);
-    if state.effects.iter().any(|effect| effect.row_id == row_id)
-        || state.pending.as_ref().is_some_and(|pending| pending.row_id == row_id)
+    if state.effects.iter().any(|effect| effect.row_id == row_id) || state.pending.as_ref().is_some_and(|pending| pending.row_id == row_id)
     {
         return true;
     }
@@ -377,21 +368,10 @@ pub(crate) fn start(ctx: &Context, row_id: Id, track: Track, kind: RemovalKind, 
         return false;
     }
     let Some(row) = state.rows.get(&row_id).cloned() else { return false };
-    state.segment_transition = Some(SegmentTransition {
-        row_id,
-        removed_index: row.index,
-        original_count: row.count,
-        started_at: now,
-    });
+    state.segment_transition = Some(SegmentTransition { row_id, removed_index: row.index, original_count: row.count, started_at: now });
     let pixels_per_point = ctx.pixels_per_point().max(0.1);
     let result: CaptureSlot = Arc::default();
-    state.pending = Some(PendingCapture {
-        row_id,
-        track,
-        kind,
-        requested_at: now,
-        result: Arc::clone(&result),
-    });
+    state.pending = Some(PendingCapture { row_id, track, kind, requested_at: now, result: Arc::clone(&result) });
     drop(state);
 
     // Снимок запрашивается после отрисовки следующего кадра, пока строка ещё видима.
@@ -565,18 +545,9 @@ fn create_gpu_effect_state(
         view_formats: &[],
     });
     queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
+        wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
         &image.rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(image.width * 4),
-            rows_per_image: Some(image.height),
-        },
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(image.width * 4), rows_per_image: Some(image.height) },
         size,
     );
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -602,22 +573,13 @@ fn create_gpu_effect_state(
 
 impl ThanosParticleCallback {
     /// Обновляет только время и параметры viewport; сетка и случайные параметры не передаются с CPU.
-    fn write_uniforms(
-        &self,
-        queue: &wgpu::Queue,
-        screen: &ScreenDescriptor,
-        shared_gpu: &ThanosGpuResources,
-        effect: &GpuEffectState,
-    ) {
+    fn write_uniforms(&self, queue: &wgpu::Queue, screen: &ScreenDescriptor, shared_gpu: &ThanosGpuResources, effect: &GpuEffectState) {
         let pixels_per_point = screen.pixels_per_point.max(0.1);
         let screen_size_points = [self.viewport_rect.width(), self.viewport_rect.height()];
         let columns = (self.image.width as f32 / PARTICLE_CELL_PX).ceil().max(1.0) as u32;
         let uniforms = ParticleUniforms {
             screen_size_points,
-            row_min_points: [
-                self.image.rect.min.x - self.viewport_rect.min.x,
-                self.image.rect.min.y - self.viewport_rect.min.y,
-            ],
+            row_min_points: [self.image.rect.min.x - self.viewport_rect.min.x, self.image.rect.min.y - self.viewport_rect.min.y],
             image_size_px: [self.image.width as f32, self.image.height as f32],
             elapsed: self.elapsed,
             pixels_per_point,

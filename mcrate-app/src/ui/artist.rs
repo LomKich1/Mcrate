@@ -19,7 +19,9 @@ use super::home::{MediaCard, MediaCardInteraction, QUICK_CARD_HEIGHT, QUICK_CARD
 use super::layout::{Bleed, TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
 use super::library::{edge_fade_color, page_edge_fades};
 use super::playlists::tracks_count_text;
-use super::widgets::{ButtonKind, IconButton, apply_list_gap, artist_avatar, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover};
+use super::widgets::{
+    ButtonKind, IconButton, apply_list_gap, artist_avatar, cover_tile, glass_icon_button, loading_indicator, pill_button, track_cover,
+};
 use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
 use crate::icons::Icon;
@@ -106,7 +108,8 @@ impl McrateApp {
         };
         self.ctl.open_artist_page(&artist);
         // Шаг времени смены разделов делаем тут (нужен `&mut self`); повторный вызов в том же кадре, как у Liquid Glass, ничего не двигает.
-        let frame = self.artist_swap.step(artist_scope(&artist), self.artist_section.index(), self.frame_time, !theme.settings.reduce_motion);
+        let frame =
+            self.artist_swap.step(artist_scope(&artist), self.artist_section.index(), self.frame_time, !theme.settings.reduce_motion);
         let (back, action) = self.artist_screen(ui, theme, &artist, frame);
         if back {
             self.navigate_up();
@@ -127,14 +130,14 @@ impl McrateApp {
             // вся высота колонки отдана содержимому, как у списка треков на всю страницу.
             let sticky_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), COMPACT_HEADER_HEIGHT));
 
-            let scroll = ScrollArea::vertical()
-                .id_salt(("artist_section", &artist.name, artist.provider, &artist.id))
-                .auto_shrink([false, false]);
+            let scroll =
+                ScrollArea::vertical().id_salt(("artist_section", &artist.name, artist.provider, &artist.id)).auto_shrink([false, false]);
             // Где в этом кадре лежит большой аватар. Сам он в содержимом не рисуется: его рисует мини-шапка
             // и по мере прокрутки уменьшает и переносит на своё место, так что это один и тот же аватар.
             let mut head_avatar = Rect::NOTHING;
             let output = pane_scroll(ui, self.bleed, scroll, |area, ui| {
                 area.show(ui, |ui| {
+                    crate::ui::autoscroll::apply_to_area(ui);
                     // Под мини-шапкой в начале прокрутки оставляем место, чтобы она не закрывала большую шапку.
                     ui.add_space(COMPACT_CONTENT_TOP);
                     action = artist_head(ui, theme, page, is_subscribed, &mut head_avatar);
@@ -222,7 +225,14 @@ impl McrateApp {
 
     /// Один слой: раздел `layer.index`, сдвинутый по горизонтали и с прозрачностью позы. Возвращает действие и высоту слоя.
     /// За пределы панели слой не вылезает: рисование обрезает clip rect области прокрутки.
-    fn artist_section_layer(&self, ui: &mut Ui, theme: &Theme, page: &ArtistPage, rect: Rect, at: (Layer, Reach)) -> (Option<ArtistAction>, f32) {
+    fn artist_section_layer(
+        &self,
+        ui: &mut Ui,
+        theme: &Theme,
+        page: &ArtistPage,
+        rect: Rect,
+        at: (Layer, Reach),
+    ) -> (Option<ArtistAction>, f32) {
         let (layer, reach) = at;
         let dx = reach.shift(layer.pose.slide);
         // Ключ слоя зависит от раздела, а не от роли слоя: у раздела состояние виджетов не обнуляется, когда он доезжает до места.
@@ -335,7 +345,8 @@ fn artist_sticky_header(ui: &mut Ui, theme: &Theme, who: (&str, &ArtistPage), do
     let DockInput { head_avatar, offset, bleed } = dock;
     let (shrink, rise) = avatar_dock_progress(offset, theme.settings.reduce_motion);
     let name_size = theme.text_size(TextRole::TitleMedium);
-    let name_width = ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(name_size), theme.palette.on_surface).size().x.ceil();
+    let name_width =
+        ui.painter().layout_no_wrap(title.to_owned(), FontId::proportional(name_size), theme.palette.on_surface).size().x.ceil();
     let avatar_slot = (COMPACT_AVATAR_SIZE + COMPACT_AVATAR_GAP) * shrink;
     let panel_width = (COMPACT_HEADER_BACK_WIDTH + avatar_slot + name_width + COMPACT_PANEL_PADDING_END).min(row.width());
     let panel = Rect::from_min_size(row.min, vec2(panel_width, row.height()));
@@ -377,7 +388,8 @@ fn artist_sticky_header(ui: &mut Ui, theme: &Theme, who: (&str, &ArtistPage), do
         .inner;
 
     // Ник: прижат влево и уезжает вправо вместе с аватаром, освобождая ему место.
-    let name_rect = Rect::from_min_max(pos2(details_left + avatar_slot, row.top()), pos2(panel.right() - COMPACT_PANEL_PADDING_END, row.bottom()));
+    let name_rect =
+        Rect::from_min_max(pos2(details_left + avatar_slot, row.top()), pos2(panel.right() - COMPACT_PANEL_PADDING_END, row.bottom()));
     ui.scope_builder(UiBuilder::new().max_rect(name_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.add(egui::Label::new(RichText::new(title).size(name_size).strong()).truncate());
     });

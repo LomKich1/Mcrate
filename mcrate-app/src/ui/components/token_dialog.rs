@@ -99,9 +99,18 @@ mod tests {
         let mut text = text.to_string();
         let mut answer = None;
         for events in [vec![], vec![], last_events] {
-            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), events, ..RawInput::default() };
+            let input =
+                RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), events, ..RawInput::default() };
             let mut output = ctx.run_ui(input, |ui| {
-                let spec = TokenDialog { key: "t", title: "Вход", instructions: "Как взять токен", hint: "Токен", error, busy, confirm_label: "Войти" };
+                let spec = TokenDialog {
+                    key: "t",
+                    title: "Вход",
+                    instructions: "Как взять токен",
+                    hint: "Токен",
+                    error,
+                    busy,
+                    confirm_label: "Войти",
+                };
                 answer = token_dialog(ui.ctx(), &theme, &spec, &mut text);
             });
             output.textures_delta.clear(); // egui требует явно отбросить текстуры шрифта
@@ -119,7 +128,11 @@ mod tests {
     #[test]
     fn enter_does_nothing_for_an_empty_token_or_while_checking() {
         assert_eq!(run(Design::Material3, "   ", false, None, vec![key(Key::Enter)]), None);
-        assert_eq!(run(Design::Material3, "2-1-2-abc", true, None, vec![key(Key::Enter)]), None, "пока идёт проверка, второй вход не запускается");
+        assert_eq!(
+            run(Design::Material3, "2-1-2-abc", true, None, vec![key(Key::Enter)]),
+            None,
+            "пока идёт проверка, второй вход не запускается"
+        );
     }
 
     #[test]
@@ -131,9 +144,18 @@ mod tests {
             let mut text = String::new();
             let mut answers = Vec::new();
             for events in [vec![], vec![], vec![Event::Paste("2-1-2-abc".to_string())], vec![key(Key::Enter)]] {
-                let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), events, ..RawInput::default() };
+                let input =
+                    RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))), events, ..RawInput::default() };
                 let mut output = ctx.run_ui(input, |ui| {
-                    let spec = TokenDialog { key: "p", title: "Вход", instructions: "Как взять токен", hint: "Токен", error: None, busy: false, confirm_label: "Войти" };
+                    let spec = TokenDialog {
+                        key: "p",
+                        title: "Вход",
+                        instructions: "Как взять токен",
+                        hint: "Токен",
+                        error: None,
+                        busy: false,
+                        confirm_label: "Войти",
+                    };
                     answers.push(token_dialog(ui.ctx(), &theme, &spec, &mut text));
                 });
                 output.textures_delta.clear(); // egui требует явно отбросить текстуры шрифта

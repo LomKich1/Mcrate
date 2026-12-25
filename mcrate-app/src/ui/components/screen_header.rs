@@ -1,21 +1,9 @@
 //! Шапки экранов: «назад + заголовок» и «проявляющийся заголовок + кнопки».
 
-use crate::icons::Icon;
 use super::tab_strip::{TAB_HEIGHT, Tab, tabs_total_width};
 use crate::theme::{TextRole, Theme};
 use crate::ui::layout::Bleed;
-use crate::ui::widgets::{IconButton, glass_icon_button};
 use egui::{Align, FontId, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
-
-/// Шапка подэкрана: круглая кнопка «назад» и заголовок. Возвращает `true`, если нажали «назад».
-pub(in crate::ui) fn back_header(ui: &mut Ui, theme: &Theme, title: &str) -> bool {
-    ui.horizontal(|ui| {
-        let clicked = glass_icon_button(ui, theme, IconButton::new(Icon::ChevronBack, 40.0, "Назад")).clicked();
-        ui.heading(title);
-        clicked
-    })
-    .inner
-}
 
 /// Крупный заголовок экрана (как «Моя волна» на главной).
 pub(in crate::ui) fn screen_title(ui: &mut Ui, theme: &Theme, title: &str) {

@@ -118,11 +118,7 @@ impl CoverHub {
     }
 
     /// Общая очередь кэша: одинаковые ключи загружаются один раз независимо от того, пришёл URL из трека или альбома.
-    fn get_or_spawn<F, Fut>(
-        self: &Arc<Self>,
-        slot_key: SlotKey,
-        load: F,
-    ) -> CoverState
+    fn get_or_spawn<F, Fut>(self: &Arc<Self>, slot_key: SlotKey, load: F) -> CoverState
     where
         F: FnOnce(Arc<Self>) -> Fut,
         Fut: Future<Output = ProviderResult<CoverImage>> + Send + 'static,

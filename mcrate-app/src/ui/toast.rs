@@ -4,8 +4,8 @@
 
 use egui::text::LayoutJob;
 use egui::{
-    Align2, Area, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Margin, Order, Rect, Sense, Shape,
-    Stroke, TextFormat, Ui, pos2, vec2,
+    Align2, Area, Color32, Context, CornerRadius, CursorIcon, FontId, Frame, Galley, Id, Margin, Order, Rect, Sense, Shape, Stroke,
+    TextFormat, Ui, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -14,9 +14,9 @@ use super::ripple;
 use super::widgets::{ButtonKind, dialog_button, press_button};
 use crate::account::AccountState;
 use crate::app::McrateApp;
-use crate::ui::components::{DialogChoice, TokenDialog, token_dialog};
 use crate::icons::{self, Icon};
 use crate::theme::{TextRole, Theme, glass};
+use crate::ui::components::{DialogChoice, TokenDialog, token_dialog};
 
 /// Наибольшая ширина сообщения.
 const MAX_WIDTH: f32 = 520.0;
@@ -268,30 +268,32 @@ fn toast_card(ui: &mut Ui, theme: &Theme, message: &Message, width: f32) -> (boo
             let small = FontId::proportional(theme.text_size(TextRole::BodySmall));
             let detail = detail.map(|d| wrapped(ui, d, small, p.on_surface_variant, text_w));
             let text_h = title.size().y + detail.as_ref().map_or(0.0, |d| LINE_GAP + d.size().y);
-            let closed = ui.horizontal(|ui| {
-                let content_w = inner_w - CLOSE - SPACING;
-                let (rect, response) = ui.allocate_exact_size(vec2(content_w, text_h.max(BADGE)), Sense::hover());
-                paint_badge(ui, theme, pos2(rect.left() + BADGE / 2.0, rect.center().y), message.is_error());
-                let x = rect.left() + BADGE + SPACING;
-                let y = rect.center().y - text_h / 2.0;
-                let title_h = title.size().y;
-                ui.painter().galley(pos2(x, y), title, p.on_surface);
-                if let Some(detail) = detail {
-                    ui.painter().galley(pos2(x, y + title_h + LINE_GAP), detail, p.on_surface_variant);
-                }
-                crate::ui::tooltip::tip(response, theme, &message.text);
-                let (close_rect, _) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::hover());
-                close_button(ui, theme, close_rect)
-            }).inner;
+            let closed = ui
+                .horizontal(|ui| {
+                    let content_w = inner_w - CLOSE - SPACING;
+                    let (rect, response) = ui.allocate_exact_size(vec2(content_w, text_h.max(BADGE)), Sense::hover());
+                    paint_badge(ui, theme, pos2(rect.left() + BADGE / 2.0, rect.center().y), message.is_error());
+                    let x = rect.left() + BADGE + SPACING;
+                    let y = rect.center().y - text_h / 2.0;
+                    let title_h = title.size().y;
+                    ui.painter().galley(pos2(x, y), title, p.on_surface);
+                    if let Some(detail) = detail {
+                        ui.painter().galley(pos2(x, y + title_h + LINE_GAP), detail, p.on_surface_variant);
+                    }
+                    crate::ui::tooltip::tip(response, theme, &message.text);
+                    let (close_rect, _) = ui.allocate_exact_size(vec2(CLOSE, CLOSE), Sense::hover());
+                    close_button(ui, theme, close_rect)
+                })
+                .inner;
             let action = if message.action.is_some() {
                 ui.add_space(8.0);
-                dialog_button(ui, theme, "Вставить токен", None, ButtonKind::Tonal).clicked()
-                    .then_some(ToastAction::PasteToken)
+                dialog_button(ui, theme, "Вставить токен", None, ButtonKind::Tonal).clicked().then_some(ToastAction::PasteToken)
             } else {
                 None
             };
             (closed, action)
-        }).inner
+        })
+        .inner
     });
     if glassy {
         glass::paint_floating(ui, theme, slot, shown.response.rect, f32::from(RADIUS));

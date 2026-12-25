@@ -128,7 +128,8 @@ impl Account {
                 self.state = AccountState::SignedIn { name: Some(me.name) };
                 self.error = None;
                 self.waiting_name = false;
-                self.notice = storage_error.map(|e| format!("Вход выполнен, но токен не сохранился: при следующем запуске войдите снова. ({e})"));
+                self.notice =
+                    storage_error.map(|e| format!("Вход выполнен, но токен не сохранился: при следующем запуске войдите снова. ({e})"));
                 false
             }
             AccountEvent::SignIn { result: Err(e), .. } => {
@@ -181,7 +182,15 @@ mod tests {
     use mcrate_core::ProviderKind;
 
     fn me(name: &str) -> ArtistInfo {
-        ArtistInfo { provider: ProviderKind::SoundCloud, id: "1".into(), name: name.into(), avatar_url: None, followers: None, track_count: None, details: Default::default() }
+        ArtistInfo {
+            provider: ProviderKind::SoundCloud,
+            id: "1".into(),
+            name: name.into(),
+            avatar_url: None,
+            followers: None,
+            track_count: None,
+            details: Default::default(),
+        }
     }
 
     fn signed_in(name: &str) -> Account {

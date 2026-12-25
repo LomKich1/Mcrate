@@ -7,19 +7,18 @@ use std::borrow::Cow;
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
 use super::components::{
-    EmptyText, HEADER_ROW_H, Tab, TabsField, TitleRow, bleed_under_header, bottom_fade, columned_track_list, draw_header_in,
-    empty_state, empty_state_top_space, empty_state_with, floating_tab_strip, header_tabs_rect, pinned_tab_strip, reserve_header,
-    title_scroll_page,
-    title_row, title_shown_after, top_fade,
+    EmptyText, HEADER_ROW_H, Tab, TabsField, TitleRow, bleed_under_header, bottom_fade, columned_track_list, draw_header_in, empty_state,
+    empty_state_top_space, empty_state_with, floating_tab_strip, header_tabs_rect, pinned_tab_strip, reserve_header, title_row,
+    title_scroll_page, title_shown_after, top_fade,
 };
 use super::format::{fmt_date, fmt_total_duration, tracks_word};
 use super::home::LIKED_SCOPE_TABS;
 use super::layout::{Bleed, centered_column, rows_in_view};
 use super::like_reveal;
 use super::widgets::{
-    BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, apply_list_gap,
-    collage_sample, elided, error_banner, icon_button, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button,
-    playlist_cover, track_columns_header,
+    BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, apply_list_gap, collage_sample, elided,
+    error_banner, icon_button, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button, playlist_cover,
+    track_columns_header,
 };
 use super::window_layout::EDGE;
 use crate::app::{McrateApp, View};
@@ -392,11 +391,8 @@ impl McrateApp {
         let title_shown = if has_items { title_shown_after(ui, kind.scroll_key(), title_start) } else { 1.0 };
         let title = self.collection_title(kind);
         let ctl = &mut self.ctl;
-        let header = TitleRow {
-            title: &title,
-            trailing_w: if kind == TrackCollectionKind::Local { LOCAL_BUTTONS_W } else { 0.0 },
-            title_shown,
-        };
+        let header =
+            TitleRow { title: &title, trailing_w: if kind == TrackCollectionKind::Local { LOCAL_BUTTONS_W } else { 0.0 }, title_shown };
         title_row(ui, theme, &header, &mut |ui| local_file_buttons(ui, theme, ctl, kind));
     }
 

@@ -369,10 +369,13 @@ impl McrateApp {
     pub(super) fn settings_storage_content(&mut self, ui: &mut Ui, theme: &Theme) {
         let app = self;
         let info = app.ctl.cache_info();
+        // Папка кэша — часть данных движка, поэтому пояснение строится из неё.
+        let cache_subtitle = info.as_ref().map(|i| format!("Кэш: {}", i.dir.display()));
         let (bytes, files, limit) = info.as_ref().map_or((0, 0, 0), |i| (i.stats.bytes, i.stats.files, i.limit));
         group_label(ui, theme, "Кэш потока");
         let rows = vec![
-            Row::new(mi::ICON_STORAGE, "Занято", Trailing::Label(format_size(bytes))),
+            Row::new(mi::ICON_STORAGE, "Занято", Trailing::Label(format_size(bytes)))
+                .with_subtitle(cache_subtitle.as_deref().unwrap_or_default()),
             Row::new(mi::ICON_AUDIO_FILE, "Треков в кэше", Trailing::Label(format!("{files} из {limit}"))),
         ];
         settings_group(ui, theme, "cache", rows);

@@ -137,9 +137,11 @@ fn corner_runs(radius: f32, step: f32) -> Vec<CornerRun> {
 
 /// Добавляет кусок, склеивая его с таким же из строки выше: обрезок должно быть поменьше.
 fn push_run(runs: &mut Vec<CornerRun>, next: CornerRun) {
-    let above = runs.iter_mut().rev().take(8).find(|run| {
-        run.to == next.from && run.x0 == next.x0 && run.x1 == next.x1 && run.coverage == next.coverage
-    });
+    let above = runs
+        .iter_mut()
+        .rev()
+        .take(8)
+        .find(|run| run.to == next.from && run.x0 == next.x0 && run.x1 == next.x1 && run.coverage == next.coverage);
     match above {
         Some(run) => run.to = next.to,
         None => runs.push(next),
@@ -278,10 +280,6 @@ mod tests {
 
     const RECT: Rect = Rect { min: pos2(10.0, 20.0), max: pos2(110.0, 120.0) };
 
-    fn area(rects: &[Rect]) -> f32 {
-        rects.iter().map(|r| r.width() * r.height()).sum()
-    }
-
     #[test]
     fn pieces_do_not_overlap() {
         let pieces: Vec<Rect> = clip_pieces(RECT, 16.0, 0.5).iter().map(|piece| piece.0).collect();
@@ -368,7 +366,8 @@ mod tests {
             .chunks(3)
             .map(|tri| {
                 let v = [mesh.vertices[tri[0] as usize], mesh.vertices[tri[1] as usize], mesh.vertices[tri[2] as usize]];
-                let area = ((v[1].pos - v[0].pos).x * (v[2].pos - v[0].pos).y - (v[1].pos - v[0].pos).y * (v[2].pos - v[0].pos).x).abs() / 2.0;
+                let area =
+                    ((v[1].pos - v[0].pos).x * (v[2].pos - v[0].pos).y - (v[1].pos - v[0].pos).y * (v[2].pos - v[0].pos).x).abs() / 2.0;
                 let alpha = v.iter().map(|vertex| f32::from(vertex.color.a())).sum::<f32>() / (3.0 * 255.0);
                 area * alpha
             })
@@ -381,7 +380,12 @@ mod tests {
         // край выходит за стороны прямоугольника на полпикселя: на экране их нет, painter обрезает по `rect`.
         let (radius, feather) = (28.0_f32, 1.0_f32);
         let want = (1.0 - std::f32::consts::FRAC_PI_4) * radius * radius + radius * feather / 2.0;
-        for (origin, signs) in [(pos2(0.0, 0.0), (-1.0, -1.0)), (pos2(100.0, 0.0), (1.0, -1.0)), (pos2(0.0, 100.0), (-1.0, 1.0)), (pos2(100.0, 100.0), (1.0, 1.0))] {
+        for (origin, signs) in [
+            (pos2(0.0, 0.0), (-1.0, -1.0)),
+            (pos2(100.0, 0.0), (1.0, -1.0)),
+            (pos2(0.0, 100.0), (-1.0, 1.0)),
+            (pos2(100.0, 100.0), (1.0, 1.0)),
+        ] {
             let mesh = corner_cap(origin, signs, radius, (Color32::BLACK, feather));
             let got = weighted_area(&mesh);
             assert!((got - want).abs() < 1.0, "угол {origin:?}: площадь {got} вместо {want}");

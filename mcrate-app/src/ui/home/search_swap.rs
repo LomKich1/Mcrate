@@ -168,7 +168,9 @@ mod tests {
             s.step(Body::Search, t, true);
         }
         assert_eq!(s.step(Body::Search, t + 0.02, true), Frame::Still(Body::Search));
-        let Frame::Swapping { out, inc } = s.step(Body::Home, t + 0.04, true) else { panic!("должна начаться обратная смена") };
+        let Frame::Swapping { out, inc } = s.step(Body::Home, t + 0.04, true) else {
+            panic!("должна начаться обратная смена")
+        };
         assert_eq!((out.0, inc.0), (Body::Search, Body::Home));
     }
 
