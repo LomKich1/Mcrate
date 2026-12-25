@@ -40,3 +40,4 @@ WIDEVINE_HANDOFF.md
 
 # Артефакты DRM-отладки (challenge, токены, сегменты)
 tests/
+.unused
