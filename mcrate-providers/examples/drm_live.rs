@@ -41,6 +41,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ref p) = proxy {
         println!("прокси: {p}");
     }
+    let proxy_arg = proxy.clone();
 
     // 1. client_id с главной страницы (как делает провайдер).
     let client = build_http_client(proxy.as_deref())?;
@@ -105,8 +106,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
         println!("{keys:?}");
     }
-    let license_token = stream_json["licenseAuthToken"].as_str();
-    println!("licenseAuthToken: {}", license_token.map(|t| format!("{}… ({} симв.)", &t[..t.len().min(40)], t.len())).unwrap_or_else(|| "НЕТ".into()));
+    let license_token = stream_json["licenseAuthToken"].as_str().map(|t| t.to_string());
+    // Диагностика: сохраняем licenseAuthToken на диск для проверки через curl.
+    if let Some(ref t) = license_token {
+        std::fs::write("sc_license_token.txt", t).ok();
+    }
+    println!("licenseAuthToken: {}", license_token.as_ref().map(|t| format!("{}… ({} симв.)", &t[..t.len().min(40)], t.len())).unwrap_or_else(|| "НЕТ".into()));
     let stream_url = stream_json["url"].as_str().unwrap_or("");
     println!("url потока: {}", &stream_url[..stream_url.len().min(120)]);
 
@@ -163,8 +168,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("challenge: {} байт", challenge.len());
 
     // 7. License-запрос: POST с raw-байтами challenge.
+    // reqwest::blocking нельзя вызывать из async-контекста (tokio паникует
+    // при drop рантайма) — выносим в отдельный поток.
     println!("== License-запрос на {LICENSE_ENDPOINT}");
-    let license_response = mcrate_net::widevine::request_license(&challenge, license_token)?;
+    let challenge_for_thread = challenge.clone();
+    let token_for_thread = license_token.clone();
+    let proxy_for_thread = proxy_arg.clone();
+    let license_handle = std::thread::spawn(move || {
+        mcrate_net::widevine::request_license(
+            &challenge_for_thread,
+            token_for_thread.as_deref(),
+            proxy_for_thread.as_deref(),
+        )
+    });
+    let license_response = license_handle
+        .join()
+        .map_err(|_| "поток license-запроса упал")?
+        ?;
     println!("license-ответ: {} байт", license_response.len());
 
     // 8. Отдаём ответ в CDM, ждём ключи.

@@ -58,8 +58,9 @@ const BAR_OVERLAP_MARGIN: f32 = 4.0;
 /// при этом уходит под край панели, а не режется в этих 20 px (см. `Bleed`).
 pub(crate) const GLASS_PAGE_PAD: f32 = 20.0;
 
-/// Контентная панель: от рейки (с зазором) до отступов `EDGE` сверху, справа и снизу. `side_width` — сколько ширины
-/// справа забрала правая панель (`side_panel_target`, у закрытой 0): контентная панель кончается раньше на столько же.
+/// Контентная панель (окно содержимого по середине): от рейки (с зазором) до отступов `EDGE` сверху, справа и снизу.
+/// `side_width` — сколько ширины справа забрала правая панель (`side_panel_target`, у закрытой 0): контентная панель кончается раньше на столько же.
+/// Её углы всегда скруглены: всё, что рисует экран, обрезает `view_host` (ui/transition.rs).
 pub(crate) fn content_pane_rect(full: Rect, rail_width: f32, side_width: f32) -> Rect {
     let pane = full.shrink(EDGE);
     Rect::from_min_max(pos2(full.left() + rail_width + PANE_HALF_GAP, pane.top()), pos2(pane.right() - side_width, pane.bottom()))

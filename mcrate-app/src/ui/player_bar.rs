@@ -7,7 +7,7 @@ use super::format::{artists_text, fmt_time};
 use super::layout::bar_columns;
 use super::ripple;
 use super::widgets::{
-    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, like_button, loading_outline, place_at, press_button, slider_bar,
+    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, like_button, loading_outline, place_at, press_button, seek_bar, slider_bar,
     title_link, track_cover,
 };
 use crate::app::{McrateApp, View};
@@ -200,9 +200,10 @@ impl McrateApp {
         );
 
         let bar_rect = Rect::from_min_max(pos2(seek.left() + time_w, seek.top()), pos2(seek.right() - time_w, seek.bottom()));
-        let out = ui
-            .scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| slider_bar(ui, theme, bar_rect.width(), frac, dur > 0.0, "Перемотка"))
-            .inner;
+        // Пока онлайн-трек только скачивается, звука нет: волна стоит ровной.
+        let playing = self.ctl.is_playing() && !self.ctl.is_loading();
+        let state = (frac, dur > 0.0, playing);
+        let out = ui.scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| seek_bar(ui, theme, bar_rect.width(), state)).inner;
         if out.response.is_pointer_button_down_on() {
             if let Some(v) = out.value {
                 self.seek_drag = Some(v);

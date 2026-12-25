@@ -148,7 +148,7 @@ impl McrateApp {
 
             // То же затемнение, что на «Понравившихся»: сверху под мини-шапкой, снизу над плеером.
             let panel_top = sticky_rect.top() - self.bleed.top;
-            page_edge_fades(ui, theme, self.bleed, (panel_top, panel_top, sticky_rect.bottom()), self.bottom_inset);
+            page_edge_fades(ui, theme, self.bleed, (panel_top, sticky_rect.bottom()), self.bottom_inset);
             let offset = output.state.clamped_offset().y;
             let dock = DockInput { head_avatar, offset, bleed: self.bleed };
             back = artist_sticky_header(ui, theme, (&artist.name, page), dock, sticky_rect);

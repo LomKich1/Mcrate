@@ -37,7 +37,6 @@ WIDEVINE_PLAN.md
 NUL
 task.md
 WIDEVINE_HANDOFF.md
-drm_init.mp4
-drm_playlist.m3u8
-fix_wv.js
-sc_token.txt
+
+# Артефакты DRM-отладки (challenge, токены, сегменты)
+tests/

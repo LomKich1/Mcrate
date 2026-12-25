@@ -16,7 +16,6 @@ use super::format::{fmt_date, fmt_total_duration, tracks_word};
 use super::home::LIKED_SCOPE_TABS;
 use super::layout::{Bleed, centered_column, rows_in_view};
 use super::like_reveal;
-use super::rounded_clip::rounded_clip;
 use super::widgets::{
     BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, apply_list_gap,
     collage_sample, elided, error_banner, icon_button, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button,
@@ -219,7 +218,7 @@ impl McrateApp {
                 // Прокрутка идёт под шапку и под плеер: края плавно уходят в цвет панели.
                 // Затемнение плотное, а последние `HEADER_FADE` px шапки растворяется по альфе и кончается на её нижнем крае.
                 let panel_top = header.top() - self.bleed.top;
-                page_edge_fades(ui, theme, self.bleed, (panel_top, panel_top, header.bottom()), self.bottom_inset);
+                page_edge_fades(ui, theme, self.bleed, (panel_top, header.bottom()), self.bottom_inset);
             }
             draw_header_in(ui, header, |ui| self.track_collection_header(ui, theme, kind));
             if let Some(tabs) = tabs_rect {
@@ -611,18 +610,14 @@ pub(in crate::ui) fn edge_fade_color(theme: &Theme) -> Option<egui::Color32> {
     Some(theme.pane_color(surface, surface)).filter(|pane| pane.a() == u8::MAX)
 }
 
-/// Затемнение краёв прокручиваемой страницы, как на «Понравившихся». `panel_top`: верх панели, `fade_from`: откуда
+/// Затемнение краёв прокручиваемой страницы, как на «Понравившихся». `fade_from`: откуда
 /// начинается верхнее затемнение, `header_bottom`: низ закреплённой шапки. `ui`: колонка страницы.
-pub(in crate::ui) fn page_edge_fades(ui: &mut Ui, theme: &Theme, bleed: Bleed, (panel_top, fade_from, header_bottom): (f32, f32, f32), bottom_inset: f32) {
+pub(in crate::ui) fn page_edge_fades(ui: &mut Ui, theme: &Theme, bleed: Bleed, (fade_from, header_bottom): (f32, f32), bottom_inset: f32) {
     let column = ui.max_rect();
     let x = (column.left() - bleed.left, column.right() + bleed.right);
     let fade_end = header_bottom + HEADER_FADE_DROP;
     let areas = edge_fade_areas(ui, x, (fade_from, fade_end), bottom_inset);
-    // Затемнение доходит до краёв панели, а углы у неё скруглены: `rounded_clip` возвращает углам вид.
-    let panel = Rect::from_min_max(pos2(x.0, panel_top), pos2(x.1, pane_bottom(ui)));
-    rounded_clip(ui, theme, panel, f32::from(theme.pane_radius()), |ui| {
-        paint_edge_fades(ui, theme, areas, fade_end - HEADER_FADE - fade_from);
-    });
+    paint_edge_fades(ui, theme, areas, fade_end - HEADER_FADE - fade_from);
 }
 
 /// Нижний край контентной панели: список доходит до него под плавающим мини-плеером.

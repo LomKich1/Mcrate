@@ -26,6 +26,7 @@ use egui::{Rect, Sense, Ui, UiBuilder, vec2};
 
 use super::anim::{EMPHASIZED_DECELERATE, STANDARD, STANDARD_ACCELERATE, cubic_bezier};
 use super::layout::Bleed;
+use super::rounded_clip::rounded_clip;
 use crate::app::{McrateApp, View};
 use crate::theme::Theme;
 
@@ -217,7 +218,12 @@ impl McrateApp {
 
         let (transition, view) = (self.transition, self.view);
         let bleed = self.bleed;
-        host(ui, transition, view, bleed, &mut |ui, v| self.draw_view(ui, theme, v));
+        // Окно содержимого (в коде «контентная панель», `content_pane`): это область экрана вместе с вылетом до краёв.
+        // Углы скругляются здесь, один раз для всех экранов, поэтому самим экранам это делать не нужно.
+        let pane = bleed.expand(ui.available_rect_before_wrap());
+        rounded_clip(ui, theme, pane, f32::from(theme.pane_radius()), |ui| {
+            host(ui, transition, view, bleed, &mut |ui, v| self.draw_view(ui, theme, v));
+        });
     }
 }
 

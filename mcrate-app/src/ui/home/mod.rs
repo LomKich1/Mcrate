@@ -43,8 +43,9 @@ impl McrateApp {
         let bleed = self.bleed;
         // «Звуковая топография» вместо волны: линии на всей области страницы, под содержимым.
         let topography = theme.settings.home_visual == HomeVisual::Topography;
+        // Окно содержимого целиком: вместе с вылетом до краёв.
+        let pane = bleed.expand(ui.available_rect_before_wrap());
         if topography {
-            let pane = bleed.expand(ui.available_rect_before_wrap());
             self.home_topography(ui, theme, pane);
         }
         // Заголовок и поиск закреплены: место под них занято, сами они рисуются ПОСЛЕ прокрутки, чтобы лежать поверх неё.
@@ -70,10 +71,12 @@ impl McrateApp {
         // Под топографией затемнения нет: оно закрасило бы линии, а их вид не меняем.
         if !topography {
             let panel_top = header.top() - bleed.top;
-            page_edge_fades(ui, theme, bleed, (panel_top, panel_top, header.bottom()), self.bottom_inset);
+            page_edge_fades(ui, theme, bleed, (panel_top, header.bottom()), self.bottom_inset);
         }
         draw_header_in(ui, row, |ui| self.home_header(ui, theme));
         self.home_scope_pinned(ui, theme, tabs, swap.search_alpha());
+        // Последним: появление и пропажа индикатора не сдвигают автоматические id остальных виджетов.
+        self.home_search_loading(ui, theme, pane, swap.search_alpha());
     }
 
     /// Обычное содержимое главной: волна и полки.

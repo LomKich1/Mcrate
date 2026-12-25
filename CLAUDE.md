@@ -39,6 +39,7 @@ If a request conflicts with this architecture, explain the conflict before writi
 
 ## UI Architecture
 
+- The central content pane (`content_pane`) is rounded once, in `view_host` (`ui/transition.rs`). Screens must not round its corners themselves.
 - "Local Collection", "Downloaded", and "Liked" must share the page implemented in `ui/library.rs`, using `TrackCollectionKind`.
 - Track collection lists must use the list produced by `McrateApp::filtered`. See `refresh_filter`.
 - Add new track collections as variants of `TrackCollectionKind`, not as separate screens.

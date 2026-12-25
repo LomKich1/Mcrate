@@ -949,12 +949,16 @@ impl WidevineCdm {
         unsafe { (self.initialize_module)() };
         eprintln!("[dbg] create_cdm: вызываю CreateCdmInstance");
         // SAFETY: DLL загружена (Library держит её), функция — чистый C-вызов.
+        // user_data — указатель на HostState: Kodi передаёт `this` в
+        // CreateCdmInstance(…, GetCdmHost, this), и CDM зовёт GetCdmHost
+        // с этим же user_data. Мы его не используем (состояние в глобальной
+        // ячейке), но совпадаем с эталонным паттерном.
         let cdm = unsafe { (self.create_instance)(
             CDM_INTERFACE_VERSION,
             WIDEVINE_KEY_SYSTEM.as_ptr(),
             WIDEVINE_KEY_SYSTEM.len() as u32,
             Some(get_cdm_host),
-            ptr::null_mut(),
+            host_state_ptr() as *mut u8,
         ) };
         eprintln!("[dbg] CreateCdmInstance вернул {:?}", cdm);
         if cdm.is_null() {
@@ -1215,18 +1219,35 @@ unsafe fn vtable_update_session(cdm: *mut u8, promise_id: u32, session_id: *mut 
 ///
 /// Блокирует текущий поток (синхронный reqwest::blocking), поэтому
 /// вызывать из `spawn_blocking` в async-контексте.
-pub fn request_license(challenge: &[u8], license_token: Option<&str>) -> Result<Vec<u8>, crate::drm::DrmError> {
-    
-
+pub fn request_license(challenge: &[u8], license_token: Option<&str>, proxy: Option<&str>) -> Result<Vec<u8>, crate::drm::DrmError> {
+    // Диагностика: сохраняем challenge на диск, чтобы можно было повторить
+    // запрос через curl и отделить проблему HTTP-клиента от проблемы challenge.
+    std::fs::write("challenge.bin", challenge).ok();
     let mut url = String::from(LICENSE_ENDPOINT);
     if let Some(token) = license_token {
         url.push_str("?license_token=");
         // license_token — уже URL-safe строка (из API SoundCloud), не кодируем.
         url.push_str(token);
     }
+    // Диагностика: печатаем URL с маскировкой токена.
+    if let Some(t) = license_token {
+        eprintln!("[dbg] license URL: {}", url.replace(t, "<TOKEN>"));
+    } else {
+        eprintln!("[dbg] license URL (без токена!): {url}");
+    }
 
-    let client = reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
+        // WAF SoundCloud отбивает reqwest по HTTP/2 fingerprint — принудительно h1.
+        .http1_only();
+    if let Some(proxy_url) = proxy {
+        builder = builder.proxy(reqwest::Proxy::all(proxy_url)
+            .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
+                status: 0,
+                reason: format!("невалидный прокси {proxy_url}: {e}"),
+            })?);
+    }
+    let client = builder
         .build()
         .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
             status: 0,
@@ -1236,6 +1257,7 @@ pub fn request_license(challenge: &[u8], license_token: Option<&str>) -> Result<
     let resp = client
         .post(&url)
         .header("Content-Type", "application/octet-stream")
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .header("Origin", "https://soundcloud.com")
         .header("Referer", "https://soundcloud.com/")
         .body(challenge.to_vec())
@@ -1247,6 +1269,10 @@ pub fn request_license(challenge: &[u8], license_token: Option<&str>) -> Result<
 
     let status = resp.status().as_u16();
     if status != 200 {
+        // Для диагностики: читаем тело ответа и пишем его в ошибку.
+        let body = resp.text().unwrap_or_default();
+        let body_preview: String = body.chars().take(300).collect();
+        eprintln!("[dbg] license {status}: {body_preview}");
         return Err(crate::drm::DrmError::LicenseRejected { status });
     }
 
@@ -1272,17 +1298,32 @@ const WIDEVINE_SYSTEM_ID: [u8; 16] = [
     0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce, 0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed,
 ];
 
-/// Извлекает PSSH (Protection System Header Header) из init-сегмента fMP4.
+/// Извлекает полный PSSH box из init-сегмента fMP4.
 ///
 /// PSSH box имеет структуру: `[size:4][fourcc:"pssh"][version:1][flags:3]
 /// [system_id:16][data_size:4][data...]`.
 ///
-/// Возвращает `data` (Widevine initialization data) если найден PSSH с
-/// system_id Widevine; `None` если PSSH нет или system_id не совпадает.
+/// CDM ожидает именно полный box (с заголовком size+"pssh" и system_id),
+/// а не только protobuf-payload — иначе `CreateSessionAndGenerateRequest`
+/// отклоняет сессию с system_code=2 (INVALID_ARGUMENT). Поэтому функция
+/// возвращает весь box целиком (от поля size до конца data).
+///
+/// Возвращает `Some(box)` если найден PSSH с system_id Widevine;
+/// `None` если PSSH нет или system_id не совпадает.
 pub fn extract_pssh(data: &[u8]) -> Option<Vec<u8>> {
     // Ищем FourCC "pssh" в байтах.
     let needle = b"pssh";
     let pos = data.windows(4).position(|w| w == needle)?;
+    // Перед "pssh" стоит 4-байтовое поле size (big-endian) — начало box.
+    if pos < 4 {
+        return None;
+    }
+    let box_size = u32::from_be_bytes([
+        data[pos - 4],
+        data[pos - 3],
+        data[pos - 2],
+        data[pos - 1],
+    ]) as usize;
     // После "pssh": version(1) + flags(3) = 4 байта, затем system_id(16),
     // data_size(4), data.
     let after = pos + 4;
@@ -1303,7 +1344,13 @@ pub fn extract_pssh(data: &[u8]) -> Option<Vec<u8>> {
     if data.len() < data_start + data_size {
         return None;
     }
-    Some(data[data_start..data_start + data_size].to_vec())
+    // Полный box: от поля size (pos-4) до конца data.
+    let box_end = data_start + data_size;
+    if box_size < 4 + 4 + 4 + 16 + 4 || box_end != (pos - 4) + box_size {
+        // box_size не сходится — берём фактические границы.
+        return Some(data[(pos - 4)..box_end].to_vec());
+    }
+    Some(data[(pos - 4)..box_end].to_vec())
 }
 
 #[cfg(test)]
@@ -1313,23 +1360,30 @@ mod tests {
     #[test]
     fn extract_pssh_finds_widevine() {
         // Минимальный фейковый PSSH: size(4) + "pssh" + version/flags(4) +
-        // system_id(16) + data_size(4) + data(16).
+        // system_id(16) + data_size(4) + data(16). Функция возвращает полный box.
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&[0, 0, 0, 32]); // size (4+4+4+16+4+16 = 48, но минимум)
+        let payload = vec![0u8; 16]; // data (фейковый)
+        let box_size = (4 + 4 + 4 + 16 + 4 + payload.len()) as u32;
+        bytes.extend_from_slice(&box_size.to_be_bytes());
         bytes.extend_from_slice(b"pssh");
         bytes.extend_from_slice(&[0, 0, 0, 0]); // version + flags
         bytes.extend_from_slice(&WIDEVINE_SYSTEM_ID);
-        bytes.extend_from_slice(&[0, 0, 0, 16]); // data_size
-        bytes.extend_from_slice(&[0u8; 16]); // data (фейковый)
+        bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes()); // data_size
+        bytes.extend_from_slice(&payload);
         let result = extract_pssh(&bytes);
         assert!(result.is_some());
-        assert_eq!(result.unwrap(), vec![0u8; 16]);
+        // Возвращается полный box: size(4) + "pssh"(4) + ver/flags(4) +
+        // system_id(16) + data_size(4) + payload(16) = 48 байт.
+        let full = result.unwrap();
+        assert_eq!(full.len(), 48);
+        assert_eq!(&full[4..8], b"pssh");
+        assert_eq!(&full[full.len() - 16..], &payload[..]);
     }
 
     #[test]
     fn extract_pssh_rejects_other_system() {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&[0, 0, 0, 32]);
+        bytes.extend_from_slice(&[0, 0, 0, 48]);
         bytes.extend_from_slice(b"pssh");
         bytes.extend_from_slice(&[0, 0, 0, 0]);
         bytes.extend_from_slice(&[0u8; 16]); // не Widevine system_id

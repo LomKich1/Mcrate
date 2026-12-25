@@ -88,8 +88,7 @@ impl McrateApp {
                 })
             });
             // Шапка плейлиста не перекрывает список, поэтому сверху только короткое растворение у его начала.
-            let panel_top = ui.max_rect().top() - self.bleed.top;
-            page_edge_fades(ui, theme, self.bleed, (panel_top, list_top, list_top + 6.0), self.bottom_inset);
+            page_edge_fades(ui, theme, self.bleed, (list_top, list_top + 6.0), self.bottom_inset);
         });
         match action {
             Some(PlaylistAction::Play) => clicked = clicked.or(Some(0)),

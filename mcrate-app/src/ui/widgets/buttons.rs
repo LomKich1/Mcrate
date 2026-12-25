@@ -2,6 +2,7 @@
 
 use super::press::{press_button, press_progress};
 use super::play_pause;
+use super::skip;
 use super::press_content::{PressShift, press_content};
 use crate::icons::{self, Icon};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
@@ -160,16 +161,30 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
     }
     // Material 3: значок 20 или 24 px по размеру кнопки. Liquid Glass считает от диаметра, как раньше.
     let glyph = if glass { diameter * 0.6 } else if diameter >= HIT_MIN { 24.0 } else { 20.0 };
-    if !glass && matches!(icon, Icon::Play | Icon::Pause) {
-        // Пауза в значке 24 px высотой 14: рисуем сами, чтобы она превращалась в треугольник.
-        let height = glyph * scale * 14.0 / 24.0;
-        play_pause::paint(ui, resp.id, (glyph_center, height), (icon == Icon::Play, theme.settings.reduce_motion), fg);
-    } else {
-        icons::paint_scaled(theme, ui.painter(), icon, glyph_center, (glyph, scale), fg);
-    }
+    // Значок рисуется как в покое и сжимается готовой картинкой: если каждый кадр раскладывать его под новый масштаб,
+    // положение шрифта округляется до пикселя то так, то так, и значок дрожит.
+    press_content(ui, PressShift::uniform(visual_rect.center(), scale), |ui| {
+        paint_button_glyph(ui, theme, &resp, (icon, glyph_center, glyph), fg);
+    });
     let resp = crate::ui::tooltip::tip(resp, theme, tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
+}
+
+/// Значок круглой кнопки в покое, `size` px. В Material 3 пауза и перемотка рисуются своими фигурами ради анимации.
+fn paint_button_glyph(ui: &Ui, theme: &Theme, resp: &Response, (icon, center, size): (Icon, Pos2, f32), color: Color32) {
+    let glass = theme.glass_active();
+    let still = theme.settings.reduce_motion;
+    if !glass && matches!(icon, Icon::Play | Icon::Pause) {
+        // Пауза в значке 24 px высотой 14: рисуем сами, чтобы она превращалась в треугольник.
+        play_pause::paint(ui, resp.id, (center, size * 14.0 / 24.0), (icon == Icon::Play, still), color);
+    } else if !glass && matches!(icon, Icon::Next | Icon::Prev) {
+        // Значок перемотки 24 px высотой 12: рисуем сами ради анимации по нажатию.
+        let state = (icon == Icon::Next, resp.clicked(), still);
+        skip::paint(ui, resp.id, (center, size * 12.0 / 24.0), state, color);
+    } else {
+        icons::paint_scaled(theme, ui.painter(), icon, center, (size, 1.0), color);
+    }
 }
 
 /// Самая маленькая область нажатия.

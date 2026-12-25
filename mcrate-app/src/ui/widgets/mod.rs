@@ -20,11 +20,13 @@ mod search;
 mod search_glass;
 mod segment;
 mod selectable;
+mod skip;
 mod slider;
 mod text;
 mod track_columns;
 mod track_links;
 mod track_row;
+mod wavy_bar;
 
 pub(crate) use buttons::{
     ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at,
@@ -39,7 +41,7 @@ pub(crate) use search::{search_bar_fixed, search_height};
 pub(crate) use search_glass::{clear_slots as clear_glass_search_slots, paint_glass_search, take_slots as take_glass_search_slots};
 pub(crate) use segment::{SegmentPos, apply_list_gap, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate, plate_shape};
 pub(crate) use selectable::{SelectableText, selectable_galley};
-pub(crate) use slider::slider_bar;
+pub(crate) use slider::{seek_bar, slider_bar};
 pub(crate) use text::elided;
 pub(crate) use track_columns::{ColumnSpec, RowCells, track_columns_header};
 pub(crate) use track_links::{

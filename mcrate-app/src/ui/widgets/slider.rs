@@ -1,10 +1,11 @@
-//! Ползунок для перемотки и громкости.
+//! Ползунок для перемотки и громкости. Прогрессбар мини-плеера в Material 3 рисует `wavy_bar.rs`.
 
 use egui::Shape;
 use egui::epaint::RectShape;
+use super::wavy_bar;
 use crate::settings::Design;
 use crate::theme::{Theme, with_alpha};
-use egui::{Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// Результат ползунка: `value` = Some(доля 0..1), пока пользователь тянет или кликает.
 pub(crate) struct BarOutput {
@@ -15,6 +16,27 @@ pub(crate) struct BarOutput {
 /// Ползунок для перемотки и громкости. M3 Expressive: ручка-палочка и дорожка с зазором,
 /// Liquid Glass сохраняет своё стеклянное оформление.
 pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enabled: bool, label: &str) -> BarOutput {
+    bar(ui, theme, BarSpec { width, frac, enabled, label, wave: None })
+}
+
+/// Прогрессбар мини-плеера: в Material 3 волнистый, в Liquid Glass обычный ползунок. `playing`: звук сейчас идёт.
+pub(crate) fn seek_bar(ui: &mut Ui, theme: &Theme, width: f32, (frac, enabled, playing): (f32, bool, bool)) -> BarOutput {
+    bar(ui, theme, BarSpec { width, frac, enabled, label: "Перемотка", wave: Some(playing) })
+}
+
+/// Что за ползунок нужен.
+struct BarSpec<'a> {
+    width: f32,
+    frac: f32,
+    enabled: bool,
+    label: &'a str,
+    /// `Some`: это прогрессбар трека, значение говорит, идёт ли звук.
+    wave: Option<bool>,
+}
+
+/// Общая часть ползунков: место, мышь и клавиатура.
+fn bar(ui: &mut Ui, theme: &Theme, spec: BarSpec) -> BarOutput {
+    let BarSpec { width, frac, enabled, label, wave } = spec;
     let p = &theme.palette;
     let sense = if enabled { Sense::click_and_drag() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), sense);
@@ -32,9 +54,10 @@ pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enab
     let fg = if enabled { p.primary } else { with_alpha(p.on_surface_variant, 120) };
 
     let paint = SliderPaint { resp: &resp, rect, left, right, cy, x, active, track_bg, fg };
-    match theme.design() {
-        Design::Material3 => paint_m3_slider(ui, theme, paint),
-        Design::LiquidGlass => paint_glass_slider(ui, theme, paint),
+    match (theme.design(), wave) {
+        (Design::Material3, Some(playing)) => wavy_bar::paint(ui, theme, paint, playing),
+        (Design::Material3, None) => paint_m3_slider(ui, theme, paint),
+        (Design::LiquidGlass, _) => paint_glass_slider(ui, theme, paint),
     }
 
     let pointer_value = if held || resp.clicked() || resp.drag_stopped() {
@@ -52,43 +75,39 @@ pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enab
 
 /// Геометрия и состояние ползунка, общие для обеих отрисовок.
 #[derive(Clone, Copy)]
-struct SliderPaint<'a> {
-    resp: &'a Response,
+pub(super) struct SliderPaint<'a> {
+    pub(super) resp: &'a Response,
     /// Весь прямоугольник ползунка.
-    rect: Rect,
+    pub(super) rect: Rect,
     /// Левый и правый края дорожки (с учётом отступов под ручку).
-    left: f32,
-    right: f32,
+    pub(super) left: f32,
+    pub(super) right: f32,
     /// Вертикальный центр дорожки.
-    cy: f32,
+    pub(super) cy: f32,
     /// Положение ручки по x.
-    x: f32,
+    pub(super) x: f32,
     /// Курсор над ползунком или идёт перетаскивание.
-    active: bool,
-    track_bg: Color32,
-    fg: Color32,
+    pub(super) active: bool,
+    pub(super) track_bg: Color32,
+    pub(super) fg: Color32,
 }
 
 /// Material 3 Expressive: рисует дорожку из двух частей, точку-стоп и ручку-палочку.
 fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
-    let p = &theme.palette;
     let SliderPaint { resp, rect, left, right, cy, x, track_bg, fg, .. } = s;
     let painter = ui.painter();
     // M3 Expressive Slider (спецификация 2024): ручка — вертикальная палочка
     // (4dp, при перетаскивании сужается до 2dp), дорожка разрезана на две части
     // зазором 6dp вокруг ручки, у концов, обращённых к ручке, углы 2dp,
     // а на дальнем конце неактивной части стоит точка-стоп 4dp.
-    const HANDLE_W: f32 = 4.0;
-    const HANDLE_W_PRESSED: f32 = 2.0;
     const GAP: f32 = 6.0; // зазор между ручкой и дорожкой
     const TRACK_H: f32 = 6.0;
     const INNER_R: u8 = 2; // скругление «внутренних» углов дорожки
     const STOP_D: f32 = 4.0; // диаметр точки-стопа
     let outer_r = (TRACK_H / 2.0) as u8;
 
-    // Ширина ручки меняется плавно (0.1 с), как в M3.
-    let hw = ui.ctx().animate_value_with_time(resp.id.with("handle_w"), if resp.is_pointer_button_down_on() { HANDLE_W_PRESSED } else { HANDLE_W }, 0.1);
-    let handle_h = (rect.height() - 4.0).max(HANDLE_W);
+    // Палочка при нажатии сужается, а зазоры считаются от её краёв, поэтому сначала она.
+    let hw = paint_m3_handle(ui, theme, resp, (pos2(x, cy), (rect.height() - 4.0).max(HANDLE_W)), fg);
     let active_end = x - hw / 2.0 - GAP;
     let inactive_start = x + hw / 2.0 + GAP;
 
@@ -112,16 +131,28 @@ fn paint_m3_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
             painter.circle_filled(pos2(dot_x, cy), STOP_D / 2.0, fg);
         }
     }
-    // Ручка-палочка.
-    let handle = Rect::from_center_size(pos2(x, cy), vec2(hw, handle_h));
-    painter.add(smooth_rect(handle, hw / 2.0, fg));
+}
+
+/// Ширина ручки-палочки Material 3, в покое и под нажатием, px.
+const HANDLE_W: f32 = 4.0;
+const HANDLE_W_PRESSED: f32 = 2.0;
+
+/// Ручка-палочка высотой `height` с центром в `center` и кольцо фокуса. Возвращает её ширину в этом кадре.
+pub(super) fn paint_m3_handle(ui: &Ui, theme: &Theme, resp: &Response, (center, height): (Pos2, f32), color: Color32) -> f32 {
+    let p = &theme.palette;
+    // Ширина ручки меняется плавно (0.1 с), как в M3.
+    let target = if resp.is_pointer_button_down_on() { HANDLE_W_PRESSED } else { HANDLE_W };
+    let width = ui.ctx().animate_value_with_time(resp.id.with("handle_w"), target, 0.1);
+    let handle = Rect::from_center_size(center, vec2(width, height));
+    ui.painter().add(smooth_rect(handle, width / 2.0, color));
     if resp.has_focus() {
-        painter.rect_stroke(handle.expand(3.0), 4.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
+        ui.painter().rect_stroke(handle.expand(3.0), 4.0, Stroke::new(2.0, p.primary), StrokeKind::Outside);
     }
+    width
 }
 
 /// Прямоугольник без привязки к пикселям: иначе ручка и заполнение двигались бы скачками по пикселю.
-fn smooth_rect(rect: Rect, radius: impl Into<CornerRadius>, color: Color32) -> Shape {
+pub(super) fn smooth_rect(rect: Rect, radius: impl Into<CornerRadius>, color: Color32) -> Shape {
     Shape::Rect(RectShape::filled(rect, radius, color).with_round_to_pixels(false))
 }
 

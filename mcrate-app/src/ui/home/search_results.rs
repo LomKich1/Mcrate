@@ -1,7 +1,7 @@
 //! Результаты поиска главной: что происходит с источниками и общий список треков.
 //! Сам поиск, порядок результатов и состояния источников ведёт `mcrate_providers::UnifiedSearch`.
 
-use egui::{Align, Context, Layout, Rect, RichText, Ui};
+use egui::{Align, Context, Layout, Rect, RichText, Ui, UiBuilder, Vec2};
 use mcrate_core::ProviderKind;
 use mcrate_providers::{SearchScope, SourceStatus};
 
@@ -17,8 +17,8 @@ use crate::ui::format::tracks_word;
 use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view};
 use crate::ui::widgets::{apply_list_gap, error_banner, loading_indicator};
 
-/// Сторона индикатора загрузки в строке источника, px.
-const SOURCE_INDICATOR_SIZE: f32 = 28.0;
+/// Сторона индикатора загрузки по середине окна содержимого, px.
+const SEARCH_INDICATOR_SIZE: f32 = 96.0;
 /// Отступ над пустым состоянием «ничего не найдено», px.
 const EMPTY_TOP_SPACE: f32 = 24.0;
 /// Отступ после строки состояния, px.
@@ -50,7 +50,6 @@ fn scope_tabs<'a>(ui: &Ui, theme: &Theme, scopes: &[(&'a str, SearchScope)], cur
 /// Строка над списком про один источник.
 #[derive(Debug, PartialEq)]
 enum Note {
-    Loading(String),
     Error(String),
     Info(String),
 }
@@ -125,18 +124,32 @@ impl McrateApp {
         ctx.request_repaint(); // список уже нарисован: без запроса новый кадр мог бы не прийти, пока мышь не двинется
     }
 
-    /// Строки состояния источников и ошибка воспроизведения.
+    /// Индикатор поиска по середине окна содержимого `pane`, пока показывать ещё нечего. Рисуется вне прокрутки,
+    /// поэтому стоит на месте; с первыми результатами пропадает, чтобы не лежать поверх списка.
+    /// `alpha`: прозрачность слоя результатов при смене с главной.
+    pub(super) fn home_search_loading(&self, ui: &mut Ui, theme: &Theme, pane: Rect, alpha: f32) {
+        if alpha < 1.0 / 255.0 || !self.ctl.find.is_busy() || !self.ctl.find.results().is_empty() {
+            return;
+        }
+        // На вкладке неподключённого сервиса по середине стоит пояснение: индикатор лёг бы на него.
+        if let SearchScope::Only(kind) = self.ctl.find.scope()
+            && !self.ctl.find.has_source(kind)
+        {
+            return;
+        }
+        let area = Rect::from_center_size(pane.center(), Vec2::splat(SEARCH_INDICATOR_SIZE));
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.multiply_opacity(alpha);
+            loading_indicator(ui, theme, SEARCH_INDICATOR_SIZE);
+        });
+    }
+
+    /// Строки об ошибках и пустых источниках и ошибка воспроизведения.
     fn search_notes(&self, ui: &mut Ui, theme: &Theme) {
         let has_results = !self.ctl.find.results().is_empty();
         for (kind, status) in self.ctl.find.statuses() {
             let Some(note) = source_note(kind, status, has_results) else { continue };
             match note {
-                Note::Loading(text) => {
-                    ui.horizontal(|ui| {
-                        loading_indicator(ui, theme, SOURCE_INDICATOR_SIZE);
-                        ui.label(RichText::new(text).size(13.0).color(theme.palette.on_surface_variant));
-                    });
-                }
                 Note::Error(text) => error_banner(ui, theme, &text),
                 Note::Info(text) => {
                     ui.label(RichText::new(text).size(13.0).color(theme.palette.on_surface_variant));
@@ -182,7 +195,6 @@ impl McrateApp {
 fn source_note(kind: ProviderKind, status: &SourceStatus, has_results: bool) -> Option<Note> {
     let name = provider_label(kind);
     match status {
-        SourceStatus::Waiting | SourceStatus::Searching => Some(Note::Loading(format!("{name}: ищем…"))),
         SourceStatus::Failed(e) => Some(Note::Error(format!("{name}: поиск не удался: {e} (повторить: Enter в поле поиска)"))),
         SourceStatus::Unavailable(reason) => Some(Note::Error(format!("{name} недоступен: {reason}"))),
         // Когда не нашлось вообще ничего, об этом говорит пустое состояние.
@@ -191,7 +203,8 @@ fn source_note(kind: ProviderKind, status: &SourceStatus, has_results: bool) -> 
             let what = if kind == ProviderKind::SoundCloud { "полных треков" } else { "треков" };
             Some(Note::Info(format!("{name}: {what} не нашлось")))
         }
-        SourceStatus::Done(_) | SourceStatus::Idle => None,
+        // Идущий поиск показывает общий индикатор (`home_search_loading`), без подписей.
+        SourceStatus::Waiting | SourceStatus::Searching | SourceStatus::Done(_) | SourceStatus::Idle => None,
     }
 }
 
@@ -210,10 +223,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn busy_and_broken_sources_are_reported() {
+    fn broken_sources_are_reported_and_busy_ones_are_silent() {
         let sc = ProviderKind::SoundCloud;
-        assert!(matches!(source_note(sc, &SourceStatus::Waiting, true), Some(Note::Loading(_))));
-        assert!(matches!(source_note(sc, &SourceStatus::Searching, false), Some(Note::Loading(_))));
+        assert_eq!(source_note(sc, &SourceStatus::Waiting, true), None);
+        assert_eq!(source_note(sc, &SourceStatus::Searching, false), None);
         let failed = SourceStatus::Failed("нет сети".into());
         assert!(matches!(source_note(sc, &failed, true), Some(Note::Error(t)) if t.contains("SoundCloud") && t.contains("нет сети")));
         let off = SourceStatus::Unavailable("нет клиента".into());

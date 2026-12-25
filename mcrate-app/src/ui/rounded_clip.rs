@@ -1,5 +1,5 @@
-//! Скруглённая обрезка: у egui обрезка (clip rect) только прямоугольная, а списку в правой панели нужны скруглённые
-//! углы на самом срезе, чтобы строки и карточки, уходящие за край, не резались острым прямым углом.
+//! Скруглённая обрезка: у egui обрезка (clip rect) только прямоугольная, а окну содержимого и списку в правой панели
+//! нужны скруглённые углы на самом срезе, чтобы строки и карточки, уходящие за край, не резались острым прямым углом.
 //!
 //! Есть два способа, выбор по тому, что лежит за панелью (`Theme::flat_backdrop`):
 //! - Фон сплошной (Material 3 без Mica/Acrylic): поверх содержимого в каждом углу рисуется «заглушка» цвета фона,
@@ -12,7 +12,7 @@
 //!   площади внутри дуги: это сглаживание.
 
 use egui::epaint::shape_transform::adjust_colors;
-use egui::epaint::{ClippedShape, Mesh, Vertex, WHITE_UV};
+use egui::epaint::{ClippedShape, Mesh, PathShape, Vertex, WHITE_UV};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::{Color32, Pos2, Rect, Shape, Ui, pos2, vec2};
 
@@ -178,42 +178,95 @@ fn has_extent(rect: Rect) -> bool {
     rect.width() >= 0.0 && rect.height() >= 0.0
 }
 
-/// Режет фигуры слоя с номера `start` до конца, которые задевают углы: первый кусок остаётся на месте фигуры, остальные
-/// дописываются в конец слоя (в прежнем порядке фигур: куски не пересекаются, и порядок между ними не важен).
-fn split_at_corners(list: &mut PaintList, start: ShapeIdx, corners: &[Rect; 4], pieces: &[(Rect, f32)]) {
-    let visible = |shape: &ClippedShape| {
-        shape.transform_after_tessellation.mul_rect(shape.shape.visual_bounding_rect()).intersect(shape.clip_rect)
-    };
-    let touching: Vec<(usize, ClippedShape)> = list
-        .all_entries()
-        .enumerate()
-        .skip(start.0)
-        .filter(|(_, shape)| {
-            let bounds = visible(shape);
-            has_extent(bounds) && corners.iter().any(|corner| corner.intersects(bounds))
-        })
-        .map(|(idx, shape)| (idx, shape.clone()))
-        .collect();
-    for (idx, shape) in touching {
-        let bounds = visible(&shape);
-        let mut clips = pieces
-            .iter()
-            .filter(|(piece, _)| piece.intersects(bounds))
-            .map(|(piece, coverage)| (piece.intersect(shape.clip_rect), *coverage))
-            .filter(|(clip, _)| has_extent(*clip));
-        let Some((first, coverage)) = clips.next() else {
-            list.reset_shape(ShapeIdx(idx)); // от фигуры в скруглённый контур ничего не попало
-            continue;
-        };
-        list.mutate_shape(ShapeIdx(idx), |slot| {
-            slot.clip_rect = first;
-            slot.shape = faded(&shape.shape, coverage);
-        });
-        for (clip, coverage) in clips {
-            let added = list.add(clip, faded(&shape.shape, coverage));
-            // Копия должна сжиматься вместе с оригиналом (`press_content`).
-            list.mutate_shape(added, |slot| slot.transform_after_tessellation = shape.transform_after_tessellation);
+/// Где фигура видна на экране.
+fn visible(shape: &ClippedShape) -> Rect {
+    shape.transform_after_tessellation.mul_rect(shape.shape.visual_bounding_rect()).intersect(shape.clip_rect)
+}
+
+/// Делит фигуру на части и помечает те, что задевают углы. Ломаная без заливки (линии топографии) делится на участки:
+/// по общей рамке длинная линия «задевает» все углы, и её пришлось бы копировать сотни раз за кадр.
+fn corner_parts(shape: ClippedShape, corners: &[Rect; 4]) -> Vec<(ClippedShape, bool)> {
+    let touches = |rect: Rect| has_extent(rect) && corners.iter().any(|corner| corner.intersects(rect));
+    let path = match &shape.shape {
+        Shape::Path(path) if path.fill == Color32::TRANSPARENT && path.points.len() > 1 => path,
+        _ => {
+            let near = touches(visible(&shape));
+            return vec![(shape, near)];
         }
+    };
+    let mut points = path.points.clone();
+    if path.closed {
+        points.push(points[0]);
+    }
+    let near: Vec<bool> = points
+        .windows(2)
+        .map(|pair| {
+            let segment = Rect::from_two_pos(pair[0], pair[1]).expand(path.stroke.width);
+            touches(shape.transform_after_tessellation.mul_rect(segment).intersect(shape.clip_rect))
+        })
+        .collect();
+    if !near.contains(&true) {
+        return vec![(shape, false)];
+    }
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for end in 1..=near.len() {
+        if end == near.len() || near[end] != near[from] {
+            let line = PathShape::line(points[from..=end].to_vec(), path.stroke.clone());
+            let part = ClippedShape {
+                clip_rect: shape.clip_rect,
+                shape: Shape::Path(line),
+                transform_after_tessellation: shape.transform_after_tessellation,
+            };
+            parts.push((part, near[from]));
+            from = end;
+        }
+    }
+    parts
+}
+
+/// Копии фигуры по кускам скруглённого контура. Пусто, если в контур от неё ничего не попало.
+fn clipped_copies(shape: &ClippedShape, pieces: &[(Rect, f32)]) -> Vec<ClippedShape> {
+    let bounds = visible(shape);
+    pieces
+        .iter()
+        .filter(|(piece, _)| piece.intersects(bounds))
+        .map(|(piece, coverage)| (piece.intersect(shape.clip_rect), *coverage))
+        .filter(|(clip, _)| has_extent(*clip))
+        // Копия должна сжиматься вместе с оригиналом (`press_content`), поэтому преобразование то же.
+        .map(|(clip_rect, coverage)| ClippedShape {
+            clip_rect,
+            shape: faded(&shape.shape, coverage),
+            transform_after_tessellation: shape.transform_after_tessellation,
+        })
+        .collect()
+}
+
+/// Режет фигуры слоя с номера `start` до конца, которые задевают углы. Хвост слоя записывается заново в прежнем
+/// порядке: копии нельзя просто дописывать в конец, иначе фон экрана лёг бы поверх того, что нарисовано после него.
+fn split_at_corners(list: &mut PaintList, start: ShapeIdx, corners: &[Rect; 4], pieces: &[(Rect, f32)]) {
+    let tail: Vec<ClippedShape> = list.all_entries().skip(start.0).cloned().collect();
+    let slots = tail.len();
+    let mut result = Vec::with_capacity(slots);
+    for shape in tail {
+        for (part, near) in corner_parts(shape, corners) {
+            if near {
+                result.extend(clipped_copies(&part, pieces));
+            } else {
+                result.push(part);
+            }
+        }
+    }
+    let mut result = result.into_iter();
+    for idx in start.0..start.0 + slots {
+        match result.next() {
+            Some(shape) => list.mutate_shape(ShapeIdx(idx), |slot| *slot = shape),
+            None => list.reset_shape(ShapeIdx(idx)),
+        }
+    }
+    for shape in result {
+        let added = list.add(shape.clip_rect, shape.shape);
+        list.mutate_shape(added, |slot| slot.transform_after_tessellation = shape.transform_after_tessellation);
     }
 }
 
@@ -342,5 +395,26 @@ mod tests {
         // Две фигуры содержимого остались целыми, и к ним добавились четыре заглушки.
         assert_eq!(shapes.len(), 6, "режется или не рисуются заглушки");
         assert_eq!(shapes.iter().filter(|s| matches!(s.shape, Shape::Mesh(_))).count(), 4);
+    }
+
+    #[test]
+    fn splitting_keeps_the_drawing_order() {
+        let ctx = Context::default();
+        let glass = theme(Design::LiquidGlass);
+        let mut colors = Vec::new();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            rounded_clip(ui, &glass, RECT, 16.0, |ui| {
+                let painter = ui.painter().with_clip_rect(RECT);
+                painter.rect_filled(RECT, 0.0, Color32::RED); // фон
+                painter.rect_filled(Rect::from_center_size(RECT.center(), vec2(20.0, 20.0)), 0.0, Color32::BLUE); // поверх
+            });
+            let layer = ui.layer_id();
+            colors = ui.ctx().graphics_mut(|layers| {
+                let list = layers.entry(layer);
+                list.all_entries().map(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == Color32::BLUE)).collect()
+            });
+        });
+        output.textures_delta.clear();
+        assert_eq!(colors.iter().position(|&blue| blue), Some(colors.len() - 1), "фон не должен лечь поверх");
     }
 }

@@ -8,12 +8,14 @@ use egui::{Color32, Id, Pos2, Shape, Stroke, Ui, Vec2, pos2, vec2};
 /// Длительность превращения, с.
 const DURATION: f32 = 0.17;
 /// Скругление вершин в долях высоты паузы.
-const ROUNDING: f32 = 0.08;
+const ROUNDING: f32 = 0.13;
 /// Половина зазора между полосками паузы и доля пути, на которой он закрывается.
 const HALF_GAP: f32 = 0.09;
 const MERGED_AT: f32 = 0.75;
 /// Отрезков в скруглении одной вершины.
 const CORNER_STEPS: usize = 6;
+/// Точки контура ближе этого (доли высоты) считаются одной.
+const SAME_POINT: f32 = 0.002;
 
 /// Правая полоска и верхняя половина треугольника, по часовой стрелке. Треугольник записан до поворота на 90°:
 /// вершиной вниз.
@@ -46,7 +48,8 @@ fn outlines(p: f32) -> Vec<Vec<Vec2>> {
 }
 
 /// Выпуклый многоугольник со скруглёнными вершинами. Совпавшие вершины считаются одной.
-fn rounded(points: &[Vec2], radius: f32) -> Vec<Vec2> {
+/// Координаты в долях высоты значка: от этого зависит `SAME_POINT`.
+pub(super) fn rounded(points: &[Vec2], radius: f32) -> Vec<Vec2> {
     let mut unique: Vec<Vec2> = Vec::with_capacity(points.len());
     for &point in points {
         if unique.iter().all(|&other| (other - point).length() > radius * 0.25) {
@@ -66,6 +69,12 @@ fn rounded(points: &[Vec2], radius: f32) -> Vec<Vec2> {
             let t = step as f32 / CORNER_STEPS as f32;
             outline.push(start * ((1.0 - t) * (1.0 - t)) + corner * (2.0 * t * (1.0 - t)) + end * (t * t));
         }
+    }
+    // На короткой стороне срезы соседних вершин сходятся в её середине и дают двойную точку,
+    // а на отрезке нулевой длины сглаживание egui ломается.
+    outline.dedup_by(|a, b| (*a - *b).length() < SAME_POINT);
+    if outline.len() > 1 && (outline[0] - outline[outline.len() - 1]).length() < SAME_POINT {
+        outline.pop();
     }
     outline
 }
