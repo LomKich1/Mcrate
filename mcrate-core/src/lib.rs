@@ -87,6 +87,8 @@ pub struct Track {
     pub provider: ProviderKind, // откуда трек
     pub title: String,
     pub artists: Vec<String>, // Vec = список (динамический массив)
+    /// SoundCloud sometimes fills `artists` with the uploader username when artist metadata is absent.
+    pub artist_is_uploader: bool,
     pub duration_secs: u32,   // длительность в секундах, u32 = целое без знака
     /// Адрес картинки обложки (http/https) у онлайн-треков; `None`, если сервис её не дал.
     /// У своих файлов всегда `None`: их обложка лежит внутри файла (или рядом с ним), см. `mcrate_providers::covers`.
@@ -126,6 +128,7 @@ impl Default for Track {
             provider: ProviderKind::Local,
             title: String::new(),
             artists: Vec::new(),
+            artist_is_uploader: false,
             duration_secs: 0,
             cover_url: None,
             artist_refs: Vec::new(),

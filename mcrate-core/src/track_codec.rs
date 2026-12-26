@@ -5,9 +5,10 @@
 //! `исполнители` (через символ 0x1F) и необязательное `адрес обложки`. Шестое поле пишется, только если
 //! обложка есть: строки без неё остались такими же, как до появления обложек, и старые файлы читаются как есть.
 //!
-//! Седьмое поле, `сведения`, пишется, только если у трека есть авторы со ссылками, альбом или жанры (тогда шестое
-//! поле пишется всегда, пусть и пустое). Без сведений строка выглядит как раньше. В поле записи через 0x1F, а части
-//! записи через 0x1E: `a` (сервис, id автора или пусто, имя), `b` (сервис, id, название, `album`|`playlist`), `g` (жанр).
+//! Седьмое поле, `сведения`, пишется, если у трека есть авторы со ссылками, альбом, жанры или отметка об источнике
+//! имени артиста (тогда шестое поле пишется всегда, пусть и пустое). Без сведений строка выглядит как раньше.
+//! В поле записи через 0x1F, а части записи через 0x1E: `a` (сервис, id автора или пусто, имя), `b` (сервис, id,
+//! название, `album`|`playlist`), `g` (жанр), `u` (артист взят из имени загрузившего), `v` (артист взят из метаданных сервиса).
 //! Запись неизвестного вида или повреждённая пропускается, остальные читаются: так в формат можно добавлять виды записей,
 //! не ломая чтение. Сборка, которая о седьмом поле не знает, такую строку не прочтёт (пропустит как повреждённую).
 //! Табуляция, перевод строки, обратная косая, 0x1F и 0x1E внутри текста экранируются (`\t`, `\n`, `\r`, `\\`, `\u`, `\s`). Нечитаемая строка даёт `None`: вызывающий её пропускает,
@@ -35,10 +36,13 @@ pub(crate) fn encode_track(t: &Track) -> String {
     }
 }
 
-/// Поле сведений: авторы со ссылками, альбом, жанры. Пустая строка, если писать нечего.
+/// Поле сведений: авторы со ссылками, альбом, жанры и надёжность имени исполнителя.
 fn encode_meta(t: &Track) -> String {
     let join = |parts: &[&str]| parts.iter().map(|p| escape(p)).collect::<Vec<_>>().join(&PART_SEP.to_string());
     let mut records: Vec<String> = Vec::new();
+    if t.provider == ProviderKind::SoundCloud {
+        records.push(join(&[if t.artist_is_uploader { "u" } else { "v" }]));
+    }
     for a in t.artist_refs.iter().filter(|a| !a.name.is_empty()) {
         records.push(join(&["a", a.provider.key(), a.id.as_deref().unwrap_or(""), &a.name]));
     }
@@ -76,6 +80,8 @@ fn decode_meta(field: &str, track: &mut Track) {
                     track.genres.push(genre.to_owned());
                 }
             }
+            Some("u") => track.artist_is_uploader = true,
+            Some("v") => track.artist_is_uploader = false,
             _ => {} // запись вида, которого эта сборка не знает
         }
     }
@@ -95,7 +101,17 @@ pub(crate) fn decode_track(line: &str) -> Option<Track> {
         return None;
     }
     let artists = if artists_field.is_empty() { Vec::new() } else { artists_field.split(ARTIST_SEP).map(unescape).collect() };
-    let mut track = Track { id, provider, title, artists, duration_secs, cover_url, ..Default::default() };
+    let mut track = Track {
+        id,
+        provider,
+        title,
+        artists,
+        duration_secs,
+        cover_url,
+        // Old SoundCloud history rows did not record whether this name came from the uploader.
+        artist_is_uploader: provider == ProviderKind::SoundCloud,
+        ..Default::default()
+    };
     if let Some(field) = meta_field {
         decode_meta(field, &mut track);
     }
@@ -256,7 +272,16 @@ pub(crate) mod tests {
         let t = rich("m1");
         let back = decode_track(&encode_track(&t)).unwrap();
         assert_eq!((back.artist_refs, back.album, back.genres), (t.artist_refs, t.album, t.genres));
+        assert!(!back.artist_is_uploader, "пометка verified должна пережить запись");
         assert_eq!(back.cover_url, None, "пустое шестое поле остаётся «без обложки»");
+    }
+
+    #[test]
+    fn uploader_artist_flag_roundtrips() {
+        let mut t = track("uploader", ProviderKind::SoundCloud);
+        t.artist_is_uploader = true;
+        let back = decode_track(&encode_track(&t)).unwrap();
+        assert!(back.artist_is_uploader);
     }
 
     #[test]
@@ -291,6 +316,7 @@ pub(crate) mod tests {
         for old in ["soundcloud\t247\t123456\tГруппа крови\tКино", "soundcloud\t247\t123456\tГруппа крови\tКино\thttps://x/a.jpg"] {
             let t = decode_track(old).unwrap();
             assert!(t.artist_refs.is_empty() && t.album.is_none() && t.genres.is_empty());
+            assert!(t.artist_is_uploader, "старые SoundCloud-записи не содержат сведений о происхождении артиста");
         }
     }
 

@@ -8,6 +8,7 @@ rust-version = "1.95" # минимум для eframe 0.37 и egui_glass 0.2 (car
 mcrate-core = { version = "0.1.0", path = "../mcrate-core" }
 mcrate-audio = { path = "../mcrate-audio" }
 mcrate-providers = { path = "../mcrate-providers" }
+mcrate-lyrics = { path = "../mcrate-lyrics" }
 
 # UI: egui поверх wgpu (GPU). persistence = сохранение настроек оформления в файл.
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu", "persistence", "wayland", "x11"] }

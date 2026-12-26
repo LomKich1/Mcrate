@@ -21,7 +21,7 @@ use super::widgets::{
 };
 use super::window_layout::HANDLE_HIT;
 use crate::app::{McrateApp, View};
-use crate::controller::provider_label;
+use crate::controller::{Controller, LyricsStatus, provider_label};
 use crate::icons::Icon;
 use crate::theme::{Surface, Theme, with_alpha};
 
@@ -380,37 +380,107 @@ impl McrateApp {
         }
     }
 
-    /// Область текста. Как и область трека, без собственной поверхности.
-    fn lyrics_panel(&self, ui: &mut Ui, theme: &Theme, track: Option<&mcrate_core::Track>) {
+    /// Область текста. Сетевые запросы и выбор лучшего источника обслуживает Controller.
+    fn lyrics_panel(&mut self, ui: &mut Ui, theme: &Theme, track: Option<&mcrate_core::Track>) {
         let p = &theme.palette;
-        {
-            ui.set_min_size(ui.available_size());
+        ui.set_min_size(ui.available_size());
+
+        ui.horizontal(|ui| {
             ui.label(RichText::new("Текст трека").size(18.0).strong());
-            ui.add_space(8.0);
-            wheel_scroll_area(ui, "np_lyrics", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
-                area.show(ui, |ui| {
-                    autoscroll::apply_to_area(ui);
-                    if let Some(track) = track {
-                        ui.add_space(18.0);
-                        ui.label(RichText::new(&track.title).size(15.0).strong());
-                        ui.label(RichText::new(artists_text(track)).size(12.5).color(p.on_surface_variant));
-                        ui.add_space(32.0);
-                    }
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(24.0);
-                        let (icon_rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-                        crate::icons::paint(theme, ui.painter(), Icon::Note, icon_rect.center(), 38.0, p.on_surface_variant);
-                        ui.add_space(14.0);
-                        ui.label(RichText::new("Текст пока недоступен").size(16.0).strong());
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("В текущем бэкенде ещё нет источника и API для получения текстов песен.")
-                                .size(13.0)
-                                .color(p.on_surface_variant),
-                        );
+        });
+
+        let lyrics = self.ctl.lyrics().cloned();
+        let status = self.ctl.lyrics_status().clone();
+        let startup_error = self.ctl.lyrics_startup_error().map(str::to_owned);
+        let track_identity = track.map(|track| format!("{:?}:{}", track.provider, track.id)).unwrap_or_default();
+        ui.add_space(8.0);
+        if let Some(track) = track {
+            ui.label(RichText::new(&track.title).size(15.0).strong());
+            ui.label(RichText::new(artists_text(track)).size(12.5).color(p.on_surface_variant));
+            ui.add_space(14.0);
+        }
+
+        match (&status, lyrics.as_ref()) {
+            (LyricsStatus::Loading, _) => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(36.0);
+                    ui.spinner();
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Ищем текст…").size(14.0).color(p.on_surface_variant));
+                });
+            }
+            (LyricsStatus::Loaded, Some(lyrics)) if lyrics.instrumental => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(RichText::new("Инструментальная композиция").size(15.0).strong());
+                });
+            }
+            (LyricsStatus::Loaded, Some(lyrics)) => {
+                if let Some(synced) = lyrics.synced.as_deref() {
+                    let parsed_id = ui.make_persistent_id(("np-lyrics-parsed", lyrics.source.key(), &lyrics.title, &track_identity, synced));
+                    let timed_lines = ui.ctx().data_mut(|data| data.get_temp::<Vec<mcrate_lyrics::TimedLyricLine>>(parsed_id));
+                    let timed_lines = timed_lines.unwrap_or_else(|| {
+                        let parsed = mcrate_lyrics::parse_lrc(synced);
+                        ui.ctx().data_mut(|data| data.insert_temp(parsed_id, parsed.clone()));
+                        parsed
                     });
-                })
-            });
+                    if !timed_lines.is_empty() {
+                        paint_synced_lyrics(
+                            ui,
+                            theme,
+                            &timed_lines,
+                            self.ctl.position().as_millis().min(u64::MAX as u128) as u64,
+                            theme.settings.reduce_motion,
+                            lyrics.source.key(),
+                            &lyrics.title,
+                            &track_identity,
+                        );
+                    } else if let Some(text) = lyrics.text(mcrate_lyrics::LyricsTextKind::Plain) {
+                        ui.label(RichText::new(text).size(14.0));
+                    } else {
+                        ui.label(RichText::new("Источник вернул пустой текст.").color(p.on_surface_variant));
+                    }
+                } else if let Some(text) = lyrics.text(mcrate_lyrics::LyricsTextKind::Plain) {
+                    wheel_scroll_area(ui, "np_lyrics_plain", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
+                        area.show(ui, |ui| ui.label(RichText::new(text).size(14.0)))
+                    });
+                } else {
+                    ui.label(RichText::new("Источник вернул пустой текст.").color(p.on_surface_variant));
+                }
+            }
+            (LyricsStatus::NotFound, _) => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(RichText::new("Текст не найден").size(15.0).strong());
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Проверены NetEase Cloud Music и LRCLIB.").size(13.0).color(p.on_surface_variant));
+                });
+            }
+            (LyricsStatus::MissingMetadata, _) => {
+                ui.label(RichText::new("Для поиска нужны название трека и исполнитель.").size(13.0).color(p.on_surface_variant));
+            }
+            (LyricsStatus::Unavailable, _) => {
+                let message = startup_error.as_deref().unwrap_or("Нет доступных источников текстов.");
+                ui.label(RichText::new(message).size(13.0).color(p.on_surface_variant));
+            }
+            (LyricsStatus::Error(message), _) => {
+                ui.label(RichText::new(format!("Не удалось загрузить текст: {message}")).size(13.0).color(p.on_surface_variant));
+            }
+            (LyricsStatus::Idle, _) => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    if track.is_some() {
+                        ui.label(RichText::new("Подготовка поиска текста…").size(13.0).color(p.on_surface_variant));
+                    } else {
+                        ui.label(RichText::new("Сейчас ничего не играет").size(15.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Запусти трек, чтобы найти его текст.").size(13.0).color(p.on_surface_variant));
+                    }
+                });
+            }
+            (LyricsStatus::Loaded, None) => {
+                ui.label(RichText::new("Текст не получен.").size(13.0).color(p.on_surface_variant));
+            }
         }
     }
 
@@ -614,6 +684,75 @@ mod tests {
             assert!(l.left.width() <= 1100.0 && l.left.width() >= LEFT_MIN);
             assert!((l.lyrics.width() - reference.width()).abs() < 0.01);
         }
+    }
+}
+
+/// Рисует LRC-строки вокруг текущей позиции. Индекс активной строки следует за аудиопозицией,
+/// а визуальная позиция пружинно догоняет его, создавая плавную построчную прокрутку.
+fn paint_synced_lyrics(
+    ui: &mut Ui,
+    theme: &Theme,
+    lines: &[mcrate_lyrics::TimedLyricLine],
+    position_ms: u64,
+    reduce_motion: bool,
+    source_key: &str,
+    title: &str,
+    track_identity: &str,
+) {
+    if lines.is_empty() {
+        return;
+    }
+
+    let active = lines.partition_point(|line| line.timestamp_ms <= position_ms).saturating_sub(1);
+    let target = active as f32;
+    let animation_id = ui.make_persistent_id(("np-lyrics-active-line", source_key, title, track_identity));
+    let mut animated = ui.ctx().data_mut(|data| data.get_temp::<f32>(animation_id)).unwrap_or(target);
+    if reduce_motion {
+        animated = target;
+    } else {
+        let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.064);
+        let blend = 1.0 - (-dt * 13.0).exp();
+        animated += (target - animated) * blend;
+        if (target - animated).abs() > 0.01 {
+            ui.ctx().request_repaint();
+        } else {
+            animated = target;
+        }
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(animation_id, animated));
+
+    let available = ui.available_rect_before_wrap();
+    let height = available.height().clamp(260.0, 900.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(available.width(), height), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let pitch = 58.0;
+    let radius = ((rect.height() / pitch * 0.5).ceil() as isize + 1).clamp(2, 8);
+    let center = animated.round() as isize;
+    let first = (center - radius).max(0) as usize;
+    let last = (center + radius).min(lines.len() as isize - 1).max(0) as usize;
+
+    for index in first..=last {
+        let distance = index as f32 - animated;
+        let absolute = distance.abs();
+        let y = rect.center().y + distance * pitch;
+        if y < rect.top() - pitch || y > rect.bottom() + pitch {
+            continue;
+        }
+        let color = if absolute < 0.42 {
+            theme.palette.on_surface
+        } else {
+            let alpha = (205.0 - absolute * 43.0).clamp(38.0, 190.0) as u8;
+            with_alpha(theme.palette.on_surface_variant, alpha)
+        };
+        let size = if absolute < 0.42 { 19.0 } else { (17.0 - absolute * 0.35).clamp(14.0, 16.5) };
+        let galley = painter.layout_no_wrap(
+            lines[index].text.clone(),
+            FontId::proportional(size),
+            color,
+        );
+        let x = rect.center().x - galley.size().x * 0.5;
+        let top = y - galley.size().y * 0.5;
+        painter.galley(pos2(x, top), galley, color);
     }
 }
 

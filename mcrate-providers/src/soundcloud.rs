@@ -967,11 +967,14 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
     }
     let id = item["id"].as_u64()?.to_string(); // `?` = если поля нет, сразу вернуть None
     let title = item["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("(без названия)");
-    // Исполнитель: сначала поле «artist» из метаданных, иначе имя того, кто залил трек
-    let artist = item["publisher_metadata"]["artist"]
+    // Исполнитель: сначала поле «artist» из метаданных. Имя загрузившего используем только
+    // как отображаемую замену и отдельно помечаем, что это не подтверждённый артист.
+    let metadata_artist = item["publisher_metadata"]["artist"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let artist_is_uploader = metadata_artist.is_none();
+    let artist = metadata_artist
         .or_else(|| item["user"]["username"].as_str().map(str::trim).filter(|s| !s.is_empty()));
     let transcodings = parse_transcodings(item);
     if transcodings.is_empty() {
@@ -982,6 +985,7 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
         provider: ProviderKind::SoundCloud,
         title: title.to_string(),
         artists: artist.map(|a| vec![a.to_string()]).unwrap_or_default(),
+        artist_is_uploader,
         duration_secs: (item["duration"].as_u64().unwrap_or(0) / 1000) as u32, // в JSON миллисекунды
         cover_url: parse_cover_url(item),
         artist_refs: parse_artist_refs(item, artist),
@@ -1269,6 +1273,7 @@ mod tests {
         assert_eq!(track.id, "123456");
         assert_eq!(track.title, "Группа крови"); // пробелы по краям убраны
         assert_eq!(track.artists, vec!["Кино".to_string()]); // artist из метаданных важнее имени загрузившего
+        assert!(!track.artist_is_uploader);
         assert_eq!(track.duration_secs, 247);
         assert_eq!(track.provider, ProviderKind::SoundCloud);
         assert_eq!(cached.authorization, "auth-token");
@@ -1345,6 +1350,7 @@ mod tests {
         item["publisher_metadata"] = Value::Null;
         let (track, _) = parse_item(&item).unwrap();
         assert_eq!(track.artists, vec!["Кино (залил Вася)".to_string()]);
+        assert!(track.artist_is_uploader);
     }
 
     #[test]
