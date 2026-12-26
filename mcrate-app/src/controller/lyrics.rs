@@ -1,15 +1,15 @@
 //! Application-side bridge to the independent `mcrate-lyrics` engine.
 //!
 //! Network requests are spawned on the Controller runtime. The UI only reads the
-//! resulting state; the engine queries both configured providers automatically.
+//! resulting state; the engine queries all configured providers automatically.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 
 use mcrate_core::{AlbumKind, ProviderKind, Track};
 use mcrate_lyrics::{
-    Lyrics, LyricsEngine, LyricsEngineConfig, LyricsError, LyricsQuery,
-    LrclibProvider, NetEaseProvider,
+    Lyrics, LyricsEngine, LyricsEngineConfig, LyricsError, LyricsQuery, TimedLyricLine,
+    GeniusProvider, KugouProvider, LrclibProvider, NetEaseProvider,
 };
 use tokio::runtime::{Handle, Runtime};
 
@@ -65,6 +65,8 @@ pub(super) struct LyricsState {
     current_track: Option<TrackKey>,
     requested: Option<RequestKey>,
     lyrics: Option<Lyrics>,
+    /// Разобранные строки текущего текста: разбор один раз по приходу ответа, а не каждый кадр.
+    timed: Vec<TimedLyricLine>,
     status: LyricsStatus,
     tx: mpsc::Sender<LyricsCompleted>,
     rx: mpsc::Receiver<LyricsCompleted>,
@@ -88,6 +90,15 @@ impl LyricsState {
             Err(error) => startup_errors.push(format!("NetEase: {error}")),
         }
 
+        match KugouProvider::new() {
+            Ok(provider) => providers.push(Arc::new(provider)),
+            Err(error) => startup_errors.push(format!("Kugou: {error}")),
+        }
+        match GeniusProvider::new() {
+            Ok(provider) => providers.push(Arc::new(provider)),
+            Err(error) => startup_errors.push(format!("Genius: {error}")),
+        }
+
         let engine = Arc::new(LyricsEngine::new(LyricsEngineConfig::default(), providers));
         let (tx, rx) = mpsc::channel();
 
@@ -96,6 +107,7 @@ impl LyricsState {
             current_track: None,
             requested: None,
             lyrics: None,
+            timed: Vec::new(),
             status: LyricsStatus::Idle,
             tx,
             rx,
@@ -106,6 +118,10 @@ impl LyricsState {
 
     pub(super) fn lyrics(&self) -> Option<&Lyrics> {
         self.lyrics.as_ref()
+    }
+
+    pub(super) fn timed_lines(&self) -> &[TimedLyricLine] {
+        if self.lyrics.is_some() { &self.timed } else { &[] }
     }
 
     pub(super) fn status(&self) -> &LyricsStatus {
@@ -164,7 +180,7 @@ impl LyricsState {
         let key = request_key;
         self.status = LyricsStatus::Loading;
         self.log(format!(
-            "Поиск в NetEase Cloud Music и LRCLIB: «{}» — {} (длительность: {} с)",
+            "Поиск в LRCLIB, NetEase, Kugou и Genius: «{}» — {} (длительность: {} с)",
             query.title,
             if query.artist_is_uploader || query.artist.is_empty() { "исполнитель будет определён по названию" } else { query.artist.as_str() },
             query.duration_secs.map(|value| value.to_string()).unwrap_or_else(|| "неизвестна".into()),
@@ -180,6 +196,8 @@ impl LyricsState {
             if self.requested.as_ref() != Some(&completed.key) {
                 continue;
             }
+            let synced = completed.result.as_ref().ok().and_then(Option::as_ref).and_then(|l| l.synced.as_deref());
+            self.timed = synced.map(mcrate_lyrics::parse_lrc).unwrap_or_default();
             match completed.result {
                 Ok(Some(lyrics)) if lyrics.has_text() => {
                     let plain_chars = lyrics.plain.as_deref().map(|value| value.chars().count()).unwrap_or(0);
@@ -194,12 +212,12 @@ impl LyricsState {
                     self.status = LyricsStatus::Loaded;
                 }
                 Ok(None) => {
-                    self.log("В NetEase Cloud Music и LRCLIB совпадений нет".into());
+                    self.log("Ни в одном источнике совпадений нет".into());
                     self.lyrics = None;
                     self.status = LyricsStatus::NotFound;
                 }
                 Err(error) => {
-                    self.log(format!("Оба источника не смогли загрузить текст: {error}"));
+                    self.log(format!("Не удалось загрузить текст: {error}"));
                     self.lyrics = None;
                     self.status = LyricsStatus::Error(error);
                 }

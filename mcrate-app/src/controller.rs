@@ -614,6 +614,11 @@ impl Controller {
         self.lyrics_state.lyrics()
     }
 
+    /// Строки синхронного текста; пусто, если его нет.
+    pub(crate) fn lyrics_lines(&self) -> &[mcrate_lyrics::TimedLyricLine] {
+        self.lyrics_state.timed_lines()
+    }
+
     pub(crate) fn lyrics_status(&self) -> &LyricsStatus {
         self.lyrics_state.status()
     }

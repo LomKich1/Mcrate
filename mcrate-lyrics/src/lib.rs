@@ -1,23 +1,19 @@
-//! Independent lyrics engine for Mcrate.
+//! Независимый движок текстов песен.
 //!
-//! The crate owns provider integrations, source selection, result normalization and caching.
-//! UI code should depend on this public API only; it must not make provider HTTP requests.
+//! Путь запроса: `title` разбирает название трека в гипотезы «название + исполнитель»,
+//! `providers` ищут по ним кандидатов, `matching` оценивает, `engine` выбирает лучший,
+//! `lrc` разбирает синхронный текст. HTTP-запросы делает только этот крейт.
 
 mod engine;
+mod lrc;
+mod matching;
 mod model;
 mod providers;
+mod title;
 
-pub use engine::{LyricsEngine, LyricsEngineConfig, LyricsError, LyricsProvider};
+pub use engine::{LyricsEngine, LyricsEngineConfig, LyricsProvider};
+pub use lrc::{parse_lrc, TimedLyricLine};
 pub use model::{
-    parse_lrc, Lyrics, LyricsMatch, LyricsQuery, LyricsSource, LyricsSourceInfo, LyricsTextKind,
-    TimedLyricLine,
+    Lyrics, LyricsCandidate, LyricsError, LyricsQuery, LyricsSource, LyricsTextKind, SearchTerm,
 };
-pub use providers::{LrclibProvider, NetEaseProvider};
-
-/// Built-in sources in their default lookup order.
-pub fn built_in_sources() -> Vec<LyricsSourceInfo> {
-    vec![
-        LyricsSourceInfo::new(LyricsSource::NetEase, "NetEase Cloud Music", "https://music.163.com", true, true),
-        LyricsSourceInfo::new(LyricsSource::Lrclib, "LRCLIB", "https://lrclib.net", true, true),
-    ]
-}
+pub use providers::{GeniusProvider, KugouProvider, LrclibProvider, NetEaseProvider};

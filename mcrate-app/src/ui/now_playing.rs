@@ -21,6 +21,7 @@ use super::widgets::{
 };
 use super::window_layout::HANDLE_HIT;
 use crate::app::{McrateApp, View};
+use super::lyrics_scroll::{LyricsScroll, lyrics_scroll};
 use crate::controller::{Controller, LyricsStatus, provider_label};
 use crate::icons::Icon;
 use crate::theme::{Surface, Theme, with_alpha};
@@ -416,30 +417,17 @@ impl McrateApp {
                 });
             }
             (LyricsStatus::Loaded, Some(lyrics)) => {
-                if let Some(synced) = lyrics.synced.as_deref() {
-                    let parsed_id = ui.make_persistent_id(("np-lyrics-parsed", lyrics.source.key(), &lyrics.title, &track_identity, synced));
-                    let timed_lines = ui.ctx().data_mut(|data| data.get_temp::<Vec<mcrate_lyrics::TimedLyricLine>>(parsed_id));
-                    let timed_lines = timed_lines.unwrap_or_else(|| {
-                        let parsed = mcrate_lyrics::parse_lrc(synced);
-                        ui.ctx().data_mut(|data| data.insert_temp(parsed_id, parsed.clone()));
-                        parsed
-                    });
-                    if !timed_lines.is_empty() {
-                        paint_synced_lyrics(
-                            ui,
-                            theme,
-                            &timed_lines,
-                            self.ctl.position().as_millis().min(u64::MAX as u128) as u64,
-                            theme.settings.reduce_motion,
-                            lyrics.source.key(),
-                            &lyrics.title,
-                            &track_identity,
-                        );
-                    } else if let Some(text) = lyrics.text(mcrate_lyrics::LyricsTextKind::Plain) {
-                        ui.label(RichText::new(text).size(14.0));
-                    } else {
-                        ui.label(RichText::new("Источник вернул пустой текст.").color(p.on_surface_variant));
-                    }
+                let timed = self.ctl.lyrics_lines();
+                if !timed.is_empty() {
+                    let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+                    let view = LyricsScroll {
+                        id: Id::unique(("np_lyrics_scroll", &track_identity)),
+                        lines: timed,
+                        position_ms: self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64,
+                        font_size: NP_LYRIC_SIZE,
+                        anchor: rect.height() * NP_LYRIC_ANCHOR,
+                    };
+                    lyrics_scroll(ui, theme, rect, view);
                 } else if let Some(text) = lyrics.text(mcrate_lyrics::LyricsTextKind::Plain) {
                     wheel_scroll_area(ui, "np_lyrics_plain", ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
                         area.show(ui, |ui| ui.label(RichText::new(text).size(14.0)))
@@ -453,7 +441,7 @@ impl McrateApp {
                     ui.add_space(28.0);
                     ui.label(RichText::new("Текст не найден").size(15.0).strong());
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Проверены NetEase Cloud Music и LRCLIB.").size(13.0).color(p.on_surface_variant));
+                    ui.label(RichText::new("Проверены все подключённые источники.").size(13.0).color(p.on_surface_variant));
                 });
             }
             (LyricsStatus::MissingMetadata, _) => {
@@ -687,75 +675,6 @@ mod tests {
     }
 }
 
-/// Рисует LRC-строки вокруг текущей позиции. Индекс активной строки следует за аудиопозицией,
-/// а визуальная позиция пружинно догоняет его, создавая плавную построчную прокрутку.
-fn paint_synced_lyrics(
-    ui: &mut Ui,
-    theme: &Theme,
-    lines: &[mcrate_lyrics::TimedLyricLine],
-    position_ms: u64,
-    reduce_motion: bool,
-    source_key: &str,
-    title: &str,
-    track_identity: &str,
-) {
-    if lines.is_empty() {
-        return;
-    }
-
-    let active = lines.partition_point(|line| line.timestamp_ms <= position_ms).saturating_sub(1);
-    let target = active as f32;
-    let animation_id = ui.make_persistent_id(("np-lyrics-active-line", source_key, title, track_identity));
-    let mut animated = ui.ctx().data_mut(|data| data.get_temp::<f32>(animation_id)).unwrap_or(target);
-    if reduce_motion {
-        animated = target;
-    } else {
-        let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.064);
-        let blend = 1.0 - (-dt * 13.0).exp();
-        animated += (target - animated) * blend;
-        if (target - animated).abs() > 0.01 {
-            ui.ctx().request_repaint();
-        } else {
-            animated = target;
-        }
-    }
-    ui.ctx().data_mut(|data| data.insert_temp(animation_id, animated));
-
-    let available = ui.available_rect_before_wrap();
-    let height = available.height().clamp(260.0, 900.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(available.width(), height), Sense::hover());
-    let painter = ui.painter().with_clip_rect(rect);
-    let pitch = 58.0;
-    let radius = ((rect.height() / pitch * 0.5).ceil() as isize + 1).clamp(2, 8);
-    let center = animated.round() as isize;
-    let first = (center - radius).max(0) as usize;
-    let last = (center + radius).min(lines.len() as isize - 1).max(0) as usize;
-
-    for index in first..=last {
-        let distance = index as f32 - animated;
-        let absolute = distance.abs();
-        let y = rect.center().y + distance * pitch;
-        if y < rect.top() - pitch || y > rect.bottom() + pitch {
-            continue;
-        }
-        let color = if absolute < 0.42 {
-            theme.palette.on_surface
-        } else {
-            let alpha = (205.0 - absolute * 43.0).clamp(38.0, 190.0) as u8;
-            with_alpha(theme.palette.on_surface_variant, alpha)
-        };
-        let size = if absolute < 0.42 { 19.0 } else { (17.0 - absolute * 0.35).clamp(14.0, 16.5) };
-        let galley = painter.layout_no_wrap(
-            lines[index].text.clone(),
-            FontId::proportional(size),
-            color,
-        );
-        let x = rect.center().x - galley.size().x * 0.5;
-        let top = y - galley.size().y * 0.5;
-        painter.galley(pos2(x, top), galley, color);
-    }
-}
-
 /// Название трека. Оно ведёт на экран альбома (у трека без альбома: на его сингл), с подчёркиванием и рукой при наведении.
 /// Выравнивание задаёт раскладка вызывающего: по центру на экране «Сейчас играет», от левого края в правой панели.
 pub(super) fn np_title(ui: &mut Ui, track: &mcrate_core::Track, size: f32) {
@@ -801,6 +720,10 @@ fn row_underlines(origin: Pos2, galley: &egui::Galley) -> Vec<[Pos2; 2]> {
         .collect()
 }
 
+/// Размер активной строки текста песни.
+const NP_LYRIC_SIZE: f32 = 28.0;
+/// Где по высоте панели стоит текущая фраза (доля от верха), как в образце.
+const NP_LYRIC_ANCHOR: f32 = 0.15;
 /// Размер шрифта строки авторов на экране «Сейчас играет».
 const NP_ARTIST_SIZE: f32 = 15.0;
 

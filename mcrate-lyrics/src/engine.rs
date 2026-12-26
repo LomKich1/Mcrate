@@ -1,190 +1,242 @@
-use std::collections::HashMap;
-use std::fmt;
-use std::sync::{Arc, RwLock};
+//! Выбор лучшего текста среди всех источников и кэш.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use futures_util::future::join_all;
 
-use crate::{Lyrics, LyricsMatch, LyricsQuery, LyricsSource};
+use crate::matching::{score, TrackTiming};
+use crate::title::{is_tempo_changed, search_terms};
+use crate::{parse_lrc, Lyrics, LyricsCandidate, LyricsError, LyricsQuery, LyricsSource, SearchTerm};
 
-#[derive(Debug)]
-pub enum LyricsError {
-    Network(String),
-    Http { status: u16, message: String },
-    Parse(String),
-    UnsupportedSource(LyricsSource),
-    NoSourcesEnabled,
-}
+/// При такой оценке остальные гипотезы уже не проверяются.
+const CONFIDENT_SCORE: f32 = 0.93;
+/// Синхронный текст предпочитается, если его оценка уступает лучшей не больше чем на это.
+const SYNCED_MARGIN: f32 = 0.08;
+/// Сколько лучших кандидатов источника пробовать, пока не найдётся текст.
+const MAX_FETCHES: usize = 3;
+/// Расхождение длительности, после которого метки времени считаются чужими, с.
+const MAX_SYNC_DELTA_SECS: u32 = 6;
 
-impl fmt::Display for LyricsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Network(message) => write!(f, "lyrics network error: {message}"),
-            Self::Http { status, message } => write!(f, "lyrics provider returned HTTP {status}: {message}"),
-            Self::Parse(message) => write!(f, "lyrics response parse error: {message}"),
-            Self::UnsupportedSource(source) => write!(f, "lyrics source {:?} is not available", source),
-            Self::NoSourcesEnabled => write!(f, "no lyrics sources are enabled"),
-        }
-    }
-}
-
-impl std::error::Error for LyricsError {}
-
-/// Adapter contract implemented by every lyrics service.
+/// Контракт источника: только сеть и разбор ответа, без выбора совпадения.
 #[async_trait]
 pub trait LyricsProvider: Send + Sync {
     fn source(&self) -> LyricsSource;
-    async fn search(&self, query: &LyricsQuery) -> Result<Vec<LyricsMatch>, LyricsError>;
-    async fn fetch(&self, query: &LyricsQuery) -> Result<Option<Lyrics>, LyricsError>;
-    async fn fetch_match(&self, _provider_id: &str) -> Result<Option<Lyrics>, LyricsError> {
-        Ok(None)
+    /// Бывает ли у источника синхронный текст. Если нет, хватает первого найденного.
+    fn has_synced(&self) -> bool {
+        true
     }
+    async fn search(&self, term: &SearchTerm) -> Result<Vec<LyricsCandidate>, LyricsError>;
+    async fn fetch(&self, candidate: &LyricsCandidate) -> Result<Option<Lyrics>, LyricsError>;
 }
 
 #[derive(Debug, Clone)]
 pub struct LyricsEngineConfig {
-    /// Source priority for automatic lookup. Only listed sources are queried.
+    /// Приоритет источников при равных оценках.
     pub source_order: Vec<LyricsSource>,
-    /// Maximum in-memory cached results. Zero disables cache writes.
+    /// Размер кэша в памяти; ноль отключает его.
     pub cache_capacity: usize,
 }
 
 impl Default for LyricsEngineConfig {
     fn default() -> Self {
         Self {
-            source_order: vec![LyricsSource::NetEase, LyricsSource::Lrclib],
+            source_order: vec![
+                LyricsSource::Lrclib,
+                LyricsSource::NetEase,
+                LyricsSource::Kugou,
+                LyricsSource::Genius,
+            ],
             cache_capacity: 128,
         }
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct CacheKey {
-    source: LyricsSource,
-    query: LyricsQuery,
+struct Scored {
+    score: f32,
+    lyrics: Lyrics,
 }
 
-/// Provider-agnostic lyrics engine. It does not depend on egui or application state.
 pub struct LyricsEngine {
-    providers: HashMap<LyricsSource, Arc<dyn LyricsProvider>>,
-    config: LyricsEngineConfig,
-    cache: RwLock<HashMap<CacheKey, Lyrics>>,
+    providers: Vec<Arc<dyn LyricsProvider>>,
+    cache_capacity: usize,
+    /// Новые записи в конце, вытесняется самая давно использованная.
+    cache: Mutex<VecDeque<(LyricsQuery, Lyrics)>>,
 }
 
 impl LyricsEngine {
     pub fn new(config: LyricsEngineConfig, providers: Vec<Arc<dyn LyricsProvider>>) -> Self {
-        let providers = providers.into_iter().map(|p| (p.source(), p)).collect();
-        Self { providers, config, cache: RwLock::new(HashMap::new()) }
+        let providers = config
+            .source_order
+            .iter()
+            .filter_map(|source| providers.iter().find(|p| p.source() == *source).cloned())
+            .collect();
+        Self { providers, cache_capacity: config.cache_capacity, cache: Mutex::new(VecDeque::new()) }
     }
 
-    pub fn available_sources(&self) -> Vec<LyricsSource> {
-        self.config.source_order.iter().copied()
-            .filter(|source| self.providers.contains_key(source))
-            .collect()
-    }
-
-    pub async fn search(
-        &self,
-        source: LyricsSource,
-        query: &LyricsQuery,
-    ) -> Result<Vec<LyricsMatch>, LyricsError> {
-        let provider = self.providers.get(&source)
-            .ok_or(LyricsError::UnsupportedSource(source))?;
-        provider.search(query).await
-    }
-
-    /// Fetch from one explicitly selected source.
-    pub async fn fetch(
-        &self,
-        source: LyricsSource,
-        query: &LyricsQuery,
-    ) -> Result<Option<Lyrics>, LyricsError> {
-        let key = CacheKey { source, query: query.clone() };
-        if let Some(cached) = self.cache.read().ok().and_then(|c| c.get(&key).cloned()) {
+    /// Опрашивает все источники одновременно. Ошибка одного не мешает остальным.
+    pub async fn fetch_best(&self, query: &LyricsQuery) -> Result<Option<Lyrics>, LyricsError> {
+        if self.providers.is_empty() {
+            return Err(LyricsError::NoSourcesEnabled);
+        }
+        if let Some(cached) = self.cached(query) {
             return Ok(Some(cached));
         }
-
-        let provider = self.providers.get(&source)
-            .ok_or(LyricsError::UnsupportedSource(source))?;
-        let result = provider.fetch(query).await?;
-        if let Some(lyrics) = &result {
-            self.cache_result(key, lyrics.clone());
-        }
-        Ok(result)
-    }
-
-    /// Fetch a previously selected search result by the provider's stable identifier.
-    pub async fn fetch_match(
-        &self,
-        source: LyricsSource,
-        provider_id: &str,
-    ) -> Result<Option<Lyrics>, LyricsError> {
-        let provider = self.providers.get(&source)
-            .ok_or(LyricsError::UnsupportedSource(source))?;
-        provider.fetch_match(provider_id).await
-    }
-
-    /// Query NetEase and LRCLIB concurrently. Prefer whichever result contains timed lines;
-    /// if neither is synchronized, prefer the first successful result in source order.
-    pub async fn fetch_best(&self, query: &LyricsQuery) -> Result<Option<Lyrics>, LyricsError> {
-        let sources: Vec<_> = self.config.source_order.iter().copied()
-            .filter(|source| self.providers.contains_key(source)).take(2).collect();
-        if sources.is_empty() { return Err(LyricsError::NoSourcesEnabled); }
-        if sources.len() == 1 { return self.fetch(sources[0], query).await; }
-
-        let (first, second) = futures_util::future::join(
-            self.fetch(sources[0], query),
-            self.fetch(sources[1], query),
-        ).await;
-        let first = first.map_err(|error| error.to_string());
-        let second = second.map_err(|error| error.to_string());
-
-        let first_value = first.as_ref().ok().and_then(Option::as_ref);
-        let second_value = second.as_ref().ok().and_then(Option::as_ref);
-        let is_synced = |lyrics: &Lyrics| lyrics.synced.as_deref().is_some_and(|text| !crate::parse_lrc(text).is_empty());
-
-        if let Some(lyrics) = first_value.filter(|lyrics| is_synced(lyrics)) { return Ok(Some(lyrics.clone())); }
-        if let Some(lyrics) = second_value.filter(|lyrics| is_synced(lyrics)) { return Ok(Some(lyrics.clone())); }
-        if let Some(lyrics) = first_value { return Ok(Some(lyrics.clone())); }
-        if let Some(lyrics) = second_value { return Ok(Some(lyrics.clone())); }
-
-        match (first, second) {
-            (Err(a), Err(b)) => Err(LyricsError::Network(format!("NetEase: {a}; LRCLIB: {b}"))),
-            (Err(error), Ok(None)) | (Ok(None), Err(error)) => Err(LyricsError::Network(error)),
-            _ => Ok(None),
-        }
-    }
-
-    /// Try enabled sources in configured priority order and return the first match.
-    pub async fn fetch_first(
-        &self,
-        query: &LyricsQuery,
-    ) -> Result<Option<Lyrics>, LyricsError> {
-        let mut had_provider = false;
-        for source in &self.config.source_order {
-            if !self.providers.contains_key(source) { continue; }
-            had_provider = true;
-            if let Some(lyrics) = self.fetch(*source, query).await? {
-                return Ok(Some(lyrics));
+        let terms = search_terms(query);
+        let lookups = self.providers.iter().map(|p| lookup(p.as_ref(), query, &terms));
+        let mut found = Vec::new();
+        let mut failure = None;
+        for result in join_all(lookups).await {
+            match result {
+                Ok(Some(scored)) => found.push(scored),
+                Ok(None) => {}
+                Err(error) => failure = Some(error),
             }
         }
-        if had_provider { Ok(None) } else { Err(LyricsError::NoSourcesEnabled) }
-    }
-
-    pub fn clear_cache(&self) {
-        if let Ok(mut cache) = self.cache.write() {
-            cache.clear();
+        match choose(found) {
+            Some(lyrics) => {
+                self.remember(query, &lyrics);
+                Ok(Some(lyrics))
+            }
+            None => failure.map_or(Ok(None), Err),
         }
     }
 
-    fn cache_result(&self, key: CacheKey, lyrics: Lyrics) {
-        if self.config.cache_capacity == 0 { return; }
-        if let Ok(mut cache) = self.cache.write() {
-            if cache.len() >= self.config.cache_capacity {
-                if let Some(oldest_key) = cache.keys().next().cloned() {
-                    cache.remove(&oldest_key);
+    fn cached(&self, query: &LyricsQuery) -> Option<Lyrics> {
+        let mut cache = self.cache.lock().ok()?;
+        let index = cache.iter().position(|(key, _)| key == query)?;
+        let entry = cache.remove(index)?;
+        let lyrics = entry.1.clone();
+        cache.push_back(entry);
+        Some(lyrics)
+    }
+
+    fn remember(&self, query: &LyricsQuery, lyrics: &Lyrics) {
+        let Ok(mut cache) = self.cache.lock() else { return };
+        cache.push_back((query.clone(), lyrics.clone()));
+        while cache.len() > self.cache_capacity {
+            cache.pop_front();
+        }
+    }
+}
+
+/// Кандидаты одного источника по всем гипотезам, лучшие первыми.
+async fn rank(
+    provider: &dyn LyricsProvider,
+    terms: &[SearchTerm],
+    timing: TrackTiming,
+) -> (Vec<(f32, LyricsCandidate)>, Option<LyricsError>) {
+    let mut ranked: Vec<(f32, LyricsCandidate)> = Vec::new();
+    let mut failure = None;
+    for term in terms {
+        match provider.search(term).await {
+            Ok(found) => ranked.extend(
+                found.into_iter().filter_map(|c| Some((score(term, &c, timing)?, c))),
+            ),
+            Err(error) => failure = Some(error),
+        }
+        if ranked.iter().any(|(s, _)| *s >= CONFIDENT_SCORE) {
+            break;
+        }
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut seen = std::collections::HashSet::new();
+    ranked.retain(|(_, c)| seen.insert(c.id.clone()));
+    (ranked, failure)
+}
+
+async fn lookup(
+    provider: &dyn LyricsProvider,
+    query: &LyricsQuery,
+    terms: &[SearchTerm],
+) -> Result<Option<Scored>, LyricsError> {
+    let timing = TrackTiming {
+        duration_secs: query.duration_secs,
+        tempo_changed: is_tempo_changed(&query.title),
+    };
+    let (ranked, mut failure) = rank(provider, terms, timing).await;
+    let mut plain_only: Option<Scored> = None;
+    for (score, candidate) in ranked.into_iter().take(MAX_FETCHES) {
+        match provider.fetch(&candidate).await {
+            Ok(Some(mut lyrics)) if lyrics.has_text() => {
+                drop_foreign_timing(&mut lyrics, timing);
+                if is_synced(&lyrics) || !provider.has_synced() {
+                    return Ok(Some(Scored { score, lyrics }));
+                }
+                if lyrics.has_text() {
+                    plain_only.get_or_insert(Scored { score, lyrics });
                 }
             }
-            cache.insert(key, lyrics);
+            Ok(_) => {}
+            Err(error) => failure = Some(error),
         }
+    }
+    match plain_only {
+        Some(scored) => Ok(Some(scored)),
+        None => failure.map_or(Ok(None), Err),
+    }
+}
+
+fn is_synced(lyrics: &Lyrics) -> bool {
+    lyrics.synced.as_deref().is_some_and(|text| !parse_lrc(text).is_empty())
+}
+
+/// Убирает метки времени от версии с другой длительностью или темпом, оставляя обычный текст.
+fn drop_foreign_timing(lyrics: &mut Lyrics, timing: TrackTiming) {
+    let far = matches!(
+        (timing.duration_secs, lyrics.duration_secs),
+        (Some(a), Some(b)) if a.abs_diff(b) > MAX_SYNC_DELTA_SECS
+    );
+    if (far || timing.tempo_changed) && lyrics.synced.is_some() {
+        let synced = lyrics.synced.take().unwrap_or_default();
+        lyrics.plain.get_or_insert_with(|| crate::lrc::plain_from_lrc(&synced));
+    }
+}
+
+/// `found` идёт в порядке приоритета источников.
+fn choose(found: Vec<Scored>) -> Option<Lyrics> {
+    let best = found.iter().map(|s| s.score).fold(0.0, f32::max);
+    let close = |s: &Scored| s.score >= best - SYNCED_MARGIN;
+    let index = found
+        .iter()
+        .position(|s| close(s) && is_synced(&s.lyrics))
+        .or_else(|| found.iter().position(|s| s.score >= best))?;
+    found.into_iter().nth(index).map(|s| s.lyrics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scored(score: f32, synced: Option<&str>) -> Scored {
+        let lyrics = Lyrics {
+            source: LyricsSource::Lrclib,
+            title: score.to_string(),
+            artist: String::new(),
+            album: None,
+            duration_secs: Some(200),
+            plain: Some("text".into()),
+            synced: synced.map(Into::into),
+            instrumental: false,
+            source_url: None,
+        };
+        Scored { score, lyrics }
+    }
+
+    #[test]
+    fn synced_wins_only_when_score_is_close() {
+        let close = choose(vec![scored(0.95, None), scored(0.9, Some("[00:01]a"))]);
+        assert!(close.is_some_and(|l| l.synced.is_some()));
+        let far = choose(vec![scored(0.95, None), scored(0.7, Some("[00:01]a"))]);
+        assert!(far.is_some_and(|l| l.synced.is_none()));
+    }
+
+    #[test]
+    fn foreign_timing_is_dropped() {
+        let mut lyrics = scored(1.0, Some("[00:01]a")).lyrics;
+        let timing = TrackTiming { duration_secs: Some(240), tempo_changed: false };
+        drop_foreign_timing(&mut lyrics, timing);
+        assert!(lyrics.synced.is_none() && lyrics.plain.is_some());
     }
 }

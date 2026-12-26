@@ -29,6 +29,8 @@ const OPENSANS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/OpenSans-Medium.t
 /// Roboto (шрифт шкалы M3): те же начертания, для сравнения с Open Sans.
 const ROBOTO_REGULAR: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
 const ROBOTO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Roboto-Medium.ttf");
+/// Roboto Bold (700): крупный текст песни.
+const ROBOTO_BOLD: &[u8] = include_bytes!("../assets/fonts/Roboto-Bold.ttf");
 /// Шрифт Material 3: `true` Roboto, `false` Open Sans.
 const M3_USE_ROBOTO: bool = true;
 
@@ -62,6 +64,21 @@ pub fn semibold() -> egui::FontFamily {
     egui::FontFamily::Name(SEMIBOLD_FAMILY.into())
 }
 
+/// Семейство жирного шрифта для текста песни. Определено всегда, как и полужирное.
+pub fn bold() -> egui::FontFamily {
+    egui::FontFamily::Name("bold".into())
+}
+
+/// Roboto Bold в обоих дизайнах; обычные шрифты запасными для отсутствующих в нём знаков.
+fn add_bold(fonts: &mut egui::FontDefinitions) {
+    let mut list = vec!["roboto-bold".to_owned()];
+    fonts.font_data.insert("roboto-bold".to_owned(), Arc::new(font_from_static(ROBOTO_BOLD)));
+    if let Some(base) = fonts.families.get(&egui::FontFamily::Proportional) {
+        list.extend(base.iter().cloned());
+    }
+    fonts.families.insert(bold(), list);
+}
+
 /// Набор шрифтов для выбранного дизайна. Вызывается при старте и при смене дизайна.
 pub fn definitions(design: Design) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
@@ -69,6 +86,7 @@ pub fn definitions(design: Design) -> egui::FontDefinitions {
         Design::Material3 => add_opensans(&mut fonts),
         Design::LiquidGlass => add_segoe(&mut fonts),
     }
+    add_bold(&mut fonts);
     fonts
 }
 

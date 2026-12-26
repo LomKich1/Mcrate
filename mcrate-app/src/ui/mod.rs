@@ -34,6 +34,8 @@ mod search_overlay;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
 pub(crate) mod side_extra; // блоки «Сведения» и «Далее в очереди» правой панели
+mod lyrics_scroll; // анимированный синхронный текст
+mod side_lyrics; // текст трека в карточке правой панели
 pub(crate) mod side_panel;
 pub(crate) mod thanos;
 pub(crate) mod toast;

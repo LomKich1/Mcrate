@@ -27,6 +27,7 @@ use super::now_playing::{artists_row, hover_link, np_title};
 use super::pager::{Pager, Slide};
 use super::rounded_clip::rounded_clip;
 use super::side_extra::{can_follow_artist, follow_button};
+use super::side_lyrics::{CardBody, CardInput, card_body, paint_card_body};
 use super::widgets::{
     ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_content, press_layout, press_rect,
     remote_cover, track_cover,
@@ -277,7 +278,16 @@ impl McrateApp {
         self.side_title_row(ui, theme, track);
         ui.add_space(SECTION_GAP);
 
-        side_lyrics_card(ui, theme, &mut self.side_lyrics_open);
+        let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
+        let source = CardInput {
+            status: self.ctl.lyrics_status(),
+            lyrics: self.ctl.lyrics(),
+            timed: self.ctl.lyrics_lines(),
+            position_ms,
+            track_id: &track.id,
+        };
+        let body = card_body(&source, self.side_lyrics_open);
+        side_lyrics_card(ui, theme, body, &mut self.side_lyrics_open);
         ui.add_space(CARD_GAP);
         self.side_artist_card(ui, theme, track);
         ui.add_space(CARD_GAP);
@@ -507,12 +517,10 @@ fn lyrics_card_texts(open: bool) -> (&'static str, &'static str) {
 }
 
 /// Карточка текста: свёрнутая «Предпросмотр трека», развёрнутая «Текст». Кнопка смены вида выезжает снизу из-под карточки,
-/// пока на ней курсор. Разворот и сворачивание идут плавно. Источника текстов в движке пока нет
-/// (`docs/NOW_PLAYING_BACKEND_REQUIREMENTS.md`, пункт 2), поэтому в обоих видах честная заглушка, как и на экране
-/// «Сейчас играет». `open` хранится в `McrateApp`.
-fn side_lyrics_card(ui: &mut Ui, theme: &Theme, open: &mut bool) {
+/// пока на ней курсор. Разворот и сворачивание идут плавно. Что именно показать, решает `side_lyrics::card_body`.
+/// `open` хранится в `McrateApp`.
+fn side_lyrics_card(ui: &mut Ui, theme: &Theme, body: CardBody<'_>, open: &mut bool) {
     let (title, button) = lyrics_card_texts(*open);
-    let muted = theme.palette.on_surface_variant;
     // Доля разворота 0..=1: egui сам ведёт значение по времени и применяет кривую `expand_curve`.
     let secs = if theme.settings.reduce_motion { 0.0 } else { LYRICS_EXPAND_SECS };
     let grown = ui.ctx().animate_bool_with_time_and_easing(Id::unique("side_lyrics_expand"), *open, secs, expand_curve);
@@ -520,7 +528,7 @@ fn side_lyrics_card(ui: &mut Ui, theme: &Theme, open: &mut bool) {
         ui.set_min_height(LYRICS_OPEN_MIN_H * grown); // растёт и сжимается вместе с долей разворота
         ui.label(RichText::new(title).size(CARD_TITLE_SIZE).strong());
         ui.add_space(4.0);
-        ui.label(RichText::new("Текст пока недоступен").size(13.0).color(muted));
+        paint_card_body(ui, theme, body, grown);
         // Место под кнопку занято всегда: иначе карточка прыгала бы по высоте, когда кнопка появляется и исчезает.
         ui.add_space(LYRICS_BUTTON_H + LYRICS_BUTTON_INSET);
     });

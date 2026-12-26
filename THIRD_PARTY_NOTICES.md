@@ -32,3 +32,8 @@ LomKich1/sheduleappreload (ui/theme/AppTheme.kt) — проект того же 
 ## egui-winit
 - Лицензия: MIT OR Apache-2.0. Источник: https://crates.io/crates/egui-winit (репозиторий emilk/egui).
 - В проекте лежит копия `vendor/egui-winit` с одной правкой (список изменений в `vendor/egui-winit/MCRATE.md`).
+
+## Roboto Bold
+
+`mcrate-app/assets/fonts/Roboto-Bold.ttf`, © Google, Apache License 2.0
+(https://github.com/googlefonts/roboto-2).
