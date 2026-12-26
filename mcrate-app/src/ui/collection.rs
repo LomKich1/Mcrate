@@ -8,6 +8,7 @@ use mcrate_core::Track;
 use super::components::{empty_state, empty_state_top_space, same_track_as, track_list};
 use super::layout::{TRACK_LIST_MAX_WIDTH, centered_column, pane_scroll, rows_in_view, scroll_end_padding};
 use super::library::page_edge_fades;
+use super::playlist_page::PageSource;
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::widgets::{ButtonKind, apply_list_gap, collage_sample, pill_button, playlist_cover};
 use crate::app::{McrateApp, View};
@@ -35,6 +36,12 @@ impl McrateApp {
             self.view = View::Home;
             return;
         };
+        // Material 3: новый экран (`playlist_page.rs`). Liquid Glass остаётся прежним.
+        if !theme.glass_active() {
+            let id = playlist.id;
+            self.playlist_page(ui, theme, PageSource::Playlist(id));
+            return;
+        }
         let (id, name, count) = (playlist.id, playlist.name.clone(), playlist.tracks.len());
         // В обложку идут несколько треков с разными обложками: копируются они, а не весь список (в нём могут быть тысячи).
         let cover_tracks: Vec<Track> = collage_sample(&playlist.tracks);

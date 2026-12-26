@@ -6,6 +6,11 @@ use egui::{Color32, CornerRadius, Frame, Margin, Stroke, Ui};
 use super::{Surface, Theme, with_alpha};
 
 pub fn paint_background(theme: &Theme, ui: &mut Ui, rect: egui::Rect) {
+    if let Some(style) = &theme.settings.background {
+        ui.painter().rect_filled(rect, 0.0, theme.palette.surface);
+        crate::app_background::paint_published(ui.ctx(), ui.painter(), rect, style);
+        return;
+    }
     // Если включён Mica/Acrylic, фон не закрашиваем: системный материал виден сквозь окно.
     if theme.window_backdrop_active() {
         return;

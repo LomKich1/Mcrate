@@ -9,7 +9,7 @@ const ARC_STEPS: usize = 16;
 const BANDS: usize = 6;
 
 /// Заливает скруглённый `rect` цветом `color(x, y)`. `stops`: вертикальные линии, где цвет меняет наклон (по возрастанию x).
-pub(super) fn fill(ui: &Ui, rect: Rect, radius: f32, stops: &[f32], color: impl Fn(f32, f32) -> Color32) {
+pub(in crate::ui) fn fill(ui: &Ui, rect: Rect, radius: f32, stops: &[f32], color: impl Fn(f32, f32) -> Color32) {
     let half = 0.5 / ui.ctx().pixels_per_point();
     let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
     let mut ys: Vec<f32> = (0..=BANDS).map(|i| rect.top() + r + (rect.height() - 2.0 * r) * i as f32 / BANDS as f32).collect();

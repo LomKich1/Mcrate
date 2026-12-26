@@ -23,6 +23,7 @@ fn state_files() -> Vec<PathBuf> {
         paths::playlists_file(),
         paths::profile_file(),
         paths::avatar_file(),
+        paths::background_file(),
         paths::soundcloud_client_id_file(),
         paths::downloads_index_file(),
     ]

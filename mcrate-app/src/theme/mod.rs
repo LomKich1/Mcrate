@@ -140,9 +140,9 @@ impl Theme {
         self.settings.design == Design::LiquidGlass
     }
 
-    /// Показывается ли системный материал (Mica/Acrylic) сквозь окно.
+    /// Есть ли что-то за панелями: системный материал (Mica/Acrylic) или своя картинка фона.
     pub fn window_backdrop_active(&self) -> bool {
-        self.settings.window_backdrop != WindowBackdrop::Off
+        self.settings.window_backdrop != WindowBackdrop::Off || self.settings.background.is_some()
     }
 
     /// Сплошной цвет фона окна, если за панелями нет ни стекла, ни Mica/Acrylic. Только тогда углы скруглённого среза
@@ -154,11 +154,18 @@ impl Theme {
     /// Какой фон у центральной панели на самом деле. Без Mica/Acrylic всегда обычный: иначе сквозь окно был бы
     /// виден рабочий стол без размытия, и текст не читался бы.
     pub fn pane_fill(&self) -> PaneFill {
+        if self.settings.background.is_some() {
+            return if self.glass_active() { PaneFill::Solid } else { PaneFill::Half };
+        }
         if self.window_backdrop_active() { self.settings.pane_fill } else { PaneFill::Solid }
     }
 
     /// Цвет центральной панели с учётом `pane_fill`. `solid`: цвет обычного фона, `base`: тот же цвет без прозрачности.
     pub fn pane_color(&self, solid: Color32, base: Color32) -> Color32 {
+        // Над своей картинкой плотность панели выбирает пользователь.
+        if let Some(style) = self.settings.background.filter(|_| !self.glass_active()) {
+            return with_alpha(base, (255.0 * style.panel.clamp(0.0, 1.0)) as u8);
+        }
         match self.pane_fill() {
             PaneFill::Solid => solid,
             PaneFill::Half => with_alpha(base, HALF_PANE_ALPHA),

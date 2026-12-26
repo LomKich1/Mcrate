@@ -29,7 +29,7 @@ use crate::ui::widgets::{
 /// Сторона большой аватарки в шапке экрана, в точках.
 const AVATAR_SIZE: f32 = 120.0;
 /// Расширения картинок, которые умеет читать движок (`mcrate_providers::avatar`).
-const PICTURE_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+pub(in crate::ui) const PICTURE_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// Высота кнопки действия в ряду, в точках.
 const ACTION_H: f32 = 76.0;
 /// Зазор между кнопками ряда.

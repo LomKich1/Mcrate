@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Mutex; // Mutex = «замок»: данные одновременно меняет только один поток
 
 use async_trait::async_trait;
-use mcrate_core::{
+use mcrate_core::{PageInfo, 
     AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, DrmKind, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track, TrackCredits,
 };
 use reqwest::Url;
@@ -771,6 +771,17 @@ impl MusicProvider for SoundCloudProvider {
             }
         }
         Ok(out)
+    }
+
+    async fn page_info(&self, playlist: bool, id: &str) -> ProviderResult<PageInfo> {
+        let kind = if playlist { "playlists" } else { "tracks" };
+        let item = self.get_json(&self.api(&format!("/{kind}/{}", numeric_id(id)?)), &[]).await?;
+        let web = |key: &str| item[key].as_str().map(str::trim).filter(|u| u.starts_with("https://")).map(str::to_owned);
+        Ok(PageInfo {
+            url: web("permalink_url"),
+            cover_url: web("artwork_url").map(|url| url.replacen("-large.", COVER_SIZE_SUFFIX, 1)),
+            description: item["description"].as_str().map(str::trim).filter(|d| !d.is_empty()).map(str::to_owned),
+        })
     }
 
     async fn tracks_by_tag(&self, tag: &str) -> ProviderResult<Vec<Track>> {

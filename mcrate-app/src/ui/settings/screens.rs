@@ -22,6 +22,7 @@ impl McrateApp {
         self.personalization_theme_menu(ui, theme);
         self.personalization_dark_light(ui, theme);
         self.personalization_text_size(ui, theme);
+        self.personalization_background(ui, theme);
         self.personalization_home_visual(ui, theme);
         self.personalization_effects(ui, theme);
         self.personalization_design(ui, theme);
@@ -91,6 +92,22 @@ impl McrateApp {
             vec![Row::plain("", Trailing::Choice(Choice { chips, selected: &mut size_idx, stretch: true }))],
         );
         self.prefs.text_size = TextSize::ALL[size_idx];
+    }
+
+    /// Блок «Фон приложения»: своя фотография за всеми экранами.
+    fn personalization_background(&mut self, ui: &mut Ui, theme: &Theme) {
+        group_label(ui, theme, "Фон приложения");
+        let mut rows = vec![Row::new(mi::ICON_IMAGE, "Выбрать фото", Trailing::Action)];
+        if self.settings.background.is_some() {
+            rows.push(Row::new(mi::ICON_TUNE, "Настроить", Trailing::Action));
+            rows.push(Row::new(mi::ICON_DELETE, "Убрать фон", Trailing::Action));
+        }
+        match settings_group(ui, theme, "app_background", rows) {
+            Some(0) => self.pick_background(),
+            Some(1) => self.edit_background(),
+            Some(2) => self.settings.background = None,
+            _ => {}
+        }
     }
 
     /// Блок «Главный экран»: волна или звуковая топография.

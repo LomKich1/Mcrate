@@ -6,6 +6,7 @@
 //! `McrateApp::sync_row_state` (лайки и состояние скачивания, раз за кадр перед экранами) и
 //! `McrateApp::show_track_menu` (меню). Так одни и те же кнопки работают на всех экранах со списками.
 
+use super::share::{has_link, track_share};
 use crate::app::{McrateApp, View};
 use crate::controller::{DownloadVisual, LikeKey};
 use crate::icons::{self, Icon};
@@ -78,6 +79,8 @@ enum MenuAction {
     AddToQueue,
     /// Открыть окно выбора плейлиста для этого трека.
     AddToPlaylist,
+    Share,
+    CopyLink,
     /// Сохранить онлайн-трек в постоянную папку загрузок.
     Download,
     /// Убрать трек из понравившихся.
@@ -240,7 +243,7 @@ impl McrateApp {
             }
         };
         let downloadable = open.track.provider != ProviderKind::Local && self.view != View::CollectionDownloaded;
-        let items = menu_items(downloadable, removal);
+        let items = menu_items(downloadable, has_link(&open.track), removal);
         // В Liquid Glass рамка без заливки: под пунктами настоящее стекло.
         let glassy = theme.glass_active();
         let frame = if glassy { glass_frame(theme) } else { m3_frame(theme) };
@@ -285,6 +288,8 @@ impl McrateApp {
                 MenuAction::AddToQueue => self.ctl.add_to_queue(track),
                 MenuAction::AddToPlaylist => self.playlist_dialog = Some(PlaylistDialog::Pick(track)),
                 MenuAction::Download => self.ctl.download_track(track),
+                MenuAction::Share => self.share = Some(track_share(&track, false)),
+                MenuAction::CopyLink => self.share = Some(track_share(&track, true)),
                 MenuAction::RemoveFromLiked => self.begin_track_removal(ctx, row_id, track, RemovalKind::Liked, theme),
                 MenuAction::DeleteDownload => self.begin_track_removal(ctx, row_id, track, RemovalKind::Downloaded, theme),
                 MenuAction::RemoveFromPlaylist(id) => self.begin_track_removal(ctx, row_id, track, RemovalKind::Playlist(id), theme),
@@ -375,11 +380,15 @@ fn m3_background(theme: &Theme, rect: Rect, radius: f32, opacity: f32) -> Shape 
 }
 
 /// Пункты меню в порядке показа. Удаление зависит от коллекции, в которой показан трек.
-fn menu_items(downloadable: bool, removal: Option<RemovalKind>) -> Vec<(MenuAction, Icon, &'static str)> {
+fn menu_items(downloadable: bool, linkable: bool, removal: Option<RemovalKind>) -> Vec<(MenuAction, Icon, &'static str)> {
     let mut items =
         vec![(MenuAction::AddToQueue, Icon::Queue, "Добавить в очередь"), (MenuAction::AddToPlaylist, Icon::Plus, "Добавить в плейлист")];
     if downloadable {
         items.push((MenuAction::Download, Icon::Download, "Скачать трек"));
+    }
+    if linkable {
+        items.push((MenuAction::Share, Icon::Share, "Поделиться"));
+        items.push((MenuAction::CopyLink, Icon::Link, "Скопировать ссылку"));
     }
     match removal {
         Some(RemovalKind::Liked) => items.push((MenuAction::RemoveFromLiked, Icon::Trash, "Убрать из понравившихся")),
@@ -581,15 +590,15 @@ mod tests {
 
     #[test]
     fn menu_removal_matches_the_current_collection() {
-        let local: Vec<MenuAction> = menu_items(false, None).iter().map(|item| item.0).collect();
+        let local: Vec<MenuAction> = menu_items(false, false, None).iter().map(|item| item.0).collect();
         assert_eq!(local, [MenuAction::AddToQueue, MenuAction::AddToPlaylist], "локальный трек не скачивается повторно");
-        let online: Vec<MenuAction> = menu_items(true, None).iter().map(|item| item.0).collect();
+        let online: Vec<MenuAction> = menu_items(true, false, None).iter().map(|item| item.0).collect();
         assert_eq!(online, [MenuAction::AddToQueue, MenuAction::AddToPlaylist, MenuAction::Download]);
-        let liked: Vec<MenuAction> = menu_items(true, Some(RemovalKind::Liked)).iter().map(|item| item.0).collect();
+        let liked: Vec<MenuAction> = menu_items(true, false, Some(RemovalKind::Liked)).iter().map(|item| item.0).collect();
         assert_eq!(liked, [MenuAction::AddToQueue, MenuAction::AddToPlaylist, MenuAction::Download, MenuAction::RemoveFromLiked]);
-        let downloaded: Vec<MenuAction> = menu_items(false, Some(RemovalKind::Downloaded)).iter().map(|item| item.0).collect();
+        let downloaded: Vec<MenuAction> = menu_items(false, false, Some(RemovalKind::Downloaded)).iter().map(|item| item.0).collect();
         assert_eq!(downloaded, [MenuAction::AddToQueue, MenuAction::AddToPlaylist, MenuAction::DeleteDownload]);
-        let playlist: Vec<MenuAction> = menu_items(true, Some(RemovalKind::Playlist(7))).iter().map(|item| item.0).collect();
+        let playlist: Vec<MenuAction> = menu_items(true, false, Some(RemovalKind::Playlist(7))).iter().map(|item| item.0).collect();
         assert_eq!(playlist, [MenuAction::AddToQueue, MenuAction::AddToPlaylist, MenuAction::Download, MenuAction::RemoveFromPlaylist(7)]);
     }
 }

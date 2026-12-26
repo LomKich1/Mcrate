@@ -61,10 +61,14 @@ pub enum Icon {
     MoreVertical,
     /// Две стрелки по кругу: синхронизация с аккаунтами.
     Sync,
+    /// Поделиться.
+    Share,
+    /// Ссылка.
+    Link,
 }
 
 impl Icon {
-    const COUNT: usize = 30;
+    const COUNT: usize = 32;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -97,6 +101,8 @@ impl Icon {
         Self::Trash,
         Self::MoreVertical,
         Self::Sync,
+        Self::Share,
+        Self::Link,
     ];
 
     fn material_glyph(self) -> MaterialIcon {
@@ -131,6 +137,8 @@ impl Icon {
             Self::Trash => mi::ICON_DELETE,
             Self::MoreVertical => mi::ICON_MORE_VERT,
             Self::Sync => mi::ICON_SYNC,
+            Self::Share => mi::ICON_SHARE,
+            Self::Link => mi::ICON_LINK,
         }
     }
 
@@ -168,6 +176,8 @@ impl Icon {
             Self::Trash => ("delete", Style::Filled),
             Self::MoreVertical => ("more-vertical", Style::Filled),
             Self::Sync => ("arrow-sync", Style::Filled),
+            Self::Share => ("share", Style::Filled),
+            Self::Link => ("link", Style::Filled),
         }
     }
 

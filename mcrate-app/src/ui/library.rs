@@ -15,6 +15,7 @@ use super::format::{fmt_date, fmt_total_duration, tracks_word};
 use super::home::LIKED_SCOPE_TABS;
 use super::layout::{Bleed, centered_column, rows_in_view};
 use super::like_reveal;
+use super::playlist_page::PageSource;
 use super::widgets::{
     BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, apply_list_gap, collage_sample, elided,
     error_banner, icon_button, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button, playlist_cover,
@@ -82,7 +83,7 @@ const ROUND_BUTTONS_GAP: f32 = 4.0;
 
 /// Источник треков, для которого строится общая страница коллекции.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TrackCollectionKind {
+pub(in crate::ui) enum TrackCollectionKind {
     Local,
     Downloaded,
     /// Треки с сердечком (`Controller::likes`).
@@ -141,6 +142,10 @@ impl McrateApp {
             self.view = View::Home;
             return;
         }
+        if let Some(album) = self.open_album.clone().filter(|_| !theme.glass_active()) {
+            self.playlist_page(ui, theme, PageSource::Album(album));
+            return;
+        }
         self.track_collection_view(ui, theme, TrackCollectionKind::Album);
     }
 
@@ -148,6 +153,10 @@ impl McrateApp {
     pub(crate) fn collection_mix_view(&mut self, ui: &mut Ui, theme: &Theme) {
         if self.open_mix.is_none() {
             self.view = View::Home;
+            return;
+        }
+        if !theme.glass_active() {
+            self.playlist_page(ui, theme, PageSource::Mix);
             return;
         }
         self.track_collection_view(ui, theme, TrackCollectionKind::Mix);
@@ -343,7 +352,7 @@ impl McrateApp {
     }
 
     /// Какие колонки показывает экран: альбом везде, кроме страницы самого альбома, дату там, где она известна.
-    fn column_spec(&self, kind: TrackCollectionKind) -> ColumnSpec {
+    pub(in crate::ui) fn column_spec(&self, kind: TrackCollectionKind) -> ColumnSpec {
         let album_page = kind == TrackCollectionKind::Album && self.open_album.as_ref().is_none_or(|album| album.kind == AlbumKind::Album);
         ColumnSpec { album: !album_page, date: matches!(kind, TrackCollectionKind::Liked | TrackCollectionKind::Downloaded) }
     }
@@ -492,7 +501,7 @@ impl McrateApp {
     }
 
     /// Видимые строки коллекции; `rows_in_view` резервирует высоту полного списка, не создавая невидимые виджеты.
-    fn track_collection_rows(
+    pub(in crate::ui) fn track_collection_rows(
         &self,
         ui: &mut Ui,
         theme: &Theme,
@@ -527,7 +536,7 @@ impl McrateApp {
     }
 
     /// Пояснение над списком альбома, если треки взяты не у сервиса. `true`: нажали «Повторить».
-    fn album_notice(&self, ui: &mut Ui, theme: &Theme) -> bool {
+    pub(in crate::ui) fn album_notice(&self, ui: &mut Ui, theme: &Theme) -> bool {
         let Some(problem) = self.ctl.album_page().and_then(|page| page.problem.as_ref()) else {
             return false;
         };

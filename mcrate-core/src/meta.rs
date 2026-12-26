@@ -115,3 +115,12 @@ impl PlaylistInfo {
         AlbumRef { provider: self.provider, id: self.id.clone(), title: self.title.clone(), kind: self.kind }
     }
 }
+
+/// Страница трека или плейлиста на сервисе.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageInfo {
+    /// Ссылка, которой можно поделиться.
+    pub url: Option<String>,
+    pub cover_url: Option<String>,
+    pub description: Option<String>,
+}

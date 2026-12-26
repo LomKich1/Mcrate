@@ -19,6 +19,7 @@ mod glass;
 mod menu;
 mod more;
 mod profile;
+pub(in crate::ui) use profile::PICTURE_EXT;
 mod reset;
 mod screens;
 

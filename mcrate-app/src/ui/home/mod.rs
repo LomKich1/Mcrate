@@ -16,7 +16,7 @@ mod media_card;
 mod search_host;
 mod search_results;
 mod search_swap;
-mod shade;
+pub(super) mod shade;
 mod shelf;
 mod shelves;
 mod wave_block;

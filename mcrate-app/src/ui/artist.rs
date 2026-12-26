@@ -401,7 +401,7 @@ fn artist_sticky_header(ui: &mut Ui, theme: &Theme, who: (&str, &ArtistPage), do
 /// маленький аватар поднимался к строке, а не большой наезжал на «назад». Уменьшение плавное с обоих концов, а подъём
 /// сначала почти равен скорости прокрутки (аватар идёт вместе с содержимым), потом тормозит у места.
 /// При включённом «уменьшении движения» состояния переключаются сразу, без промежуточных кадров.
-fn avatar_dock_progress(offset: f32, reduce_motion: bool) -> (f32, f32) {
+pub(super) fn avatar_dock_progress(offset: f32, reduce_motion: bool) -> (f32, f32) {
     let shrink = (offset / COMPACT_AVATAR_SHRINK_DISTANCE).clamp(0.0, 1.0);
     let rise = (offset / COMPACT_AVATAR_RISE_DISTANCE).clamp(0.0, 1.0);
     if reduce_motion {

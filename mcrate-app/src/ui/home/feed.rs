@@ -206,9 +206,12 @@ impl McrateApp {
             return;
         }
         let spec = square_spec("home_playlists", "Плейлисты", count, PLAYLIST_SIDE);
+        // Избранные первыми; сортировка устойчивая, остальной порядок не меняется.
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_key(|&i| !self.ctl.playlists.is_favorite(self.ctl.playlists.list()[i].id));
         let mut hit = None;
         carousel(ui, theme, &spec, |ui, item| {
-            let playlist = &self.ctl.playlists.list()[item.index];
+            let playlist = &self.ctl.playlists.list()[order[item.index]];
             let sample = collage_sample(&playlist.tracks);
             let subtitle = tracks_text(playlist.tracks.len());
             let card = CoverCard { title: &playlist.name, subtitle: &subtitle, on_hover: false, playing: false, round: false };

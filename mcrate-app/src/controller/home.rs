@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use mcrate_core::genres::now_secs;
 use mcrate_core::{ArtistRef, FeedSources, HomeFeed, ProviderKind, TagCache, Track, build_feed, paths, taste_profile};
-use mcrate_providers::{AvatarLoader, Discovery, DiscoveryPlan};
+use mcrate_providers::{AvatarLoader, Discovery, DiscoveryPlan, Page, PageLookup};
 
 use super::Controller;
 
@@ -32,6 +32,7 @@ pub(super) struct HomeState {
     tags: TagCache,
     discovery: Option<Discovery>,
     avatars: Option<AvatarLoader>,
+    pages: Option<PageLookup>,
     candidates: Vec<Track>,
     feed: Arc<HomeFeed>,
     stamp: Option<Stamp>,
@@ -42,11 +43,12 @@ pub(super) struct HomeState {
 }
 
 impl HomeState {
-    pub(super) fn new(discovery: Option<Discovery>, avatars: Option<AvatarLoader>) -> Self {
+    pub(super) fn new(discovery: Option<Discovery>, avatars: Option<AvatarLoader>, pages: Option<PageLookup>) -> Self {
         Self {
             tags: TagCache::open(paths::tags_file()),
             discovery,
             avatars,
+            pages,
             candidates: Vec::new(),
             feed: Default::default(),
             stamp: None,
@@ -56,8 +58,8 @@ impl HomeState {
     }
 
     /// Забыть всё (сброс данных). Незавершённый запрос отбрасывается вместе с приёмником.
-    pub(super) fn reset(&mut self, discovery: Option<Discovery>, avatars: Option<AvatarLoader>) {
-        *self = Self::new(discovery, avatars);
+    pub(super) fn reset(&mut self, discovery: Option<Discovery>, avatars: Option<AvatarLoader>, pages: Option<PageLookup>) {
+        *self = Self::new(discovery, avatars, pages);
     }
 }
 
@@ -70,6 +72,15 @@ impl Controller {
     /// Идёт ли подбор новых треков.
     pub(crate) fn home_loading(&self) -> bool {
         self.home.discovery.as_ref().is_some_and(Discovery::is_busy)
+    }
+
+    /// Страница на SoundCloud (ссылка, картинка, описание). `None`: SoundCloud не подключён.
+    pub(crate) fn page_info(&self, playlist: bool, id: &str) -> Option<Page> {
+        self.home.pages.as_ref().map(|pages| pages.get(playlist, id))
+    }
+
+    pub(crate) fn pages_loading(&self) -> bool {
+        self.home.pages.as_ref().is_some_and(PageLookup::is_busy)
     }
 
     /// Фото автора: из известного профиля, иначе запрашивается само. Пока его нет, `None`.

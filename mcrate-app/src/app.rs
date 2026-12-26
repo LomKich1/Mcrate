@@ -178,6 +178,10 @@ pub struct McrateApp {
     pub open_playlist: Option<u64>,
     /// Копия открытой подборки: пересчёт ленты не меняет список под курсором.
     pub(crate) open_mix: Option<mcrate_core::Mix>,
+    /// Своя картинка фона и окно её настройки.
+    pub(crate) background: crate::app_background::AppBackground,
+    /// Открытое «Поделиться» или ожидание ссылки.
+    pub(crate) share: Option<crate::ui::Share>,
     /// Какой автор открыт на экране `View::Artist`.
     pub open_artist: Option<mcrate_core::ArtistRef>,
     /// Выбранная вкладка страницы автора (состояние представления, не данные движка).
@@ -288,6 +292,8 @@ impl McrateApp {
             playlist_dialog: None,
             open_playlist: None,
             open_mix: None,
+            background: Default::default(),
+            share: None,
             open_artist: None,
             artist_section: crate::ui::artist::ArtistSection::default(),
             open_album: None,
@@ -332,6 +338,13 @@ impl McrateApp {
 
     /// Если настройки изменились, пересобираем тему и применяем побочные эффекты.
     fn sync_theme(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let revision = self.background.revision;
+        if !self.background.update(ctx, self.settings.background.as_ref()) {
+            self.settings.background = None;
+        }
+        if revision != self.background.revision {
+            self.wallpaper_key = None;
+        }
         if self.applied.as_ref() == Some(&self.settings) {
             return;
         }
@@ -342,12 +355,13 @@ impl McrateApp {
         self.theme = Theme::new(&self.settings);
         self.theme.apply(ctx);
 
-        // Обои для стекла зависят только от палитры.
+        // Обои для стекла зависят от палитры и своей картинки.
         let key = self.settings.palette_key();
         if self.settings.design == Design::LiquidGlass && self.wallpaper_key != Some(key) {
             let test = glass::test_background(); // только для скриншотов в отладочной сборке
             self.test_backdrop = test.is_some();
-            let img = test.unwrap_or_else(|| glass::wallpaper(&self.theme.palette));
+            let own = self.settings.background.and_then(|style| self.background.glass_image(&style));
+            let img = test.or(own).unwrap_or_else(|| glass::wallpaper(&self.theme.palette));
             // Старая текстура освобождается сама; новый id рисуем со следующего кадра.
             self.wallpaper_tex = self.glass.set_backdrop(&img).ok();
             self.wallpaper_key = Some(key);
@@ -467,7 +481,7 @@ impl McrateApp {
         let live = self.glass.live_backdrop().clone(); // дёшево: клоны делят один закадровый контекст
         let style = ui.style().clone(); // закадровый контекст не знает нашу тему: стиль передаём сами
         let tex = self.wallpaper_tex;
-        let translucent = theme.window_backdrop_active();
+        let translucent = theme.window_backdrop_active() && theme.settings.background.is_none();
         let quality = glass::lib_quality(theme.settings.glass_quality);
         let test_backdrop = self.test_backdrop;
 
@@ -693,6 +707,7 @@ impl eframe::App for McrateApp {
 
         self.show_track_menu(&ctx, &theme);
         self.show_side_artist_dialog(&ctx, &theme);
+        self.show_share(&ctx, &theme);
         self.show_side_credits_dialog(&ctx, &theme);
         crate::ui::thanos::paint(&ctx, self.frame_time);
         self.finish_thanos_removals(&ctx, self.frame_time);
@@ -701,6 +716,8 @@ impl eframe::App for McrateApp {
         self.show_robot_token_dialog(&ctx, &theme);
         self.show_playlist_dialog(&ctx, &theme);
         self.show_settings_menu(&ctx, &theme);
+        // После настроек: окно открывают из них, и оно должно лежать сверху.
+        self.show_background_editor(&ctx, &theme);
         self.show_tray_menu(&ctx, &theme);
         self.paint_drop_overlay(&ctx);
         self.paint_autoscroll_marker(&ctx, &theme);

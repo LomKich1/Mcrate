@@ -33,7 +33,7 @@ pub(crate) use buttons::{
     ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at,
 };
 pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover, track_cover_shaped};
-pub(crate) use cover_images::{edge_colors, install as install_cover_hub, paint_image};
+pub(crate) use cover_images::{edge_colors, install as install_cover_hub, paint_image, paint_remote_image, paint_track_image};
 pub(crate) use feedback::{error_banner, loading_indicator};
 pub(crate) use glide::{glide_begin, glide_end};
 pub(super) use press::{press_button, press_progress, press_rect};

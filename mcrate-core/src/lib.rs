@@ -36,7 +36,7 @@ pub use home_feed::{FeedArtist, FeedSources, HomeFeed, Mix, build_feed, taste_pr
 pub use tags::{TagCache, TasteProfile};
 pub use likes::Likes;
 pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};
-pub use meta::{AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, PlaylistInfo};
+pub use meta::{PageInfo, AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists, PlaylistsSyncReport, RemoteLink, RemotePlaylist};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
 pub use queue_store::{QueueStore, SavedQueue};
@@ -265,6 +265,11 @@ pub trait MusicProvider: Send + Sync {
 
     /// Свежие теги треков этого сервиса. В ответе только те треки, про которые сервис ответил (пустой список = тегов нет).
     async fn track_tags(&self, _tracks: &[Track]) -> ProviderResult<Vec<(Track, Vec<String>)>> {
+        Err(ProviderError::Unsupported)
+    }
+
+    /// Страница плейлиста (`playlist`) или трека: ссылка, картинка, описание.
+    async fn page_info(&self, _playlist: bool, _id: &str) -> ProviderResult<PageInfo> {
         Err(ProviderError::Unsupported)
     }
 

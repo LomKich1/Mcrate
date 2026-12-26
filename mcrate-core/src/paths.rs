@@ -96,6 +96,11 @@ pub fn avatar_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("avatar.png"))
 }
 
+/// Своя картинка фона приложения: `background.png`.
+pub fn background_file() -> Option<PathBuf> {
+    app_dir().map(|dir| dir.join("background.png"))
+}
+
 /// Файл с публичным `client_id` SoundCloud: `soundcloud_client_id.txt`.
 pub fn soundcloud_client_id_file() -> Option<PathBuf> {
     app_dir().map(|dir| dir.join("soundcloud_client_id.txt"))

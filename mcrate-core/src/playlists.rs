@@ -78,6 +78,8 @@ pub struct Playlists {
     next_id: u64,
     /// Плейлисты сервисов, удалённые здесь: сверка не создаёт их заново.
     ignored: Vec<(ProviderKind, String)>,
+    /// Избранные плейлисты.
+    favorites: HashSet<u64>,
     /// Куда сохранять; `None` = только в памяти.
     path: Option<PathBuf>,
 }
@@ -87,7 +89,8 @@ impl Playlists {
     pub fn open(path: Option<PathBuf>) -> Self {
         let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let (items, next_id, ignored) = parse(&text);
-        Self { items, next_id, ignored, path }
+        let favorites = text.lines().filter_map(|line| line.strip_prefix("favorite\t")?.parse().ok()).collect();
+        Self { items, next_id, ignored, favorites, path }
     }
 
     /// Все плейлисты в порядке создания.
@@ -97,6 +100,18 @@ impl Playlists {
 
     pub fn get(&self, id: u64) -> Option<&Playlist> {
         self.items.iter().find(|p| p.id == id)
+    }
+
+    pub fn is_favorite(&self, id: u64) -> bool {
+        self.favorites.contains(&id)
+    }
+
+    /// Добавить в избранное или убрать оттуда.
+    pub fn toggle_favorite(&mut self, id: u64) {
+        if !self.favorites.remove(&id) && self.get(id).is_some() {
+            self.favorites.insert(id);
+        }
+        self.save();
     }
 
     /// Создать плейлист. Имя обрезается по краям; пустое имя не принимается (`None`).
@@ -109,6 +124,16 @@ impl Playlists {
         let id = self.next_id;
         self.next_id += 1;
         self.items.push(Playlist { id, name: name.to_string(), tracks: Vec::new(), remote: None });
+        self.save();
+        Some(id)
+    }
+
+    /// Создать плейлист сразу с треками (сохранение альбома или подборки). Повторы треков пропускаются.
+    pub fn create_with(&mut self, name: &str, tracks: &[Track]) -> Option<u64> {
+        let id = self.create(name)?;
+        let playlist = self.items.iter_mut().find(|p| p.id == id)?;
+        let mut seen = HashSet::new();
+        playlist.tracks = tracks.iter().filter(|t| seen.insert((t.provider, t.id.clone()))).cloned().collect();
         self.save();
         Some(id)
     }
@@ -222,7 +247,14 @@ impl Playlists {
     }
 
     fn save(&self) {
-        save_or_log(&self.path, "плейлисты", &serialize(&self.items, self.next_id, &self.ignored));
+        save_or_log(&self.path, "плейлисты", &{
+            let mut text = serialize(&self.items, self.next_id, &self.ignored);
+            // Строки в конце: старые версии незнакомое пропускают.
+            for id in self.favorites.iter().filter(|id| self.get(**id).is_some()) {
+                text.push_str(&format!("favorite\t{id}\n"));
+            }
+            text
+        });
     }
 }
 
@@ -559,5 +591,16 @@ mod tests {
     #[test]
     fn no_file_means_no_playlists() {
         assert!(Playlists::open(Some(temp_file("playlists", "missing"))).list().is_empty());
+    }
+
+    #[test]
+    fn favorite_survives_reopening() {
+        let path = std::env::temp_dir().join(format!("mcrate-fav-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut lists = Playlists::open(Some(path.clone()));
+        let id = lists.create("a").unwrap();
+        lists.toggle_favorite(id);
+        assert!(Playlists::open(Some(path.clone())).is_favorite(id));
+        let _ = std::fs::remove_file(&path);
     }
 }

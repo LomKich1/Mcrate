@@ -163,6 +163,8 @@ pub struct GraphicsSettings {
     /// Что показывать на главном экране: волну или звуковую топографию (см. `HomeVisual`).
     pub home_visual: HomeVisual,
     pub window_backdrop: WindowBackdrop,
+    /// Своя картинка фона; `None`: обычный фон темы.
+    pub background: Option<crate::app_background::BackgroundStyle>,
     /// Фон центральной панели поверх материала окна (см. `PaneFill`).
     pub pane_fill: PaneFill,
 }
@@ -181,6 +183,7 @@ impl Default for GraphicsSettings {
             reduce_motion: false,
             home_visual: HomeVisual::Wave,
             window_backdrop: WindowBackdrop::Off,
+            background: None,
             pane_fill: PaneFill::Solid,
         }
     }

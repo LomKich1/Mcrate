@@ -5,6 +5,7 @@
 
 mod account; // вход в аккаунт SoundCloud: состояние для интерфейса (без сети и окон)
 mod app;
+mod app_background;
 mod background;
 mod controller;
 mod covers; // хаб обложек: фоновая загрузка и память (без UI)
