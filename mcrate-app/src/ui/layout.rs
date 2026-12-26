@@ -236,7 +236,7 @@ fn wheel_step(ui: &Ui, st: &mut WheelScroll, scroll_rect: Rect) -> Option<f32> {
     }
 
     // Прокрутка средней кнопкой: едем без сглаживания, скорость задаёт расстояние курсора от значка.
-    let auto = autoscroll::current(ui.ctx()).filter(|a| scroll_rect.contains(a.origin));
+    let auto = autoscroll::current(ui.ctx()).filter(|a| a.speed != 0.0 && scroll_rect.contains(a.origin));
     if let Some(a) = auto {
         st.ease = None;
         if st.auto_frame != a.nr {

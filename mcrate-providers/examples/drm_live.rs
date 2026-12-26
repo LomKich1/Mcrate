@@ -88,9 +88,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let auth = track["track_authorization"].as_str().unwrap_or("");
     let sep = if transcoding_url.contains('?') { '&' } else { '?' };
     let stream_url_req = format!("{transcoding_url}{sep}track_authorization={auth}");
-    let mut req = client
-        .get(&stream_url_req)
-        .header("User-Agent", "Mcrate/drm_live");
+    let mut req = client.get(&stream_url_req);
     // OAuth токен из аргумента командной строки (если передан)
     if let Some(token) = std::env::args().nth(2) {
         req = req.header("Authorization", format!("OAuth {token}"));
@@ -166,7 +164,31 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("PSSH не извлечён — дальше не пойдём")?;
     let cdm = WidevineCdm::load()?;
     println!("== CDM: версия {}", cdm.version());
-    let mut session = cdm.create_session(&pssh)?;
+    // Privacy mode: забираем service-сертификат (POST 08 04) со свежим JWE.
+    // SoundCloud отбивает challenge с сырым client_id (403) — нужен
+    // encrypted_client_id, зашифрованный публичным ключом этого сертификата.
+    let svc_cert = {
+        let tok = license_token.clone();
+        let px = proxy_arg.clone();
+        let from_net = std::thread::spawn(move || {
+            tok.as_deref()
+                .and_then(|t| mcrate_net::widevine::fetch_service_certificate(t, px.as_deref()).ok())
+        })
+        .join()
+        .ok()
+        .flatten();
+        match from_net {
+            Some(c) => {
+                println!("service-сертификат (сеть): {} байт", c.len());
+                Some(c)
+            }
+            None => {
+                println!("[warn] fetch_service_certificate не сработал — пробую tests/browser_svc_resp.bin");
+                std::fs::read("tests/browser_svc_resp.bin").ok()
+            }
+        }
+    };
+    let mut session = cdm.create_session(&pssh, svc_cert.as_deref())?;
     let challenge = session.challenge().to_vec();
     println!("challenge: {} байт", challenge.len());
 

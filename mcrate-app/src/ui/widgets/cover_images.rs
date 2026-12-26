@@ -84,6 +84,30 @@ fn track_texture(ui: &Ui, rect: Rect, track: &Track) -> Option<TextureId> {
     Some(texture_id(ctx, &image, screen_pixels(ctx, rect, &image)))
 }
 
+/// Цвета правого края обложки сверху вниз (четыре полосы): из них растекается фон карточки. `None`: картинки пока нет.
+pub(crate) fn edge_colors(track: &Track) -> Option<[Color32; 4]> {
+    let image = HUB.get()?.peek(track, CoverSize::Small).or_else(|| HUB.get()?.peek(track, CoverSize::Large))?;
+    Some(right_edge(&image))
+}
+
+/// Средний цвет правой восьмой части картинки в каждой из четырёх горизонтальных полос.
+fn right_edge(image: &CoverImage) -> [Color32; 4] {
+    let [width, height] = image.size;
+    let from = width - (width / 8).max(1);
+    std::array::from_fn(|band| {
+        let rows = band * height / 4..((band + 1) * height / 4).max(band * height / 4 + 1).min(height);
+        let (mut sum, mut count) = ([0u32; 3], 0u32);
+        for (x, y) in rows.flat_map(|y| (from..width).map(move |x| (x, y))) {
+            if let Some(pixel) = image.rgba.get((y * width + x) * 4..(y * width + x) * 4 + 3) {
+                sum.iter_mut().zip(pixel).for_each(|(s, p)| *s += u32::from(*p));
+                count += 1;
+            }
+        }
+        let [r, g, b] = sum.map(|s| (s / count.max(1)) as u8);
+        Color32::from_rgb(r, g, b)
+    })
+}
+
 /// Рисует картинку обложки трека в `rect` с заданными радиусами углов.
 /// `false`, если картинки (пока) нет: вызывающий рисует заглушку.
 pub(crate) fn paint_track_image(ui: &Ui, rect: Rect, track: &Track, radius: CornerRadius) -> bool {

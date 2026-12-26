@@ -32,7 +32,7 @@ pub use downloads::Downloads;
 pub use filters::{FilterContext, SourceKind, Tag, TagGroup, TagInfo, TagSelection, available_tags, filter_tracks};
 pub use genres::{GenreCache, GenreState};
 pub use history::{HISTORY_MAX, History, PlayStats};
-pub use home_feed::{FeedArtist, FeedSources, HomeFeed, TagMix, build_feed, taste_profile};
+pub use home_feed::{FeedArtist, FeedSources, HomeFeed, Mix, build_feed, taste_profile};
 pub use tags::{TagCache, TasteProfile};
 pub use likes::Likes;
 pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};

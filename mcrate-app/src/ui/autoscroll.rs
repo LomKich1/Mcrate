@@ -17,6 +17,7 @@ use egui::{Context, CursorIcon, Event, Id, LayerId, Order, Painter, PointerButto
 
 use crate::app::McrateApp;
 use crate::theme::{Theme, with_alpha};
+use crate::ui::axis_lock;
 
 /// Мёртвая зона вокруг значка, пт: пока курсор в ней, страница стоит (и «зажали и повели» от «кликнули» не отличить).
 pub(crate) const DEAD_ZONE: f32 = 12.0;
@@ -52,6 +53,8 @@ pub(crate) struct Input {
     pub focus_lost: bool,
     /// Можно ли начинать (не открыто меню или окно).
     pub can_start: bool,
+    /// Нажали над горизонтальной каруселью: там едет только одна ось.
+    pub sideways: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -61,6 +64,10 @@ struct Active {
     holding: bool,
     /// Пока зажата, курсор уходил за мёртвую зону: значит, это «зажал и повёл», а не клик.
     dragged: bool,
+    /// Начали над каруселью.
+    sideways: bool,
+    /// Ось, выбранная первым движением над каруселью (`true`: вбок). До конца прокрутки не меняется.
+    axis: Option<bool>,
 }
 
 /// Состояние прокрутки СКМ.
@@ -77,6 +84,14 @@ impl AutoScroll {
     /// Где значок (`None`, если прокрутки нет).
     pub(crate) fn origin(&self) -> Option<Pos2> {
         self.active.map(|a| a.origin)
+    }
+
+    /// Скорость прокрутки вправо в пт/с (только над каруселью): то же правило, что по вертикали.
+    pub(crate) fn speed_x(&self, pointer: Option<Pos2>) -> f32 {
+        match (self.active, pointer) {
+            (Some(a), Some(p)) if a.axis == Some(true) => scroll_speed(a.origin.x, p.x),
+            _ => 0.0,
+        }
     }
 
     /// Учитывает события кадра.
@@ -97,7 +112,15 @@ impl AutoScroll {
             && input.can_start
             && let Some(origin) = input.press
         {
-            self.active = Some(Active { origin, holding: true, dragged: false });
+            self.active = Some(Active { origin, holding: true, dragged: false, sideways: input.sideways, axis: None });
+        }
+        if let Some(a) = &mut self.active
+            && a.sideways
+            && a.axis.is_none()
+            && let Some(offset) = input.pointer.map(|p| p - a.origin)
+            && offset.length() > DEAD_ZONE
+        {
+            a.axis = Some(offset.x.abs() > offset.y.abs());
         }
         if let Some(a) = &mut self.active
             && a.holding
@@ -118,7 +141,7 @@ impl AutoScroll {
     /// Скорость прокрутки вниз в пт/с для текущего положения курсора (0, если прокрутки нет).
     pub(crate) fn speed(&self, pointer: Option<Pos2>) -> f32 {
         match (self.active, pointer) {
-            (Some(a), Some(p)) => scroll_speed(a.origin.y, p.y),
+            (Some(a), Some(p)) if !a.sideways || a.axis == Some(false) => scroll_speed(a.origin.y, p.y),
             _ => 0.0,
         }
     }
@@ -131,6 +154,8 @@ pub(crate) struct Frame {
     pub origin: Pos2,
     /// Скорость вниз, пт/с.
     pub speed: f32,
+    /// Скорость вправо, пт/с: для горизонтальных каруселей.
+    pub speed_x: f32,
     /// Номер прохода egui, в котором посчитан кадр (см. заголовок модуля: зачем).
     pub nr: u64,
 }
@@ -160,7 +185,7 @@ pub(crate) fn current(ctx: &Context) -> Option<Frame> {
 /// значок лежит внутри её видимой части. Зовётся и в закадровом проходе Liquid Glass, поэтому смотрит номер кадра.
 pub(crate) fn apply_to_area(ui: &mut Ui) {
     let Some(frame) = current(ui.ctx()) else { return };
-    if !ui.clip_rect().contains(frame.origin) {
+    if frame.speed == 0.0 || !ui.clip_rect().contains(frame.origin) {
         return;
     }
     let key = ui.scope_id().with("autoscroll_applied");
@@ -177,6 +202,7 @@ impl McrateApp {
     /// Разбирает ввод кадра, двигает машину состояний и публикует кадр для областей прокрутки.
     /// Возвращает true, если Esc в этом кадре ушёл на остановку прокрутки (тогда он не должен ещё и вести «назад»).
     pub(crate) fn step_autoscroll(&mut self, ctx: &Context, can_start: bool) -> bool {
+        axis_lock::filter_wheel(ctx);
         let was_active = self.autoscroll.is_active();
         let mut input = ctx.input(|i| {
             let mut input = Input { pointer: i.pointer.latest_pos(), can_start, ..Input::default() };
@@ -196,11 +222,13 @@ impl McrateApp {
         if input.pointer.is_none() {
             input.pointer = input.press;
         }
+        input.sideways = input.press.is_some_and(|p| axis_lock::over_carousel(ctx, p));
         self.autoscroll.update(&input);
 
         let frame = self.autoscroll.origin().map(|origin| Frame {
             origin,
             speed: self.autoscroll.speed(input.pointer),
+            speed_x: self.autoscroll.speed_x(input.pointer),
             nr: ctx.cumulative_pass_nr(),
         });
         publish(ctx, frame);
@@ -215,12 +243,12 @@ impl McrateApp {
     pub(crate) fn paint_autoscroll_marker(&self, ctx: &Context, theme: &Theme) {
         let Some(origin) = self.autoscroll.origin() else { return };
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("autoscroll_marker")));
-        paint_marker(&painter, theme, origin);
+        paint_marker(&painter, theme, origin, self.autoscroll.active.is_some_and(|a| a.sideways));
     }
 }
 
-/// Круг со стрелками вверх и вниз и точкой в центре, в цветах темы.
-fn paint_marker(painter: &Painter, theme: &Theme, center: Pos2) {
+/// Круг со стрелками вверх и вниз (над каруселью ещё вбок) и точкой в центре, в цветах темы.
+fn paint_marker(painter: &Painter, theme: &Theme, center: Pos2, sideways: bool) {
     let p = &theme.palette;
     painter.circle(center, MARKER_RADIUS, with_alpha(p.surface_container, 235), Stroke::new(1.5, p.primary));
     painter.circle_filled(center, 2.5, p.primary);
@@ -228,7 +256,12 @@ fn paint_marker(painter: &Painter, theme: &Theme, center: Pos2) {
         let tip = center + vec2(0.0, sign * (ARROW_GAP + ARROW_HEIGHT));
         let base_y = center.y + sign * ARROW_GAP;
         let points = vec![tip, Pos2::new(center.x - ARROW_HALF_WIDTH, base_y), Pos2::new(center.x + ARROW_HALF_WIDTH, base_y)];
-        painter.add(Shape::convex_polygon(points, p.primary, Stroke::NONE));
+        painter.add(Shape::convex_polygon(points.clone(), p.primary, Stroke::NONE));
+        if sideways {
+            // Те же треугольники, повёрнутые набок.
+            let turned = points.iter().map(|q| center + vec2(q.y - center.y, q.x - center.x)).collect();
+            painter.add(Shape::convex_polygon(turned, p.primary, Stroke::NONE));
+        }
     }
 }
 
@@ -321,6 +354,18 @@ mod tests {
         let s = state_after(&[press()]);
         assert_eq!(s.speed(None), 0.0);
         assert_eq!(AutoScroll::default().speed(Some(FAR)), 0.0);
+    }
+
+    #[test]
+    fn carousel_locks_the_axis_of_the_first_movement() {
+        let over = Input { sideways: true, ..press() };
+        let moved = |x: f32, y: f32| Input { pointer: Some(ORIGIN + vec2(x, y)), ..Input::default() };
+        let s = state_after(&[over, moved(60.0, 5.0), moved(60.0, 90.0)]);
+        let pointer = Some(ORIGIN + vec2(60.0, 90.0));
+        assert!(s.speed_x(pointer) > 0.0);
+        assert_eq!(s.speed(pointer), 0.0, "страница не едет, пока листают вбок");
+        let s = state_after(&[over, moved(3.0, 60.0), moved(90.0, 60.0)]);
+        assert_eq!(s.speed_x(Some(ORIGIN + vec2(90.0, 60.0))), 0.0);
     }
 
     #[test]

@@ -379,6 +379,10 @@ struct KeyInformation {
 
 /// Реализация хоста для CDM. Все коллбэки CDM пишут сюда и разблокируют
 /// ожидающий поток.
+/// Promise id для `SetServerCertificate` — отличие его OnResolvePromise от
+/// других промисов (CreateSession использует OnResolveNewSessionPromise).
+const CERT_PROMISE_ID: u32 = 5;
+
 pub struct HostState {
     /// Готовность CDM (`OnInitialized`).
     initialized: AtomicBool,
@@ -392,6 +396,8 @@ pub struct HostState {
     reject: Mutex<Option<(u32, u32, Vec<u8>)>>,
     /// reject готов.
     reject_ready: AtomicBool,
+    /// Promise id, разрешённый через `OnResolvePromise` (ожидание SetServerCertificate).
+    cert_resolved: Mutex<Option<u32>>,
     /// Ключи сессии: key_id (16 байт) → 16-байтный ключ.
     keys: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
 }
@@ -405,6 +411,7 @@ impl HostState {
             message_ready: AtomicBool::new(false),
             reject: Mutex::new(None),
             reject_ready: AtomicBool::new(false),
+            cert_resolved: Mutex::new(None),
             keys: Mutex::new(HashMap::new()),
         }
     }
@@ -620,8 +627,17 @@ unsafe extern "C" fn h_on_resolve_new_session_promise(
     }
 }
 
-/// `OnResolvePromise(promise_id)` — слот 6. No-op.
-unsafe extern "C" fn h_on_resolve_promise(_obj: *mut u8, _promise_id: u32) {}
+/// `OnResolvePromise(promise_id)` — слот 6. Запоминает promise_id: нужен для
+/// ожидания `SetServerCertificate` перед созданием сессии (privacy mode).
+unsafe extern "C" fn h_on_resolve_promise(obj: *mut u8, promise_id: u32) {
+    let state = unsafe { state_from_obj(obj) };
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: state валиден (проверен выше); HostState утекает намеренно.
+    let state = unsafe { &*state };
+    *state.cert_resolved.lock().unwrap() = Some(promise_id);
+}
 
 /// `OnRejectPromise(promise_id, exception, system_code, msg, msg_size)` — слот 7.
 unsafe extern "C" fn h_on_reject_promise(
@@ -972,23 +988,84 @@ impl WidevineCdm {
     /// Блокирует поток до получения challenge от CDM (через
     /// `OnSessionMessage`). Возвращает `WvineSession` с готовым challenge
     /// для license-запроса.
-    pub fn create_session(&self, pssh: &[u8]) -> Result<WvineSession, Box<dyn std::error::Error>> {
+    pub fn create_session(&self, pssh: &[u8], svc_cert: Option<&[u8]>) -> Result<WvineSession, Box<dyn std::error::Error>> {
         let cdm = unsafe { self.create_cdm()? };
-        // SAFETY: cdm — валидный указатель на ContentDecryptionModule_10.
-        // Вызываем Initialize(3 bools) через vtable слот 0.
+        // SAFETY: state валиден — HostState живёт всё время работы.
+        let state = host_state_ptr() as *mut HostState;
+        let state_ref = unsafe { &*state };
         eprintln!("[dbg] vtable_init: вызываю Initialize");
         unsafe { vtable_init(cdm) };
         eprintln!("[dbg] Initialize вызван, жду OnInitialized");
         // Ждём OnInitialized от CDM.
-        let state = host_state_ptr() as *mut HostState;
         if state.is_null() || !unsafe { (*state).wait_initialized() } {
             eprintln!("[dbg] таймаут инициализации");
             unsafe { vtable_call1(cdm, 19) }; // Destroy (слот 19 по content_decryption_module.h)
             return Err("CDM не инициализировался (таймаут)".into());
         }
         eprintln!("[dbg] OnInitialized получен");
-        // SAFETY: state валиден.
-        let state_ref = unsafe { &*state };
+        // Privacy mode: передаём service-сертификат в CDM до создания сессии.
+        // SoundCloud отбивает challenge с сырым client_id (403) — требует
+        // encrypted_client_id, зашифрованный публичным ключом сертификата.
+        if let Some(cert) = svc_cert {
+            // Кандидаты: голый DrmCertificate, SignedDrmCertificate и полный
+            // SignedMessage{type:5} — CDM может ожидать разные уровни обёртки.
+            let mut candidates: Vec<&[u8]> = Vec::new();
+            if let Some(signed) = signed_msg_inner(cert) {
+                if let Some(drm_cert) = extract_pb_msg(signed, 1) {
+                    candidates.push(drm_cert);
+                }
+                candidates.push(signed);
+            }
+            candidates.push(cert);
+            let mut cert_ok = false;
+            for (idx, cand) in candidates.iter().enumerate() {
+                // Сбрасываем stale-reject перед новой попыткой.
+                *state_ref.reject.lock().unwrap() = None;
+                state_ref.reject_ready.store(false, Ordering::Release);
+                eprintln!("[dbg] SetServerCertificate (кандидат {idx}, {} байт)", cand.len());
+                // SAFETY: cdm валиден; cand — валидный срез.
+                unsafe {
+                    vtable_set_server_certificate(
+                        cdm,
+                        CERT_PROMISE_ID,
+                        cand.as_ptr() as *mut c_void,
+                        cand.len() as u32,
+                    );
+                }
+                let mut rejected = false;
+                for _ in 0..CALLBACK_WAIT_TIMEOUT_TICKS {
+                    if state_ref.cert_resolved.lock().unwrap().as_ref() == Some(&CERT_PROMISE_ID) {
+                        cert_ok = true;
+                        break;
+                    }
+                    if state_ref.reject_ready.load(Ordering::Acquire) {
+                        rejected = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(CALLBACK_WAIT_STEP_MS));
+                }
+                if cert_ok {
+                    break;
+                }
+                if rejected {
+                    let (e, s, m) = state_ref.reject.lock().unwrap()
+                        .take()
+                        .unwrap_or((0, 0, Vec::new()));
+                    let msg = String::from_utf8_lossy(&m).into_owned();
+                    eprintln!("[dbg] SetServerCertificate отклонён (кандидат {idx}): exception={e:#x}, system_code={s:#x}, msg={msg:?}");
+                }
+                if idx + 1 >= candidates.len() {
+                    unsafe { vtable_call1(cdm, 19) }; // Destroy
+                    return Err("SetServerCertificate: CDM отклонил все форматы сертификата".into());
+                }
+            }
+            if !cert_ok {
+                unsafe { vtable_call1(cdm, 19) }; // Destroy
+                return Err("SetServerCertificate: таймаут OnResolvePromise".into());
+            }
+            eprintln!("[dbg] service-сертификат установлен (privacy mode)");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         // Создаём сессию: CreateSessionAndGenerateRequest(promise_id=1,
         // SessionType::kTemporary=0, InitDataType::kCenc=0, init_data, size).
         // (kTemporary=0 по content_decryption_module.h; persistent=1 требует FileIO.)
@@ -1196,6 +1273,97 @@ unsafe fn vtable_create_session(cdm: *mut u8, promise_id: u32, session_type: u32
 ///
 /// # Safety
 /// `cdm` — валидный указатель на ContentDecryptionModule_10.
+/// `SetServerCertificate(promise_id, data, size)` — слот 2 vtable CDM.
+/// Передаёт service-сертификат license-сервера в CDM (privacy mode): CDM
+/// шифрует им client_id и кладёт в challenge как `encrypted_client_id`.
+unsafe fn vtable_set_server_certificate(
+    cdm: *mut u8,
+    promise_id: u32,
+    data: *mut c_void,
+    size: u32,
+) {
+    // SAFETY: cdm указывает на объект с vptr в первом слове.
+    let vptr = unsafe { *(cdm as *mut *mut c_void) };
+    // SAFETY: vptr — массив функций; слот 2 = SetServerCertificate.
+    let func: unsafe extern "C" fn(*mut u8, u32, *mut c_void, u32) =
+        unsafe { std::mem::transmute(*((vptr as *mut *mut c_void).add(2))) };
+    unsafe { func(cdm, promise_id, data, size) };
+}
+
+/// Извлекает length-delimited поле (wire type 2) из protobuf-сообщения.
+/// Нужен чтобы достать `drm_certificate` (field 1) из SignedDrmCertificate.
+fn extract_pb_msg(data: &[u8], field: u8) -> Option<&[u8]> {
+    let mut i = 0usize;
+    while i < data.len() {
+        let tag = data[i];
+        i += 1;
+        let field_num = tag >> 3;
+        let wire = tag & 7;
+        if wire == 2 {
+            // Length-delimited: читаем varint-длину, затем значение.
+            let mut len = 0usize;
+            let mut shift = 0u32;
+            loop {
+                let b = *data.get(i)?;
+                i += 1;
+                len |= ((b & 0x7f) as usize) << shift;
+                if b & 0x80 == 0 {
+                    break;
+                }
+                shift += 7;
+            }
+            let end = i.checked_add(len)?;
+            if end > data.len() {
+                return None;
+            }
+            if field_num == field {
+                return Some(&data[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        // Пропускаем прочие wire-типы: varint / fixed64 / fixed32.
+        match wire {
+            0 => loop {
+                let b = *data.get(i)?;
+                i += 1;
+                if b & 0x80 == 0 {
+                    break;
+                }
+            },
+            1 => i = i.checked_add(8)?,
+            5 => i = i.checked_add(4)?,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Извлекает `msg` (field 2, bytes) из верхнеуровневого SignedMessage
+/// (`08 05 12 <len> <msg>` — type=5 SERVICE_CERTIFICATE): inner SignedDrmCertificate.
+fn signed_msg_inner(signed: &[u8]) -> Option<&[u8]> {
+    if signed.len() < 5 || signed[0] != 0x08 || signed[1] != 0x05 || signed[2] != 0x12 {
+        return None;
+    }
+    let mut i = 3usize;
+    let mut len = 0usize;
+    let mut shift = 0u32;
+    loop {
+        let b = *signed.get(i)?;
+        i += 1;
+        len |= ((b & 0x7f) as usize) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    let end = i.checked_add(len)?;
+    if end > signed.len() {
+        return None;
+    }
+    Some(&signed[i..end])
+}
+
 unsafe fn vtable_update_session(cdm: *mut u8, promise_id: u32, session_id: *mut c_void, session_id_size: u32, response: *mut c_void, response_size: u32) {
     // SAFETY: cdm указывает на объект с vptr в первом слове.
     let vptr = unsafe { *(cdm as *mut *mut c_void) };
@@ -1258,9 +1426,15 @@ pub fn request_license(challenge: &[u8], license_token: Option<&str>, proxy: Opt
     let resp = client
         .post(&url)
         .header("Content-Type", "application/octet-stream")
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0",
+        )
+        .header("Accept", "*/*")
+        .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
         .header("Origin", "https://soundcloud.com")
         .header("Referer", "https://soundcloud.com/")
+        .header("TE", "trailers")
         .body(challenge.to_vec())
         .send()
         .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
@@ -1279,6 +1453,68 @@ pub fn request_license(challenge: &[u8], license_token: Option<&str>, proxy: Opt
 
     // Ответ — сырой protobuf Widevine License Response.
     // CDM сам разберёт его в UpdateSession.
+    resp.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
+            status,
+            reason: format!("не удалось прочитать ответ: {e}"),
+        })
+}
+
+/// Забирает service-сертификат у license-сервера (privacy mode).
+///
+/// POST `08 04` (service_certificate_challenge) на
+/// `LICENSE_ENDPOINT?license_token=<JWE>`; ответ — `SignedMessage{type:5,
+/// msg:SignedDrmCertificate}` (его CDM принимает в `SetServerCertificate`).
+///
+/// Блокирует поток (reqwest::blocking) — вызывать из отдельного потока.
+pub fn fetch_service_certificate(
+    license_token: &str,
+    proxy: Option<&str>,
+) -> Result<Vec<u8>, crate::drm::DrmError> {
+    let url = format!("{LICENSE_ENDPOINT}?license_token={license_token}");
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .http1_only();
+    if let Some(proxy_url) = proxy {
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy_url).map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
+                status: 0,
+                reason: format!("невалидный прокси {proxy_url}: {e}"),
+            })?,
+        );
+    }
+    let client = builder
+        .build()
+        .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
+            status: 0,
+            reason: format!("клиент не построен: {e}"),
+        })?;
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/octet-stream")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0",
+        )
+        .header("Accept", "*/*")
+        .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+        .header("Origin", "https://soundcloud.com")
+        .header("Referer", "https://soundcloud.com/")
+        .header("TE", "trailers")
+        .body(vec![0x08u8, 0x04])
+        .send()
+        .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {
+            status: 0,
+            reason: format!("сетевая ошибка: {e}"),
+        })?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        let body = resp.text().unwrap_or_default();
+        let preview: String = body.chars().take(200).collect();
+        eprintln!("[dbg] service-certificate {status}: {preview}");
+        return Err(crate::drm::DrmError::LicenseRejected { status });
+    }
     resp.bytes()
         .map(|b| b.to_vec())
         .map_err(|e| crate::drm::DrmError::LicenseRequestFailed {

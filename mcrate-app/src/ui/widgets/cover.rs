@@ -50,7 +50,7 @@ pub(crate) fn artist_avatar(ui: &mut Ui, theme: &Theme, rect: Rect, avatar_url: 
 }
 
 /// То же, но с отдельным радиусом у каждого угла (плитки коллажа).
-fn track_cover_shaped(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, radius: CornerRadius) {
+pub(crate) fn track_cover_shaped(ui: &mut Ui, theme: &Theme, rect: Rect, track: &Track, radius: CornerRadius) {
     if !paint_track_image(ui, rect, track, radius) {
         cover_tile_shaped(ui, theme, rect, &track.id, radius);
     }

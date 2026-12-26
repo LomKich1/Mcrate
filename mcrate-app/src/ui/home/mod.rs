@@ -8,6 +8,7 @@
 //! смену трека, прогресс, курсор и клики. В настройках доступно уменьшение движения. Высота, яркость и скорость лент
 //! следуют за настоящим спектром из аудиодвижка (`Controller::visualizer`, 128 полос); на паузе спектр игнорируется.
 
+mod carousel;
 mod dashboard;
 mod feed;
 mod header;
@@ -15,6 +16,7 @@ mod media_card;
 mod search_host;
 mod search_results;
 mod search_swap;
+mod shade;
 mod shelf;
 mod shelves;
 mod wave_block;

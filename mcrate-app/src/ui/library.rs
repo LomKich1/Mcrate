@@ -38,6 +38,7 @@ const DOWNLOADS_SCROLL_KEY: &str = "downloaded_page_scroll";
 const LIKED_SCROLL_KEY: &str = "liked_page_scroll";
 /// Ключ общей прокрутки узкой страницы альбома.
 const ALBUM_SCROLL_KEY: &str = "album_page_scroll";
+const MIX_SCROLL_KEY: &str = "mcrate_mix_scroll";
 /// Отступ над индикатором загрузки альбома, px.
 const ALBUM_LOADING_GAP: f32 = 24.0;
 /// Размер индикатора загрузки альбома, px.
@@ -88,6 +89,8 @@ enum TrackCollectionKind {
     Liked,
     /// Альбом или плейлист сервиса (`McrateApp::open_album`, треки в `Controller::album_page`).
     Album,
+    /// Подборка или микс с главной (`McrateApp::open_mix`).
+    Mix,
 }
 
 impl TrackCollectionKind {
@@ -98,6 +101,7 @@ impl TrackCollectionKind {
             Self::Downloaded => "Скачанные",
             Self::Liked => "Понравившиеся",
             Self::Album => "Альбом",
+            Self::Mix => "Подборка",
         }
     }
 
@@ -107,6 +111,7 @@ impl TrackCollectionKind {
             Self::Downloaded => DOWNLOADS_SCROLL_KEY,
             Self::Liked => LIKED_SCROLL_KEY,
             Self::Album => ALBUM_SCROLL_KEY,
+            Self::Mix => MIX_SCROLL_KEY,
         }
     }
 
@@ -139,10 +144,22 @@ impl McrateApp {
         self.track_collection_view(ui, theme, TrackCollectionKind::Album);
     }
 
+    /// Подборка с главной: та же страница. Без открытой подборки показывать нечего.
+    pub(crate) fn collection_mix_view(&mut self, ui: &mut Ui, theme: &Theme) {
+        if self.open_mix.is_none() {
+            self.view = View::Home;
+            return;
+        }
+        self.track_collection_view(ui, theme, TrackCollectionKind::Mix);
+    }
+
     /// Название страницы: у альбома то, под которым его открыли, у остальных коллекций постоянное.
     fn collection_title(&self, kind: TrackCollectionKind) -> Cow<'static, str> {
         match (kind, &self.open_album) {
             (TrackCollectionKind::Album, Some(album)) if !album.title.is_empty() => Cow::Owned(album.title.clone()),
+            (TrackCollectionKind::Mix, _) => {
+                self.open_mix.as_ref().map_or(Cow::Borrowed(kind.title()), |mix| Cow::Owned(mix.title.clone()))
+            }
             _ => Cow::Borrowed(kind.title()),
         }
     }
@@ -157,6 +174,7 @@ impl McrateApp {
                 Cow::Owned(format!("mcrate-album-{:?}-{}-{}", album.provider, album.id, album.title))
             }
             (TrackCollectionKind::Album, None) => Cow::Borrowed("mcrate-album"),
+            (TrackCollectionKind::Mix, _) => Cow::Borrowed("mcrate-mix"),
         }
     }
 
@@ -172,6 +190,7 @@ impl McrateApp {
             TrackCollectionKind::Downloaded => &self.ctl.downloaded,
             TrackCollectionKind::Liked => self.ctl.likes.items(),
             TrackCollectionKind::Album => self.ctl.album_tracks(),
+            TrackCollectionKind::Mix => self.open_mix.as_ref().map_or(&[], |mix| mix.tracks.as_slice()),
         }
     }
 
@@ -180,6 +199,9 @@ impl McrateApp {
         // У каждого альбома своя область id: иначе смещение прокрутки прошлого альбома переехало бы на следующий.
         let scope = self.open_album.as_ref().filter(|_| kind == TrackCollectionKind::Album);
         let scope = scope.map(|album| (album.provider, album.id.clone(), album.title.clone()));
+        // То же у подборок: у каждой своя прокрутка.
+        let mix = self.open_mix.as_ref().filter(|_| kind == TrackCollectionKind::Mix).map(|mix| mix.title.clone());
+        let scope = scope.or_else(|| mix.map(|title| (ProviderKind::SoundCloud, String::new(), title)));
         let retry = match scope {
             Some(scope) => ui.push_id(scope, |ui| self.track_collection_page(ui, theme, kind)).inner,
             None => self.track_collection_page(ui, theme, kind),
@@ -332,7 +354,7 @@ impl McrateApp {
             let added = match kind {
                 TrackCollectionKind::Liked => self.ctl.liked_at(track),
                 TrackCollectionKind::Downloaded => self.ctl.downloaded_at(track),
-                TrackCollectionKind::Local | TrackCollectionKind::Album => None,
+                TrackCollectionKind::Local | TrackCollectionKind::Album | TrackCollectionKind::Mix => None,
             };
             RowCells { album: track.album.as_ref().map(|album| album.title.clone()), date: added.map(fmt_date) }
         }
@@ -499,6 +521,8 @@ impl McrateApp {
             TrackCollectionKind::Downloaded => self.empty_downloads(ui, theme),
             TrackCollectionKind::Liked => self.empty_likes(ui, theme),
             TrackCollectionKind::Album => self.empty_album(ui, theme),
+            // Пустых подборок не бывает: они строятся из треков.
+            TrackCollectionKind::Mix => {}
         }
     }
 

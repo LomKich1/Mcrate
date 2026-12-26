@@ -76,6 +76,7 @@ impl Place {
             View::TrackCollection => return Up::CameFrom(Place::at(View::Home)),
             // Экрана «Библиотека» нет: свои списки открываются из левой панели и ведут «назад» на главную.
             View::CollectionLiked | View::CollectionDownloaded | View::Library | View::CollectionPlaylist => View::Home,
+            View::CollectionMix => View::Home,
         };
         Up::To(Place::at(view))
     }

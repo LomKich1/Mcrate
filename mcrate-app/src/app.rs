@@ -45,6 +45,8 @@ pub enum View {
     /// Один плейлист (какой именно, хранит `McrateApp::open_playlist`).
     CollectionPlaylist,
     CollectionDownloaded,
+    /// Подборка или микс с главной (какой именно, хранит `McrateApp::open_mix`).
+    CollectionMix,
     /// Экран автора (какой именно, хранит `McrateApp::open_artist`).
     Artist,
     /// Альбом или плейлист сервиса, из которого трек (какой именно, хранит `McrateApp::open_album`).
@@ -64,6 +66,7 @@ impl View {
             // Свои списки идут сразу за главной: «внутрь» = вправо, «назад» = влево.
             View::CollectionLiked => 2,
             View::CollectionPlaylist => 5,
+            View::CollectionMix => 8,
             View::CollectionDownloaded => 6,
             View::Library => 7,
             // Альбом и автор открываются из любого места, поэтому стоят после раздела: «вглубь» = вправо.
@@ -153,7 +156,7 @@ pub struct McrateApp {
     /// Вкладка, по которой щёлкнули в этом кадре. Отрисовка читает приложение через `&self`, поэтому клик кладётся сюда,
     /// а применяет его `refresh_filter` в начале следующего кадра.
     pub(crate) liked_scope_pick: Cell<Option<SearchScope>>,
-    filter_key: Option<(usize, View)>,
+    pub(crate) filter_key: Option<(usize, View)>,
     pub seek_drag: Option<f32>,
     /// Состояние экрана «Сейчас играет»: панель текста, её анимация, раскладка карточек.
     pub np: NowPlayingState,
@@ -173,6 +176,8 @@ pub struct McrateApp {
     pub playlist_dialog: Option<crate::ui::playlists::PlaylistDialog>,
     /// Какой плейлист открыт на экране `View::CollectionPlaylist`.
     pub open_playlist: Option<u64>,
+    /// Копия открытой подборки: пересчёт ленты не меняет список под курсором.
+    pub(crate) open_mix: Option<mcrate_core::Mix>,
     /// Какой автор открыт на экране `View::Artist`.
     pub open_artist: Option<mcrate_core::ArtistRef>,
     /// Выбранная вкладка страницы автора (состояние представления, не данные движка).
@@ -282,6 +287,7 @@ impl McrateApp {
             track_menu: None,
             playlist_dialog: None,
             open_playlist: None,
+            open_mix: None,
             open_artist: None,
             artist_section: crate::ui::artist::ArtistSection::default(),
             open_album: None,
@@ -309,6 +315,7 @@ impl McrateApp {
             View::CollectionLiked => self.collection_liked_view(ui, theme),
             View::CollectionPlaylist => self.collection_playlist_view(ui, theme),
             View::CollectionDownloaded => self.collection_downloaded_view(ui, theme),
+            View::CollectionMix => self.collection_mix_view(ui, theme),
             View::Library => self.library_view(ui, theme),
             View::Artist => self.artist_view(ui, theme),
             View::TrackCollection => self.album_view(ui, theme),
@@ -572,6 +579,7 @@ impl McrateApp {
         let count = match self.view {
             View::Library => self.ctl.library.len(),
             View::CollectionDownloaded => self.ctl.downloaded.len(),
+            View::CollectionMix => self.open_mix.as_ref().map_or(0, |mix| mix.tracks.len()),
             View::CollectionLiked => self.ctl.likes.items().len(),
             View::TrackCollection => self.ctl.album_tracks().len(),
             _ => {
@@ -586,6 +594,7 @@ impl McrateApp {
         self.filtered = match self.view {
             View::Library => self.ctl.library.clone(),
             View::CollectionDownloaded => self.ctl.downloaded.clone(),
+            View::CollectionMix => self.open_mix.as_ref().map(|mix| mix.tracks.clone()).unwrap_or_default(),
             View::CollectionLiked => scoped_likes(self.ctl.likes.items(), self.liked_scope),
             View::TrackCollection => self.ctl.album_tracks().to_vec(),
             _ => Vec::new(),

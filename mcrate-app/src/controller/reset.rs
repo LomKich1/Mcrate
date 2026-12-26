@@ -44,7 +44,8 @@ impl Controller {
         self.profile = Profile::open(paths::profile_file());
         self.genres = GenreCache::open(paths::genres_file());
         let discovery = self.rt.as_ref().and_then(|rt| super::new_discovery(rt, self.soundcloud.as_ref()));
-        self.home.reset(discovery);
+        let avatars = self.rt.as_ref().and_then(|rt| super::new_avatars(rt, self.soundcloud.as_ref()));
+        self.home.reset(discovery, avatars);
         self.subscriptions = Subscriptions::open(paths::subscriptions_file());
     }
 

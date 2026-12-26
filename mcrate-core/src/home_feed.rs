@@ -1,4 +1,4 @@
-//! Лента главного экрана: персональный микс, подборки по тегам, недавнее и любимые авторы.
+//! Лента главного экрана: подборки по тегам, миксы по авторам, недавнее и любимые авторы.
 //!
 //! Всё считается локально. Вкус складывается из прослушиваний, лайков и подписок; кандидаты это свои файлы и треки,
 //! которые приложение заранее получило у сервисов (`candidates`).
@@ -18,7 +18,13 @@ const SUBSCRIBED_BONUS: f64 = 0.6;
 const HALF_LIFE_SECS: f64 = 30.0 * 24.0 * 60.0 * 60.0;
 /// Прибавка подписке в списке любимых авторов.
 const SUBSCRIBED_ARTIST_BONUS: f64 = 5.0;
+/// Сколько миксов по авторам показываем и сколько в каждом треков.
+const MIXES_MAX: usize = 10;
 const MIX_LEN: usize = 30;
+/// Меньше этого микс не показывается.
+const MIX_MIN: usize = 5;
+/// Сколько треков самого автора берём в его микс.
+const MIX_ANCHORS: usize = 8;
 const RECENT_LEN: usize = 14;
 const ARTISTS_LEN: usize = 14;
 const PICKS_MAX: usize = 6;
@@ -41,10 +47,10 @@ pub struct FeedSources<'a> {
     pub now: u64,
 }
 
-/// Подборка по одному тегу.
+/// Список треков с названием: подборка по тегу или микс по автору.
 #[derive(Debug, Clone)]
-pub struct TagMix {
-    pub tag: String,
+pub struct Mix {
+    pub title: String,
     pub tracks: Vec<Track>,
 }
 
@@ -58,12 +64,10 @@ pub struct FeedArtist {
 /// Готовая лента.
 #[derive(Debug, Clone, Default)]
 pub struct HomeFeed {
-    pub mix: Vec<Track>,
     pub recent: Vec<Track>,
-    pub picks: Vec<TagMix>,
+    pub picks: Vec<Mix>,
+    pub mixes: Vec<Mix>,
     pub artists: Vec<FeedArtist>,
-    /// Главные теги вкуса.
-    pub top_tags: Vec<String>,
 }
 
 type Key = (ProviderKind, String);
@@ -164,7 +168,7 @@ fn blend(new: &[Track], familiar: &[Track], limit: usize) -> Vec<Track> {
     out
 }
 
-fn tag_mixes(profile: &TasteProfile, new: &[Track], familiar: &[Track], tags_of: &dyn Fn(&Track) -> Vec<String>) -> Vec<TagMix> {
+fn tag_mixes(profile: &TasteProfile, new: &[Track], familiar: &[Track], tags_of: &dyn Fn(&Track) -> Vec<String>) -> Vec<Mix> {
     let mut used: HashSet<Key> = HashSet::new();
     let mut mixes = Vec::new();
     for tag in profile.top(PICKS_MAX * 3) {
@@ -179,7 +183,7 @@ fn tag_mixes(profile: &TasteProfile, new: &[Track], familiar: &[Track], tags_of:
             continue;
         }
         used.extend(tracks.iter().map(key));
-        mixes.push(TagMix { tag, tracks });
+        mixes.push(Mix { title: tag, tracks });
         if mixes.len() == PICKS_MAX {
             break;
         }
@@ -215,7 +219,51 @@ fn favourite_artists(src: &FeedSources) -> Vec<FeedArtist> {
         }
     }
     found.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.artist.name.cmp(&b.0.artist.name)));
-    found.into_iter().take(ARTISTS_LEN).map(|(artist, _)| artist).collect()
+    found.into_iter().take(ARTISTS_LEN * 2).map(|(artist, _)| artist).collect()
+}
+
+fn by_artist(track: &Track, name: &str) -> bool {
+    track.artists.iter().any(|a| a.trim().to_lowercase() == name)
+}
+
+/// Микс по автору: его треки вперемешку с близкими по тегам, новыми и знакомыми.
+fn artist_mix(artist: &FeedArtist, pool: &[&Track], tags_of: &dyn Fn(&Track) -> Vec<String>) -> Vec<Track> {
+    let name = artist.artist.name.trim().to_lowercase();
+    let own: Vec<Track> = pool.iter().filter(|t| by_artist(t, &name)).take(MIX_ANCHORS).map(|t| (*t).clone()).collect();
+    let tags: HashSet<String> = own.iter().flat_map(tags_of).map(|t| tag_key(&t)).collect();
+    let mut similar: Vec<(usize, &Track)> = pool
+        .iter()
+        .filter(|t| !by_artist(t, &name))
+        .map(|t| (tags_of(t).iter().filter(|x| tags.contains(&tag_key(x))).count(), *t))
+        .filter(|(shared, _)| *shared > 0)
+        .collect();
+    similar.sort_by_key(|(shared, _)| std::cmp::Reverse(*shared));
+    let similar: Vec<Track> = similar.into_iter().map(|(_, t)| t.clone()).collect();
+    if own.is_empty() {
+        return Vec::new();
+    }
+    blend(&similar, &own, MIX_LEN)
+}
+
+fn artist_mixes(artists: &[FeedArtist], src: &FeedSources, tags_of: &dyn Fn(&Track) -> Vec<String>) -> Vec<Mix> {
+    let known = known_weights(src);
+    let mut seen = HashSet::new();
+    let pool: Vec<&Track> =
+        src.candidates.iter().chain(known.iter().map(|(t, _)| t)).chain(src.library).filter(|t| seen.insert(key(t))).collect();
+    let mut out: Vec<Mix> = Vec::new();
+    for artist in artists {
+        let tracks = artist_mix(artist, &pool, tags_of);
+        // Почти такой же микс, как уже есть, не нужен (авторы с одним и тем же тегом).
+        let ids: HashSet<Key> = tracks.iter().map(key).collect();
+        let repeats = out.iter().any(|m| m.tracks.iter().filter(|t| ids.contains(&key(t))).count() * 5 > ids.len() * 4);
+        if tracks.len() >= MIX_MIN && !repeats {
+            out.push(Mix { title: format!("Микс: {}", artist.artist.name), tracks });
+        }
+        if out.len() == MIXES_MAX {
+            break;
+        }
+    }
+    out
 }
 
 /// Строит всю ленту.
@@ -223,12 +271,13 @@ pub fn build_feed(src: &FeedSources, tags_of: &dyn Fn(&Track) -> Vec<String>) ->
     let profile = taste_profile(src, tags_of);
     let new = discoveries(src, &profile, tags_of);
     let familiar = quick_pick(src.history, src.likes, src.subscriptions, src.now, 200);
+    // Для миксов смотрим на большее число авторов, чем показываем: не у каждого наберётся треков.
+    let artists = favourite_artists(src);
     HomeFeed {
-        mix: blend(&new, &familiar, MIX_LEN),
         recent: src.history.items().iter().take(RECENT_LEN).cloned().collect(),
         picks: tag_mixes(&profile, &new, &familiar, tags_of),
-        artists: favourite_artists(src),
-        top_tags: profile.top(3),
+        mixes: artist_mixes(&artists, src, tags_of),
+        artists: artists.into_iter().take(ARTISTS_LEN).collect(),
     }
 }
 
@@ -249,36 +298,52 @@ mod tests {
         }
     }
 
+    fn sources<'a>(history: &'a History, likes: &'a Likes, subs: &'a Subscriptions, candidates: &'a [Track]) -> FeedSources<'a> {
+        FeedSources { history, likes, subscriptions: subs, library: &[], candidates, now: NOW }
+    }
+
     fn feed(history: &History, subs: &Subscriptions, candidates: &[Track]) -> HomeFeed {
-        let likes = Likes::open(None);
-        let src = FeedSources { history, likes: &likes, subscriptions: subs, library: &[], candidates, now: NOW };
-        build_feed(&src, &|t| t.genres.clone())
+        build_feed(&sources(history, &Likes::open(None), subs, candidates), &|t| t.genres.clone())
     }
 
     #[test]
     fn empty_data_gives_empty_feed() {
         let f = feed(&History::open(None), &Subscriptions::open(None), &[]);
-        assert!(f.mix.is_empty() && f.picks.is_empty() && f.artists.is_empty());
+        assert!(f.mixes.is_empty() && f.picks.is_empty() && f.artists.is_empty());
     }
 
     #[test]
     fn candidates_with_listened_tags_come_first() {
         let mut h = History::open(None);
         h.push_at(track("heard", "A", "phonk"), NOW);
-        let f = feed(&h, &Subscriptions::open(None), &[track("jazz", "B", "jazz"), track("phonk", "C", "phonk")]);
-        assert_eq!(f.mix[0].id, "phonk");
-        assert_eq!(f.top_tags, ["phonk"]);
+        let (likes, subs) = (Likes::open(None), Subscriptions::open(None));
+        let candidates = [track("jazz", "B", "jazz"), track("phonk", "C", "phonk")];
+        let src = sources(&h, &likes, &subs, &candidates);
+        let tags = |t: &Track| t.genres.clone();
+        assert_eq!(discoveries(&src, &taste_profile(&src, &tags), &tags)[0].id, "phonk");
     }
 
     #[test]
     fn subscription_alone_shapes_the_taste() {
         let mut subs = Subscriptions::open(None);
         subs.subscribe(&ArtistRef::new("Fav", ProviderKind::SoundCloud, None), Scope::All);
+        let (h, likes) = (History::open(None), Likes::open(None));
         let candidates = [track("x", "Other", "polka"), track("y", "Fav", "dnb")];
-        let f = feed(&History::open(None), &subs, &candidates);
-        assert_eq!(f.mix[0].id, "y");
-        assert_eq!(f.top_tags, ["dnb"]);
-        assert_eq!(f.artists[0].artist.name, "Fav");
+        let src = sources(&h, &likes, &subs, &candidates);
+        assert_eq!(taste_profile(&src, &|t| t.genres.clone()).top(3), ["dnb"]);
+        assert_eq!(feed(&h, &subs, &candidates).artists[0].artist.name, "Fav");
+    }
+
+    #[test]
+    fn artist_mix_collects_similar_tracks() {
+        let mut h = History::open(None);
+        h.push_at(track("own", "Star", "phonk"), NOW);
+        let mut candidates: Vec<Track> = (0..6).map(|i| track(&i.to_string(), &format!("a{i}"), "phonk")).collect();
+        candidates.push(track("far", "z", "jazz"));
+        let f = feed(&h, &Subscriptions::open(None), &candidates);
+        assert_eq!(f.mixes[0].title, "Микс: Star");
+        assert!(f.mixes[0].tracks.iter().any(|t| t.id == "own"));
+        assert!(f.mixes[0].tracks.iter().all(|t| t.id != "far"));
     }
 
     #[test]

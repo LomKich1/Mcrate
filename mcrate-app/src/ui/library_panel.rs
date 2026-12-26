@@ -361,9 +361,7 @@ impl McrateApp {
                 playlist_cover(ui, theme, rect, (&entry.title, &sample), COVER_RADIUS);
             }
             Target::Artist(index) => {
-                let avatar = self
-                    .subscription_artist(index)
-                    .and_then(|artist| self.ctl.subscription_profile(&artist).and_then(|info| info.avatar_url.clone()));
+                let avatar = self.subscription_artist(index).and_then(|artist| self.ctl.artist_photo(&artist));
                 artist_avatar(ui, theme, rect, avatar.as_deref(), &entry.title, rect.width() / 2.0);
             }
         }

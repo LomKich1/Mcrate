@@ -338,7 +338,7 @@ impl Controller {
         let (likes_tx, likes_rx) = std::sync::mpsc::channel();
         let (mut downloaded, downloaded_times) = split_download_times(PlaybackEngine::list_downloaded_tracks_dated());
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
-        let home = home::HomeState::new(new_discovery(&rt, soundcloud.as_ref()));
+        let home = home::HomeState::new(new_discovery(&rt, soundcloud.as_ref()), new_avatars(&rt, soundcloud.as_ref()));
         let now = restore_playback(engine.as_ref(), &history, QueueStore::new(paths::queue_file()));
         Self {
             rt: Some(rt),
@@ -605,6 +605,7 @@ impl Controller {
             || self.loading
             || self.find.is_busy()
             || self.home_loading()
+            || self.avatars_loading()
             || self.artists.is_busy()
             || self.side_artist.is_busy()
             || self.albums.is_busy()
@@ -1219,6 +1220,11 @@ impl Drop for Controller {
 
 /// Имя «папки» в хранилище паролей для своего client_id SoundCloud: отдельно от токена входа (`mcrate`).
 const CLIENT_ID_SERVICE: &str = "mcrate-client-id";
+
+/// Фото авторов тоже берём у SoundCloud.
+fn new_avatars(rt: &tokio::runtime::Runtime, soundcloud: Option<&Arc<SoundCloudProvider>>) -> Option<mcrate_providers::AvatarLoader> {
+    soundcloud.map(|sc| mcrate_providers::AvatarLoader::new(rt.handle().clone(), sc.clone()))
+}
 
 /// Подбор рекомендаций умеет только SoundCloud.
 fn new_discovery(rt: &tokio::runtime::Runtime, soundcloud: Option<&Arc<SoundCloudProvider>>) -> Option<mcrate_providers::Discovery> {

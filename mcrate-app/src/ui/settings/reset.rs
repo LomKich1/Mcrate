@@ -56,6 +56,7 @@ impl McrateApp {
         self.track_menu = None;
         self.playlist_dialog = None;
         self.open_playlist = None;
+        self.open_mix = None;
         self.reset_home_search();
         let errors = self.ctl.reset_local_data();
         if !errors.is_empty() {

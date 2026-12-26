@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mcrate_core::genres::now_secs;
-use mcrate_core::{FeedSources, HomeFeed, ProviderKind, TagCache, Track, build_feed, paths, taste_profile};
-use mcrate_providers::{Discovery, DiscoveryPlan};
+use mcrate_core::{ArtistRef, FeedSources, HomeFeed, ProviderKind, TagCache, Track, build_feed, paths, taste_profile};
+use mcrate_providers::{AvatarLoader, Discovery, DiscoveryPlan};
 
 use super::Controller;
 
@@ -13,7 +13,7 @@ use super::Controller;
 const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
 /// Ограничения одного запроса, чтобы не заваливать неофициальный API.
 const MAX_UNTAGGED: usize = 200;
-const MAX_SEEDS: usize = 5;
+const MAX_SEEDS: usize = 10;
 const MAX_ARTISTS: usize = 6;
 const MAX_TAGS: usize = 4;
 
@@ -31,6 +31,7 @@ struct Stamp {
 pub(super) struct HomeState {
     tags: TagCache,
     discovery: Option<Discovery>,
+    avatars: Option<AvatarLoader>,
     candidates: Vec<Track>,
     feed: Arc<HomeFeed>,
     stamp: Option<Stamp>,
@@ -41,10 +42,11 @@ pub(super) struct HomeState {
 }
 
 impl HomeState {
-    pub(super) fn new(discovery: Option<Discovery>) -> Self {
+    pub(super) fn new(discovery: Option<Discovery>, avatars: Option<AvatarLoader>) -> Self {
         Self {
             tags: TagCache::open(paths::tags_file()),
             discovery,
+            avatars,
             candidates: Vec::new(),
             feed: Default::default(),
             stamp: None,
@@ -54,8 +56,8 @@ impl HomeState {
     }
 
     /// Забыть всё (сброс данных). Незавершённый запрос отбрасывается вместе с приёмником.
-    pub(super) fn reset(&mut self, discovery: Option<Discovery>) {
-        *self = Self::new(discovery);
+    pub(super) fn reset(&mut self, discovery: Option<Discovery>, avatars: Option<AvatarLoader>) {
+        *self = Self::new(discovery, avatars);
     }
 }
 
@@ -70,18 +72,30 @@ impl Controller {
         self.home.discovery.as_ref().is_some_and(Discovery::is_busy)
     }
 
-    /// Кнопка «Обновить» на главной.
-    pub(crate) fn refresh_recommendations(&mut self) {
-        self.home.asked = None;
+    /// Фото автора: из известного профиля, иначе запрашивается само. Пока его нет, `None`.
+    pub(crate) fn artist_photo(&self, artist: &ArtistRef) -> Option<String> {
+        let known = self.subscription_profile(artist).and_then(|info| info.avatar_url.clone());
+        known.or_else(|| self.home.avatars.as_ref()?.url(artist))
+    }
+
+    /// Идёт ли загрузка фото авторов.
+    pub(crate) fn avatars_loading(&self) -> bool {
+        self.home.avatars.as_ref().is_some_and(AvatarLoader::is_busy)
     }
 
     /// Каждый кадр: принять ответ, при необходимости спросить снова и пересчитать ленту.
     pub(super) fn poll_home(&mut self) {
+        if let Some(avatars) = &self.home.avatars {
+            avatars.pump();
+        }
         if let Some(result) = self.home.discovery.as_mut().and_then(Discovery::poll) {
             self.home.tags.record_many(&result.tags, now_secs());
             // Пустой ответ (нет сети) не стирает то, что уже есть.
             if !result.candidates.is_empty() {
                 self.home.candidates = result.candidates;
+            } else if let Some(asked) = &mut self.home.asked {
+                // Не вышло: повторим через `REFRESH_EVERY`, даже если лайки не изменятся.
+                (asked.1, asked.2) = (usize::MAX, usize::MAX);
             }
             self.home.generation += 1;
         }

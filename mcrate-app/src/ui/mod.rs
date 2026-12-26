@@ -8,6 +8,7 @@ mod anim;
 pub(crate) mod artist;
 pub(crate) mod artist_swap;
 pub(crate) mod autoscroll;
+mod axis_lock;
 pub(crate) mod backdrop_blur;
 pub(crate) mod collection;
 pub(crate) mod column_resize;
