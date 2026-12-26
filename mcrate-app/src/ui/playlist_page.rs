@@ -96,7 +96,7 @@ impl McrateApp {
                 area.show(ui, |ui| {
                     crate::ui::autoscroll::apply_to_area(ui);
                     // Без подложки верхней строки строки списка обрезаются по её нижнему краю, а не уходят под неё.
-                    if edge_fade_color(theme).is_none() {
+                    if !theme.page_blur_active() && edge_fade_color(theme).is_none() {
                         let mut clip = ui.clip_rect();
                         clip.min.y = clip.min.y.max((bar.top() - self.bleed.top + last).min(bar.bottom()));
                         ui.set_clip_rect(clip);
@@ -124,7 +124,8 @@ impl McrateApp {
                 ui.ctx().request_repaint();
             }
             let panel_top = bar.top() - self.bleed.top;
-            page_edge_fades(ui, theme, self.bleed, (panel_top, panel_top), self.bottom_inset);
+            let fade_to = if theme.page_blur_active() { bar.bottom() } else { panel_top };
+            page_edge_fades(ui, theme, self.bleed, (panel_top, fade_to), self.bottom_inset);
             self.playlist_bar(ui, theme, &head, (bar, slot, offset));
         });
         match action {

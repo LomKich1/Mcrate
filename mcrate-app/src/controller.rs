@@ -93,15 +93,11 @@ pub struct CacheInfo {
     pub limit: usize,
 }
 
-/// Снимок очереди движка. Читается методами, как раньше читали `PlayQueue`
-/// (`ctl.queue.shuffle()`, `ctl.queue.len()`), поэтому экраны менять не пришлось.
+/// Режимы воспроизведения очереди движка.
 #[derive(Debug, Clone, Copy)]
 pub struct QueueView {
     shuffle: bool,
     repeat: RepeatMode,
-    len: usize,
-    /// Номер текущего элемента в порядке воспроизведения (с нуля).
-    index: usize,
 }
 
 impl QueueView {
@@ -110,12 +106,6 @@ impl QueueView {
     }
     pub fn repeat(&self) -> RepeatMode {
         self.repeat
-    }
-    pub fn len(&self) -> usize {
-        self.len
-    }
-    pub fn index(&self) -> usize {
-        self.index
     }
 }
 
@@ -363,7 +353,7 @@ impl Controller {
             lyrics_state,
             engine,
             audio_error,
-            queue: QueueView { shuffle: false, repeat: RepeatMode::Off, len: 0, index: 0 },
+            queue: QueueView { shuffle: false, repeat: RepeatMode::Off },
             next_track: None,
             upcoming: Default::default(),
             library,
@@ -587,7 +577,7 @@ impl Controller {
         self.lyrics_state.ensure_for_track(self.now.as_ref(), &lyrics_handle);
         self.lyrics_state.poll();
         // Громкость не копируем: её хозяин Controller (ползунок двигается плавно, а снимок отстаёт на кадр).
-        self.queue = QueueView { shuffle: state.shuffle, repeat: state.repeat, len: state.queue_len, index: state.queue_index };
+        self.queue = QueueView { shuffle: state.shuffle, repeat: state.repeat };
         let now = Instant::now();
         if self.download_visuals.values().any(|visual| download_visual_expired(*visual, now)) {
             Arc::make_mut(&mut self.download_visuals).retain(|_, visual| !download_visual_expired(*visual, now));

@@ -59,7 +59,7 @@ impl Controller {
         self.downloaded.clear();
         self.downloaded_times.clear();
         self.now = None;
-        self.queue = QueueView { shuffle: false, repeat: RepeatMode::Off, len: 0, index: 0 };
+        self.queue = QueueView { shuffle: false, repeat: RepeatMode::Off };
         self.next_track = None;
         self.upcoming = Default::default();
         self.status = None;

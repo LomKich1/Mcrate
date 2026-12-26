@@ -240,6 +240,18 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = frag.xy;
+    // Page edges use the live mip chain without lens displacement, tint or shadow.
+    let direction = u.corner_b.w;
+    if (direction != 0.0) {
+        let y = (p.y - u.rect_min.y) / (u.rect_max.y - u.rect_min.y);
+        let strength = smoothstep(0.0, 1.0, select(y, 1.0 - y, direction > 0.0));
+        var rgb = sample_backdrop(p, u.blur * strength);
+        if (u.srgb_out > 0.5) {
+            rgb = srgb_to_linear(rgb);
+        }
+        // Fade out even the base mip, which may be downscaled at lower quality.
+        return vec4<f32>(rgb, 1.0) * (smoothstep(0.0, 0.5, strength) * u.shadow_geo.z);
+    }
     let center = (u.rect_min + u.rect_max) * 0.5;
     let half = (u.rect_max - u.rect_min) * 0.5;
     let d = sd_smooth_box(p - center, half);

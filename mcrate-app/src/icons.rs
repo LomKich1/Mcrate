@@ -34,6 +34,7 @@ pub enum Icon {
     Volume,
     VolumeMute,
     Note,
+    Lyrics,
     Queue,
     Settings,
     Plus,
@@ -74,7 +75,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const COUNT: usize = 35;
+    const COUNT: usize = 36;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -87,6 +88,7 @@ impl Icon {
         Self::Volume,
         Self::VolumeMute,
         Self::Note,
+        Self::Lyrics,
         Self::Queue,
         Self::Settings,
         Self::Plus,
@@ -126,6 +128,7 @@ impl Icon {
             Self::Volume => mi::ICON_VOLUME_UP,
             Self::VolumeMute => mi::ICON_VOLUME_OFF,
             Self::Note => mi::ICON_MUSIC_NOTE,
+            Self::Lyrics => mi::ICON_LYRICS,
             Self::Queue => mi::ICON_QUEUE_MUSIC,
             Self::Settings => mi::ICON_SETTINGS,
             Self::Plus => mi::ICON_ADD,
@@ -168,6 +171,7 @@ impl Icon {
             Self::Volume => ("speaker-2", Style::Filled),
             Self::VolumeMute => ("speaker-mute", Style::Filled),
             Self::Note => ("music-note-2", Style::Filled),
+            Self::Lyrics => ("comment-quote", Style::Filled),
             Self::Queue => ("text-bullet-list", Style::Filled),
             Self::Settings => ("settings", Style::Filled),
             Self::Plus => ("add", Style::Filled),
@@ -382,7 +386,8 @@ fn scaled_mesh(galley: &Galley, (origin, pivot, scale): (Pos2, Pos2, f32), uv_no
         let first = mesh.vertices.len() as u32;
         mesh.indices.extend(source.indices.iter().map(|i| i + first));
         mesh.vertices.extend(source.vertices.iter().map(|v| {
-            let world = origin + row.pos.to_vec2() + v.pos.to_vec2();
+            // anchor и origin уже в логических координатах, а глиф набран с запасом разрешения.
+            let world = origin + (row.pos.to_vec2() + v.pos.to_vec2()) / ICON_OVERSAMPLE;
             Vertex { pos: pivot + (world - pivot) * scale, uv: (v.uv.to_vec2() * uv_normalizer).to_pos2(), color: v.color }
         }));
     }
@@ -465,8 +470,7 @@ pub fn paint_rotated(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2,
     let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
     let pivot = origin + anchor;
     let [w, h] = painter.ctx().fonts(|fonts| fonts.font_image_size());
-    let shrink = (Pos2::ZERO, Pos2::ZERO, ICON_OVERSAMPLE.recip());
-    let mut mesh = scaled_mesh(&galley, shrink, vec2(1.0 / w as f32, 1.0 / h as f32));
+    let mut mesh = scaled_mesh(&galley, (Pos2::ZERO, Pos2::ZERO, 1.0), vec2(1.0 / w as f32, 1.0 / h as f32));
     let rotation = egui::emath::Rot2::from_angle(angle);
     for vertex in &mut mesh.vertices {
         vertex.pos = pivot + rotation * (origin + vertex.pos.to_vec2() - pivot);

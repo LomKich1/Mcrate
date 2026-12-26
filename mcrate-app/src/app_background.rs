@@ -97,6 +97,8 @@ pub(crate) struct AppBackground {
     loaded: Option<u64>,
     rendered: Option<(u64, Adjust)>,
     picture: Option<image::RgbaImage>,
+    /// У закадрового контекста свой набор текстур, даже когда память egui скопирована.
+    live_texture: Option<TextureHandle>,
     /// Растёт при каждом изменении картинки (стеклу надо обновить обои).
     pub(crate) revision: u64,
     pub(crate) editor: Option<crate::ui::BackgroundEditor>,
@@ -115,6 +117,7 @@ impl AppBackground {
         let Some(style) = style else {
             if self.rendered.take().is_some() {
                 self.picture = None;
+                self.live_texture = None;
                 self.revision += 1;
                 ctx.data_mut(|d| d.remove::<TextureHandle>(published_id()));
             }
@@ -134,11 +137,19 @@ impl AppBackground {
             let texture = upload(ctx, "app_background", &picture);
             ctx.data_mut(|d| d.insert_temp(published_id(), texture));
             self.picture = Some(picture);
+            self.live_texture = None;
             self.rendered = Some(wanted);
             self.revision += 1;
             ctx.request_repaint();
         }
         true
+    }
+
+    /// Повторяет кадрирование и затемнение основного фона в снимке страницы Material 3.
+    pub(crate) fn paint_live(&mut self, painter: &Painter, rect: Rect, style: &BackgroundStyle) {
+        let Some(picture) = &self.picture else { return };
+        let texture = self.live_texture.get_or_insert_with(|| upload(painter.ctx(), "live_background", picture));
+        paint(painter, (rect, 0.0), texture, style);
     }
 
     /// Обои для стекла из своей картинки: кадрированные и затемнённые.

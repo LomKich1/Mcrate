@@ -59,12 +59,9 @@ pub(crate) fn bar_columns(total: f32, gap: f32) -> BarColumns {
     BarColumns { side, center }
 }
 
-/// Сторона обложки на экране «Сейчас играет». В компактной высоте допускаем меньшую обложку,
-/// чтобы название и метаданные оставались видны без прокрутки.
-pub(crate) fn cover_side(avail_w: f32, avail_h: f32, compact_height: bool) -> f32 {
-    let minimum = if compact_height { 112.0 } else { 160.0 };
-    let preferred = if compact_height { 0.44 } else { 0.50 };
-    (avail_h * preferred).min(avail_w * 0.5).clamp(minimum, 440.0)
+/// Размер обложки одинаков с текстом и без него. Высота уже не включает мини-плеер.
+pub(crate) fn cover_side(avail_w: f32, avail_h: f32) -> f32 {
+    (avail_h * 0.41).min(avail_w - 40.0).clamp(0.0, 306.0)
 }
 
 /// Создаёт колонку с ограниченной максимальной шириной и центрирует её в доступной области.
@@ -540,9 +537,9 @@ mod tests {
 
     #[test]
     fn cover_scales_but_stays_in_range() {
-        assert_eq!(cover_side(300.0, 300.0, false), 160.0);
-        assert_eq!(cover_side(1600.0, 800.0, false), 400.0);
-        assert_eq!(cover_side(3000.0, 3000.0, false), 440.0);
-        assert_eq!(cover_side(500.0, 360.0, true), 158.4);
+        assert_eq!(cover_side(300.0, 300.0), 123.0);
+        assert_eq!(cover_side(1600.0, 800.0), 306.0);
+        assert_eq!(cover_side(240.0, 800.0), 200.0);
+        assert_eq!(cover_side(30.0, 320.0), 0.0);
     }
 }

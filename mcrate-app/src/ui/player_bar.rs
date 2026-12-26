@@ -26,6 +26,23 @@ const BTN_GAP: f32 = 10.0;
 const LIKE_SIZE: f32 = 36.0;
 /// Сколько места слева от сердечка отдано зазору, чтобы текст трека не упирался в кнопку.
 const LIKE_GAP: f32 = 8.0;
+const SIDE_BUTTON: f32 = 36.0;
+const VOLUME_GAP: f32 = 4.0;
+
+/// На узкой панели кнопки экрана встают над громкостью: каждой строке остаётся 40 px под область нажатия.
+fn right_controls(rect: Rect, gap: f32, now_playing: bool) -> (Rect, Rect, f32) {
+    let buttons_w = if now_playing { 2.0 * SIDE_BUTTON + gap } else { SIDE_BUTTON };
+    let volume_w = rect.width() - buttons_w - gap - VOLUME_GAP;
+    let preferred = ((rect.width() - SIDE_BUTTON) * 0.45).clamp(64.0, 180.0);
+    if now_playing && volume_w < SIDE_BUTTON + gap + 64.0 {
+        let buttons = rect.with_max_y(rect.center().y);
+        let volume = rect.with_min_y(rect.center().y);
+        return (buttons, volume, volume.width() - SIDE_BUTTON - gap);
+    }
+    let volume = rect.with_max_x(rect.left() + volume_w);
+    let slider_w = if now_playing { preferred.min(volume_w - SIDE_BUTTON - gap) } else { preferred };
+    (rect.with_min_x(rect.right() - buttons_w), volume, slider_w)
+}
 
 impl McrateApp {
     pub(crate) fn player_bar(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -46,8 +63,21 @@ impl McrateApp {
             self.pb_track_info(ui, theme, left_w);
         });
         self.pb_center(ui, theme, center);
-        ui.scope_builder(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
-            self.pb_volume(ui, theme, right_w);
+        let now_playing = self.view == View::NowPlaying;
+        let (buttons, volume, slider_w) = right_controls(right, gap, now_playing);
+        let rtl = Layout::right_to_left(Align::Center);
+        ui.scope_builder(UiBuilder::new().max_rect(buttons).layout(rtl), |ui| {
+            self.pb_now_playing_toggle(ui, theme);
+            if now_playing {
+                let open = self.np.lyrics_open;
+                let tip = if open { "Скрыть текст трека" } else { "Показать текст трека" };
+                if icon_button(ui, theme, IconButton::new(Icon::Lyrics, SIDE_BUTTON, tip).active(open)).clicked() {
+                    self.toggle_lyrics(ui.ctx());
+                }
+            }
+        });
+        ui.scope_builder(UiBuilder::new().max_rect(volume).layout(rtl), |ui| {
+            self.pb_volume(ui, theme, slider_w);
         });
     }
 
@@ -237,7 +267,7 @@ impl McrateApp {
         let open = self.view == View::NowPlaying;
         let t = ui.ctx().animate_bool_with_time(Id::unique("np_toggle_arrow"), open, 0.30);
         let e = t * t * (3.0 - 2.0 * t); // smoothstep: плавный старт и остановка
-        let (base_rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+        let (base_rect, resp) = ui.allocate_exact_size(Vec2::splat(SIDE_BUTTON), Sense::click());
         let (rect, scale) = press_button(ui, resp.id, &resp, base_rect); // кружок и стрелка сжимаются вместе
         let pressed = resp.is_pointer_button_down_on();
         if resp.hovered() && !pressed {
@@ -261,19 +291,14 @@ impl McrateApp {
         }
     }
 
-    fn pb_volume(&mut self, ui: &mut Ui, theme: &Theme, width: f32) {
-        // Layout здесь right_to_left: что добавлено первым, то правее.
-        self.pb_now_playing_toggle(ui, theme);
-        ui.add_space(4.0);
-        // Ползунок растёт с панелью, но остаётся в пределах 64..180 px (минимум снижен из-за стрелки справа).
-        let slider_w = ((width - 36.0) * 0.45).clamp(64.0, 180.0);
+    fn pb_volume(&mut self, ui: &mut Ui, theme: &Theme, slider_w: f32) {
         let out = slider_bar(ui, theme, slider_w, self.ctl.volume.level(), true, "Громкость");
         if let Some(v) = out.value {
             self.ctl.set_volume(v);
         }
         let muted = self.ctl.volume.is_muted();
         let icon = if muted { Icon::VolumeMute } else { Icon::Volume };
-        if icon_button(ui, theme, IconButton::new(icon, 36.0, "Громкость")).clicked() {
+        if icon_button(ui, theme, IconButton::new(icon, SIDE_BUTTON, "Громкость")).clicked() {
             self.ctl.toggle_mute();
         }
     }
@@ -283,6 +308,22 @@ impl McrateApp {
 mod tests {
     use super::*;
     use crate::settings::GraphicsSettings;
+
+    #[test]
+    fn now_playing_buttons_and_volume_fit_the_right_column() {
+        let gap = 10.0;
+        // Минимальный плеер Liquid Glass: 640 px минус два отступа по 24 px.
+        for total in [592.0, 696.0, 860.0, 864.0, 1024.0, 1920.0] {
+            let side = bar_columns(total, gap).side;
+            let right = Rect::from_min_size(pos2(total - side, 0.0), vec2(side, BAR_H));
+            let (buttons, volume, slider_w) = right_controls(right, gap, true);
+            assert!(buttons.width() >= 2.0 * SIDE_BUTTON + gap);
+            assert!(volume.width() >= SIDE_BUTTON + gap + slider_w);
+            assert!(buttons.height() >= 40.0 && volume.height() >= 40.0);
+            assert!(buttons.bottom() <= volume.top() || volume.right() < buttons.left());
+            assert!((60.0..=180.0).contains(&slider_w));
+        }
+    }
 
     /// Кнопки разного диаметра должны стоять на одной горизонтальной оси,
     /// а весь ряд быть симметричным относительно центра колонки.

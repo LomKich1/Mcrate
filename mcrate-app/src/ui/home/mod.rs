@@ -76,7 +76,7 @@ impl McrateApp {
             })
         });
         // Под топографией затемнения нет: оно закрасило бы линии, а их вид не меняем.
-        if !topography {
+        if theme.page_blur_active() || !topography {
             let panel_top = header.top() - bleed.top;
             page_edge_fades(ui, theme, bleed, (panel_top, header.bottom()), self.bottom_inset);
         }

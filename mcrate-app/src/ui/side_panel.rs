@@ -6,7 +6,7 @@
 //! раскладках просит `app.rs`. Сама панель ничего не знает ни про раскладку, ни про анимацию ширины.
 //!
 //! Данных здесь нет своих: трек берётся у контроллера, обложки и ссылки на авторов рисуют общие виджеты, лайк
-//! идёт тем же путём, что в плеере. Экран «Сейчас играет» занимает всё окно сам, поэтому там панель уезжает.
+//! идёт тем же путём, что в плеере. Если текст уже открыт на экране «Сейчас играет», его карточку здесь скрываем.
 
 use egui::{
     Align, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2,
@@ -32,13 +32,10 @@ use super::widgets::{
     ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_content, press_layout, press_rect,
     remote_cover, track_cover,
 };
-use crate::app::McrateApp;
+use crate::app::{McrateApp, View};
 use crate::controller::provider_label;
 use crate::theme::{ShapeRole, Surface, TextRole, Theme};
 
-/// Пока панель выезжает и её ширина меньше этой, содержимое не рисуем: в узкой колонке всё переносилось бы по буквам
-/// и дёргалось на каждом кадре анимации. Видна только поверхность (в стекле это растущая полоска).
-pub(super) const MIN_DRAW_WIDTH: f32 = 200.0;
 /// Высота шапки: как у шапки рейки, чтобы заголовки обеих панелей стояли на одной линии.
 const HEADER_H: f32 = 44.0;
 /// Верхний отступ перед шапкой: тот же, что у рейки.
@@ -121,17 +118,10 @@ pub(crate) enum SideTab {
 impl McrateApp {
     /// Рисует правую панель в `rect`. Звать один раз за кадр, вне страницы Liquid Glass: её замыкание выполняется дважды.
     pub(crate) fn side_panel(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) {
-        if rect.width() < 1.0 {
-            return; // колонка ещё не выехала
-        }
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             // Прозрачный «щит», как у рейки и плеера: без него клики и прокрутка проваливались бы в страницу под панелью.
             ui.interact(rect, Id::unique("side_panel_shield"), Sense::click_and_drag());
-            theme.surface(ui, Surface::SidePanel, |ui| {
-                if rect.width() >= MIN_DRAW_WIDTH {
-                    self.side_panel_view(ui, theme);
-                }
-            });
+            theme.surface(ui, Surface::SidePanel, |ui| self.side_panel_view(ui, theme));
         });
     }
 
@@ -278,17 +268,19 @@ impl McrateApp {
         self.side_title_row(ui, theme, track);
         ui.add_space(SECTION_GAP);
 
-        let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
-        let source = CardInput {
-            status: self.ctl.lyrics_status(),
-            lyrics: self.ctl.lyrics(),
-            timed: self.ctl.lyrics_lines(),
-            position_ms,
-            track_id: &track.id,
-        };
-        let body = card_body(&source, self.side_lyrics_open);
-        side_lyrics_card(ui, theme, body, &mut self.side_lyrics_open);
-        ui.add_space(CARD_GAP);
+        let main_lyrics = self.view == View::NowPlaying && self.np.lyrics_open;
+        side_lyrics_slot(ui, theme, !main_lyrics, |ui| {
+            let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
+            let source = CardInput {
+                status: self.ctl.lyrics_status(),
+                lyrics: self.ctl.lyrics(),
+                timed: self.ctl.lyrics_lines(),
+                position_ms,
+                track_id: &track.id,
+            };
+            let body = card_body(&source, self.side_lyrics_open);
+            side_lyrics_card(ui, theme, body, &mut self.side_lyrics_open);
+        });
         self.side_artist_card(ui, theme, track);
         ui.add_space(CARD_GAP);
         self.side_credits_card(ui, theme, track);
@@ -516,6 +508,26 @@ fn lyrics_card_texts(open: bool) -> (&'static str, &'static str) {
     if open { ("Текст", "Свернуть") } else { ("Предпросмотр трека", "Развернуть") }
 }
 
+/// Гасим карточку вместе с её отступом, не меняя развёрнутое состояние и переносы строк.
+fn side_lyrics_slot(ui: &mut Ui, theme: &Theme, visible: bool, paint: impl FnOnce(&mut Ui)) {
+    let secs = if theme.settings.reduce_motion { 0.0 } else { LYRICS_EXPAND_SECS };
+    let shown = expand_curve(ui.ctx().animate_bool_with_time(Id::unique("side_lyrics_visible"), visible, secs));
+    let mut card = ui.new_child(UiBuilder::new().id_salt("side_lyrics_slot"));
+    if shown <= 0.0 {
+        return;
+    }
+    if shown < 1.0 {
+        // До отрисовки полную высоту знаем только по предыдущему кадру. Саму карточку всегда верстаем целиком.
+        let height = card.response().rect.height().max(0.0);
+        let mut clip = card.clip_rect();
+        clip.max.y = clip.bottom().min(card.cursor().top() + height * shown);
+        card.set_clip_rect(clip);
+        card.multiply_opacity(shown);
+    }
+    paint(&mut card);
+    ui.add_space((card.min_rect().height() + ui.spacing().item_spacing.y + CARD_GAP) * shown);
+}
+
 /// Карточка текста: свёрнутая «Предпросмотр трека», развёрнутая «Текст». Кнопка смены вида выезжает снизу из-под карточки,
 /// пока на ней курсор. Разворот и сворачивание идут плавно. Что именно показать, решает `side_lyrics::card_body`.
 /// `open` хранится в `McrateApp`.
@@ -663,6 +675,36 @@ mod tests {
             output.textures_delta.clear(); // egui требует явно «погасить» результат прогона
             assert!((size.x - panel.width()).abs() < 0.5, "{design:?}: ширина карточки {}", size.x);
             assert!(size.y > f32::from(CARD_PAD) * 2.0, "{design:?}: высота карточки {}", size.y);
+        }
+    }
+
+    #[test]
+    fn side_lyrics_slot_fades_and_collapses_with_its_gap() {
+        for design in [Design::Material3, Design::LiquidGlass] {
+            let ctx = egui::Context::default();
+            let draw = |visible, reduce_motion| {
+                let theme = Theme::new(&GraphicsSettings { design, reduce_motion, ..GraphicsSettings::default() });
+                let mut opacity = None;
+                let mut height = 0.0;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let top = ui.cursor().top();
+                    ui.multiply_opacity(0.5);
+                    side_lyrics_slot(ui, &theme, visible, |ui| {
+                        opacity = Some(ui.opacity());
+                        ui.set_min_height(200.0);
+                    });
+                    height = ui.cursor().top() - top;
+                });
+                output.textures_delta.clear();
+                (height, opacity)
+            };
+            let full = draw(true, false);
+            assert_eq!(full.1, Some(0.5));
+            let (height, opacity) = draw(false, false);
+            assert!(height > 0.0 && height < full.0);
+            assert!(opacity.is_some_and(|a| a > 0.0 && a < 0.5));
+            assert_eq!(draw(false, true), (0.0, None));
+            assert_eq!(draw(true, true), full);
         }
     }
 

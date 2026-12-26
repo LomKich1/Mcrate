@@ -3,7 +3,7 @@
 
 use egui::{Color32, CornerRadius, Frame, Margin, Stroke, Ui};
 
-use super::{Surface, Theme, with_alpha};
+use super::{Surface, Theme};
 
 pub fn paint_background(theme: &Theme, ui: &mut Ui, rect: egui::Rect) {
     if let Some(style) = &theme.settings.background {
@@ -35,10 +35,6 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
             (fill, Margin::same(20), Stroke::NONE)
         }
         Surface::PlayerBar => (p.surface_container_high, Margin::symmetric(22, 12), Stroke::NONE),
-        // «Сейчас играет»: одна карточка на всю контентную панель (углы те же, что у панели).
-        // Тональная, но слегка просвечивает, чтобы фоновая аудиоволна была видна и в Material 3.
-        // Отступы внутри задаёт экран сам, контура и тени нет: карточка и есть панель.
-        Surface::Dialog => (with_alpha(p.surface_container_high, 224), Margin::ZERO, Stroke::NONE),
     };
 
     let mut frame = Frame::new().fill(fill).corner_radius(radius).inner_margin(margin).stroke(stroke);
@@ -61,7 +57,6 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
                 // Рейка, правая панель и основная область занимают всё выделенное место.
                 Surface::Rail | Surface::SidePanel | Surface::Content => ui.set_min_size(ui.available_size()),
                 Surface::PlayerBar => ui.set_min_width(ui.available_width()),
-                Surface::Dialog => {}
             }
             add(ui)
         })

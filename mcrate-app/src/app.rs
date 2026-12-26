@@ -158,7 +158,7 @@ pub struct McrateApp {
     pub(crate) liked_scope_pick: Cell<Option<SearchScope>>,
     pub(crate) filter_key: Option<(usize, View)>,
     pub seek_drag: Option<f32>,
-    /// Состояние экрана «Сейчас играет»: панель текста, её анимация, раскладка карточек.
+    /// Переключение обложки и текста на экране «Сейчас играет».
     pub np: NowPlayingState,
     /// Всплывающее сообщение над мини-плеером (`ui/toast.rs`).
     pub(crate) toast: crate::ui::toast::ToastState,
@@ -436,11 +436,25 @@ impl McrateApp {
         egui::CentralPanel::default()
             .frame(Frame::NONE.inner_margin(Margin { left: PANE_HALF_GAP as i8, right: EDGE as i8, top: EDGE as i8, bottom: EDGE as i8 }))
             .show(ui, |ui| {
-                theme.surface(ui, Surface::Content, |ui| self.screen(ui, theme));
+                let Some(photo) = theme.settings.background.as_ref() else {
+                    theme.surface(ui, Surface::Content, |ui| self.screen(ui, theme));
+                    return;
+                };
+                // В снимок попадает только центральная панель с фотографией, без плеера и навигации.
+                let live = self.glass.live_backdrop().clone();
+                let main = ui.ctx().clone();
+                let style = ui.style().clone();
+                live.run_with_quality(ui, theme.palette.surface, glass::lib_quality(theme.settings.glass_quality), |page| {
+                    if page.ctx() != &main {
+                        page.set_style(style.clone());
+                        self.background.paint_live(page.painter(), window, photo);
+                    }
+                    theme.surface(page, Surface::Content, |ui| self.screen(ui, theme));
+                });
             });
 
         self.side_panel(ui, theme, side_panel_rect(full, side));
-        self.column_handles(ui, theme, full, (rail_width, side));
+        self.column_handles(ui, full, (rail_width, side));
         self.floating_player_bar(ui, theme, bar, "bar_shield_m3");
     }
 
@@ -473,8 +487,6 @@ impl McrateApp {
         // Плеер лежит над панелью: закрытая им часть считается от низа ПАНЕЛИ, а не окна.
         self.bottom_inset = bottom_inset(content_pane, bar);
 
-        // Раскладку карточек «Сейчас играет» заново пишет страница ниже (в обоих её проходах).
-        self.np.layout = None;
         // Поля поиска страница заказывает заново (в обоих проходах), поля прошлого кадра не нужны.
         self.clear_search_glass_slots(ui);
 
@@ -504,10 +516,6 @@ impl McrateApp {
         let top_bar = Rect::from_min_max(window.min, egui::pos2(window.right(), full.top()));
         self.top_bar(ui, theme, top_bar);
 
-        // Карточки «Сейчас играет» (трек и текст) тоже стеклянные: лежат над страницей, как рейка и плеер.
-        // Рисуются до рейки и плеера, чтобы те оставались поверх.
-        self.now_playing_glass_cards(ui, theme);
-
         // Поля поиска тоже стеклянные и лежат над страницей: стекло преломляет уходящие под него треки. Страница сама
         // стекло не получает (она не может преломлять себя), поэтому поля рисуются здесь, до рейки и плеера.
         self.search_glass_overlays(ui, theme);
@@ -520,17 +528,14 @@ impl McrateApp {
             theme.surface(ui, Surface::Rail, |ui| self.rail_view(ui, theme, compact));
         });
         self.side_panel(ui, theme, side_panel_rect(full, side));
-        self.column_handles(ui, theme, full, (rail_width, side));
+        self.column_handles(ui, full, (rail_width, side));
         self.floating_player_bar(ui, theme, bar, "bar_shield");
     }
 
-    /// Ширина правой колонки в этом кадре. Цель даёт `side_panel_target` (панель есть в окне любой ширины), а на экране «Сейчас
-    /// играет» она всегда 0: там то же самое уже занимает всю страницу. К цели колонка едет так же, как рейка
-    /// (`column_resize::follow`); при «уменьшить анимацию» и пока колонку тянут мышью встаёт на место сразу.
+    /// Ширина правой колонки одинакова на всех экранах и плавно следует за размером окна.
     /// `rail_target`: целевая ширина рейки, от неё зависит, сколько места остаётся панели.
     fn side_panel_width(&self, ctx: &egui::Context, window_width: f32, rail_target: f32) -> f32 {
-        let target =
-            if self.view == View::NowPlaying { 0.0 } else { side_panel_target(window_width, rail_target, self.prefs.side_panel_width) };
+        let target = side_panel_target(window_width, rail_target, self.prefs.side_panel_width);
         column_resize::follow(ctx, "side_panel_width", target, self.theme.settings.reduce_motion)
     }
 

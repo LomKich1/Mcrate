@@ -27,8 +27,8 @@ const SIDE_PANEL_RESIZE_MAX: f32 = 480.0;
 pub(crate) const RAIL_COMPACT_WIDTH: f32 = 88.0;
 /// Самая широкая рейка, которую можно вытянуть мышью, px (вместе с отступами).
 pub(crate) const RAIL_MAX_WIDTH: f32 = 420.0;
-/// Ширина полосы вокруг границы панели, за которую можно тянуть (как у разделителя экрана «Сейчас играет»).
-pub(crate) const HANDLE_HIT: f32 = 14.0;
+/// Ширина полосы вокруг границы панели, за которую можно тянуть.
+const HANDLE_HIT: f32 = 14.0;
 /// Какую долю ширины окна занимает правая панель между минимумом и максимумом.
 const SIDE_PANEL_WINDOW_SHARE: f32 = 0.2;
 /// Наименьшая контентная панель, при которой боковые панели можно раздвигать и показывать: ровно столько остаётся у
@@ -58,8 +58,7 @@ const BAR_OVERLAP_MARGIN: f32 = 4.0;
 /// при этом уходит под край панели, а не режется в этих 20 px (см. `Bleed`).
 pub(crate) const GLASS_PAGE_PAD: f32 = 20.0;
 
-/// Контентная панель (окно содержимого по середине): от рейки (с зазором) до отступов `EDGE` сверху, справа и снизу.
-/// `side_width` — сколько ширины справа забрала правая панель (`side_panel_target`, у закрытой 0): контентная панель кончается раньше на столько же.
+/// Контентная панель между рейкой и правой колонкой шириной `side_width` (`side_panel_target`).
 /// Её углы всегда скруглены: всё, что рисует экран, обрезает `view_host` (ui/transition.rs).
 pub(crate) fn content_pane_rect(full: Rect, rail_width: f32, side_width: f32) -> Rect {
     let pane = full.shrink(EDGE);
@@ -104,10 +103,10 @@ pub(crate) fn side_panel_target(window_width: f32, rail_width: f32, wish: Option
 }
 
 /// Правая панель: от зазора после контентной панели до отступа `EDGE` справа; верх и низ те же, что у контентной
-/// панели и рейки. Пока колонка выезжает (`side_width` меньше двух полузазоров), у панели нет ширины.
+/// панели и рейки.
 pub(crate) fn side_panel_rect(full: Rect, side_width: f32) -> Rect {
     let pane = full.shrink(EDGE);
-    let left = (pane.right() - side_width + 2.0 * PANE_HALF_GAP).min(pane.right());
+    let left = pane.right() - side_width + 2.0 * PANE_HALF_GAP;
     Rect::from_min_max(pos2(left, pane.top()), pane.right_bottom())
 }
 
@@ -178,12 +177,13 @@ mod tests {
     fn content_pane_matches_the_rail_gap_in_both_layouts() {
         for rail_width in [72.0, 150.5, 208.0, 280.0] {
             let full = window(1280.0, 800.0);
-            let content = content_pane_rect(full, rail_width, 0.0);
+            let side = side_panel_target(full.width(), rail_width, None);
+            let content = content_pane_rect(full, rail_width, side);
             let rail = glass_rail_rect(full, rail_width);
             // зазор между рейкой и контентом = две половины, как и в раскладке Material 3
             assert!((content.left() - rail.right() - 2.0 * PANE_HALF_GAP).abs() < 1e-3, "рейка {rail_width}");
             assert_eq!((content.top(), content.bottom()), (rail.top(), rail.bottom()), "верх и низ на одной линии");
-            assert_eq!(content.right(), full.right() - EDGE);
+            assert_eq!(content.right(), full.right() - EDGE - side);
             assert_eq!(content.top(), EDGE);
         }
     }
@@ -234,14 +234,6 @@ mod tests {
     /// Правая колонка при размере окна по умолчанию: рейка по размеру окна, ширины панели не выбирали.
     fn target(width: f32) -> f32 {
         side_panel_target(width, rail_target(width, None), None)
-    }
-
-    #[test]
-    fn closed_side_panel_leaves_the_content_pane_as_it_was() {
-        let full = window(1280.0, 800.0);
-        let content = content_pane_rect(full, 232.0, 0.0);
-        assert_eq!(content.right(), full.right() - EDGE);
-        assert_eq!(side_panel_rect(full, 0.0).width(), 0.0, "у закрытой панели нет ширины");
     }
 
     #[test]
@@ -337,10 +329,8 @@ mod tests {
         assert!(wide_rail < narrow, "чем шире рейка, тем уже панель: {wide_rail} против {narrow}");
         for rail in [88.0, 272.0, 420.0] {
             let side = side_panel_target(1500.0, rail, Some(480.0));
-            if side > 0.0 {
-                let content = content_pane_rect(window(1500.0, 800.0), rail, side);
-                assert!(content.width() >= MIN_CONTENT_WIDTH - 1e-3, "рейка {rail}: контент {}", content.width());
-            }
+            let content = content_pane_rect(window(1500.0, 800.0), rail, side);
+            assert!(content.width() >= MIN_CONTENT_WIDTH - 1e-3, "рейка {rail}: контент {}", content.width());
         }
         // Совсем широкая рейка не прячет панель: та остаётся самой узкой (рейка при этом сама уступает, см. `rail_target`).
         assert_eq!(side_panel_target(1500.0, 420.0 + 300.0, Some(480.0)), SIDE_PANEL_MIN_WIDTH + 2.0 * PANE_HALF_GAP);
@@ -352,7 +342,7 @@ mod tests {
         for rail in [88.0, 232.0, 400.0] {
             let handle = rail_handle_rect(full, rail);
             let panel = glass_rail_rect(full, rail);
-            let content = content_pane_rect(full, rail, 0.0);
+            let content = content_pane_rect(full, rail, side_panel_target(full.width(), rail, None));
             // Ровно посередине между краем рейки и краем содержимого.
             assert!((handle.center().x - (panel.right() + content.left()) / 2.0).abs() < 1e-3);
             assert_eq!((handle.top(), handle.bottom()), (panel.top(), panel.bottom()));

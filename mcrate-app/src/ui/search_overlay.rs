@@ -1,7 +1,7 @@
 //! Стеклянные поля поиска и закреплённые полосы вкладок поверх страницы (только Liquid Glass).
 //!
 //! Страница не может преломлять саму себя (см. `widgets::search_glass`), поэтому поля поиска и полосы вкладок рисуются здесь:
-//! `glass_layout` вызывает `search_glass_overlays` после страницы и до рейки, как `now_playing_glass_cards`.
+//! `glass_layout` вызывает `search_glass_overlays` после страницы и до рейки.
 
 use egui::Ui;
 

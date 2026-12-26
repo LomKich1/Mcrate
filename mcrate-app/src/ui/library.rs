@@ -245,8 +245,9 @@ impl McrateApp {
                 // Полоса прокрутки начинается ниже затемнения: под ним она бы тускнела и пряталась.
                 let bar_top = header.bottom() + HEADER_FADE_DROP;
                 clicked = self.track_collection_scroll_page(ui, theme, bleed, (count, current.as_ref(), playing), (kind, bar_top));
-                // Прокрутка идёт под шапку и под плеер: края плавно уходят в цвет панели.
-                // Затемнение плотное, а последние `HEADER_FADE` px шапки растворяется по альфе и кончается на её нижнем крае.
+            }
+            if theme.page_blur_active() || self.collection_total(kind) > 0 {
+                // Обрабатываем края до закреплённой шапки, чтобы её текст оставался резким.
                 let panel_top = header.top() - self.bleed.top;
                 page_edge_fades(ui, theme, self.bleed, (panel_top, header.bottom()), self.bottom_inset);
             }
@@ -620,9 +621,14 @@ fn edge_fade_areas(ui: &Ui, x: (f32, f32), top: (f32, f32), bottom_inset: f32) -
 }
 
 /// Затемнение у краёв списка: `top` под шапкой (от верха панели; первые `top_solid` px плотные, ниже градиент), `bottom` над
-/// низом панели (от верха плеера). Только Material 3: у Liquid Glass края держит стекло, а у полупрозрачной панели (Mica/Acrylic) нет сплошного
-/// цвета, в который строки могли бы раствориться.
+/// низом панели (от верха плеера). В Liquid Glass и над фотографией вместо заливки плавно меняется радиус размытия.
 fn paint_edge_fades(ui: &Ui, theme: &Theme, (top, bottom): (Rect, Rect), top_solid: f32) {
+    if theme.page_blur_active() {
+        const EDGE_BLUR: f32 = 24.0;
+        egui_glass::paint_edge_blur(ui, top, EDGE_BLUR, false);
+        egui_glass::paint_edge_blur(ui, bottom, EDGE_BLUR, true);
+        return;
+    }
     let Some(pane) = edge_fade_color(theme) else { return };
     if top.height() > 0.0 {
         top_fade(ui.painter(), top, pane, top_solid);
@@ -633,7 +639,7 @@ fn paint_edge_fades(ui: &Ui, theme: &Theme, (top, bottom): (Rect, Rect), top_sol
 /// Цвет, в который растворяются края списка. `None`: затемнения нет (Liquid Glass, либо сквозь панель видна картинка
 /// или материал окна).
 pub(in crate::ui) fn edge_fade_color(theme: &Theme) -> Option<egui::Color32> {
-    if theme.glass_active() {
+    if theme.page_blur_active() {
         return None;
     }
     let surface = theme.palette.surface_container_low;
@@ -650,7 +656,8 @@ pub(in crate::ui) fn edge_fade_color(theme: &Theme) -> Option<egui::Color32> {
 pub(in crate::ui) fn page_edge_fades(ui: &mut Ui, theme: &Theme, bleed: Bleed, (fade_from, header_bottom): (f32, f32), bottom_inset: f32) {
     let column = ui.max_rect();
     let x = (column.left() - bleed.left, column.right() + bleed.right);
-    let fade_end = header_bottom + HEADER_FADE_DROP;
+    // Размытие симметрично по высоте; только затемнение M3 зависит от размера шапки.
+    let fade_end = if theme.page_blur_active() { fade_from + bottom_inset } else { header_bottom + HEADER_FADE_DROP };
     let areas = edge_fade_areas(ui, x, (fade_from, fade_end), bottom_inset);
     paint_edge_fades(ui, theme, areas, fade_end - HEADER_FADE - fade_from);
 }

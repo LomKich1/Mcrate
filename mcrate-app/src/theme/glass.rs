@@ -16,7 +16,7 @@ pub(crate) const PLAYER_COVER_RADIUS: f32 = 14.0;
 /// Скругление мини-плеера. Концентрично обложке: внешний радиус = внутренний + отступ между краями.
 const PLAYER_RADIUS: f32 = PLAYER_COVER_RADIUS + PLAYER_PAD_X as f32;
 
-/// Скругление больших поверхностей: рейки, контентной панели и карточек «Сейчас играет».
+/// Скругление больших поверхностей: рейки и панелей.
 /// Концентрично содержимому рейки: пункт меню (радиус 24) стоит в 12 точках от края.
 pub(crate) const PANE_RADIUS: f32 = 36.0;
 /// Скругление меню Liquid Glass.
@@ -194,7 +194,6 @@ pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&m
             match role {
                 Surface::Rail | Surface::SidePanel | Surface::Content => ui.set_min_size(ui.available_size()),
                 Surface::PlayerBar => ui.set_min_width(ui.available_width()),
-                Surface::Dialog => {}
             }
             add(ui)
         })
@@ -207,6 +206,5 @@ fn glass_margin(role: Surface) -> Margin {
         Surface::Rail | Surface::SidePanel => Margin::symmetric(12, 14),
         Surface::Content => Margin::same(20),
         Surface::PlayerBar => Margin::symmetric(PLAYER_PAD_X, 12),
-        Surface::Dialog => Margin::ZERO,
     }
 }

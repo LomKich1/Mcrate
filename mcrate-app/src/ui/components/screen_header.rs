@@ -105,7 +105,7 @@ pub(in crate::ui) fn reserve_header(ui: &mut Ui, height: f32) -> Rect {
 /// без неё прокрутка кончалась бы на верху страницы и содержимое обрезалось бы, не доходя до края панели.
 pub(in crate::ui) fn bleed_under_header(ui: &Ui, theme: &Theme, bleed: Bleed, header: Rect) -> Bleed {
     // Панель убрана или просвечивает: спрятать строки под шапкой нечем, поэтому прокрутка начинается под ней.
-    if !theme.glass_active() && edge_fade_color(theme).is_none() {
+    if !theme.page_blur_active() && edge_fade_color(theme).is_none() {
         return bleed.below_header();
     }
     Bleed { top: bleed.top + (ui.cursor().top() - header.top()).max(0.0), ..bleed }

@@ -34,7 +34,7 @@ struct Uniforms {
     max_lod: f32,
     backdrop_scale: f32,
     corner_a: [f32; 4], // p, a, b, c
-    corner_b: [f32; 4], // d, r, theta3, 0
+    corner_b: [f32; 4], // d, r, theta3, edge blur direction (+1 top, -1 bottom, 0 lens)
     fill: [f32; 4],     // colour outside the backdrop rect
     shadow_geo: [f32; 4], // offset, spread, opacity, pixels_per_point
 }
@@ -306,12 +306,13 @@ pub(crate) struct GlassCallback {
     /// The painter's opacity. egui cannot fade paint callbacks, so the shader applies it.
     pub opacity: f32,
     pub pass_nr: u64,
+    edge_direction: f32,
     slot: AtomicU32,
 }
 
 impl GlassCallback {
     pub fn new(rect: Rect, backdrop_rect: Rect, fill: egui::Color32, style: GlassStyle, opacity: f32, pass_nr: u64) -> Self {
-        Self { rect, backdrop_rect, fill, style, opacity, pass_nr, slot: AtomicU32::new(0) }
+        Self { rect, backdrop_rect, fill, style, opacity, pass_nr, edge_direction: 0.0, slot: AtomicU32::new(0) }
     }
 
     fn uniforms(&self, ppp: f32, srgb_out: bool, max_lod: f32) -> Uniforms {
@@ -350,11 +351,25 @@ impl GlassCallback {
             max_lod,
             backdrop_scale: 1.0,
             corner_a: [corner[0], corner[1], corner[2], corner[3]],
-            corner_b: [corner[4], corner[5], corner[6], 0.0],
+            corner_b: [corner[4], corner[5], corner[6], self.edge_direction],
             fill: unpremultiply(self.fill),
             shadow_geo: [s.shadow_offset * ppp, s.shadow_spread * ppp, self.opacity, ppp],
         }
     }
+}
+
+/// Progressive blur inside a live page, before painting its pinned controls.
+/// The live capture precedes the page in paint order; its twin has no GlassResources.
+pub fn paint_edge_blur(ui: &egui::Ui, rect: Rect, radius: f32, at_bottom: bool) {
+    if !rect.is_positive() || !ui.is_rect_visible(rect) || radius <= 0.0 {
+        return;
+    }
+    let style = GlassStyle { blur: radius, ..GlassStyle::regular() };
+    let mut callback = GlassCallback::new(
+        rect, ui.ctx().viewport_rect(), egui::Color32::TRANSPARENT, style, ui.painter().opacity(), ui.ctx().cumulative_pass_nr(),
+    );
+    callback.edge_direction = if at_bottom { -1.0 } else { 1.0 };
+    ui.painter().add(egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, callback)));
 }
 
 impl CallbackTrait for GlassCallback {

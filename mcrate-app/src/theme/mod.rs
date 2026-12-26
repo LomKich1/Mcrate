@@ -101,8 +101,6 @@ pub enum Surface {
     Content,
     /// Плавающая панель плеера внизу.
     PlayerBar,
-    /// Карточки экрана «Сейчас играет» (обложка и текст песни); те же поверхности пригодятся диалогам.
-    Dialog,
 }
 
 /// Сколько курсор должен постоять на значке, прежде чем покажется подсказка, с (оба дизайна).
@@ -138,6 +136,11 @@ impl Theme {
     /// (отдельного выключателя больше нет).
     pub fn glass_active(&self) -> bool {
         self.settings.design == Design::LiquidGlass
+    }
+
+    /// Края страницы размываются по живому снимку вместо заливки цветом панели.
+    pub fn page_blur_active(&self) -> bool {
+        self.glass_active() || self.settings.background.is_some()
     }
 
     /// Есть ли что-то за панелями: системный материал (Mica/Acrylic) или своя картинка фона.
@@ -432,6 +435,16 @@ mod pane_fill_tests {
     fn pane_can_be_removed_without_window_material() {
         let settings = GraphicsSettings { design: Design::Material3, pane_fill: PaneFill::Clear, ..GraphicsSettings::default() };
         assert_eq!(Theme::new(&settings).pane_fill(), PaneFill::Clear);
+    }
+
+    #[test]
+    fn material_page_blur_follows_photo_not_window_material() {
+        let mut settings = GraphicsSettings { design: Design::Material3, window_backdrop: WindowBackdrop::Mica, ..Default::default() };
+        assert!(!Theme::new(&settings).page_blur_active());
+        settings.background = Some(Default::default());
+        assert!(Theme::new(&settings).page_blur_active());
+        settings.background = None;
+        assert!(!Theme::new(&settings).page_blur_active());
     }
 
     #[test]
