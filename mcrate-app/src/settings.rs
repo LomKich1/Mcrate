@@ -71,7 +71,7 @@ pub enum WindowBackdrop {
     Acrylic, // полупрозрачный блюр того, что находится за окном
 }
 
-/// Фон центральной панели, когда включён Mica/Acrylic: насколько материал виден сквозь неё.
+/// Фон центральной панели: насколько сквозь неё виден фон окна.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PaneFill {
     /// Обычный фон темы.
@@ -79,7 +79,7 @@ pub enum PaneFill {
     Solid,
     /// Фон темы с непрозрачностью 50 %.
     Half,
-    /// Без фона: виден только материал окна.
+    /// Без фона: виден только фон окна.
     Clear,
 }
 
@@ -165,7 +165,7 @@ pub struct GraphicsSettings {
     pub window_backdrop: WindowBackdrop,
     /// Своя картинка фона; `None`: обычный фон темы.
     pub background: Option<crate::app_background::BackgroundStyle>,
-    /// Фон центральной панели поверх материала окна (см. `PaneFill`).
+    /// Фон центральной панели (см. `PaneFill`).
     pub pane_fill: PaneFill,
 }
 

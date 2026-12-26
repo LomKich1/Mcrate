@@ -3,6 +3,7 @@
 use super::tab_strip::{TAB_HEIGHT, Tab, tabs_total_width};
 use crate::theme::{TextRole, Theme};
 use crate::ui::layout::Bleed;
+use crate::ui::library::edge_fade_color;
 use egui::{Align, FontId, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
 /// Крупный заголовок экрана (как «Моя волна» на главной).
@@ -102,7 +103,11 @@ pub(in crate::ui) fn reserve_header(ui: &mut Ui, height: f32) -> Rect {
 /// (поля вылета компенсируют расширение) стоит там же, где стояло бы под шапкой. Вызывать там же, где потом вызывают
 /// прокрутку: курсор `ui` должен стоять на её верху. `bleed` передают вместе с верхней стороной (не `below_header`):
 /// без неё прокрутка кончалась бы на верху страницы и содержимое обрезалось бы, не доходя до края панели.
-pub(in crate::ui) fn bleed_under_header(ui: &Ui, bleed: Bleed, header: Rect) -> Bleed {
+pub(in crate::ui) fn bleed_under_header(ui: &Ui, theme: &Theme, bleed: Bleed, header: Rect) -> Bleed {
+    // Панель убрана или просвечивает: спрятать строки под шапкой нечем, поэтому прокрутка начинается под ней.
+    if !theme.glass_active() && edge_fade_color(theme).is_none() {
+        return bleed.below_header();
+    }
     Bleed { top: bleed.top + (ui.cursor().top() - header.top()).max(0.0), ..bleed }
 }
 

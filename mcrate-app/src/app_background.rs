@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Context, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2};
+use egui::epaint::RectShape;
+use egui::{Color32, ColorImage, Context, Id, Painter, Rect, TextureHandle, TextureOptions, pos2};
 use mcrate_core::paths;
 use mcrate_providers::wallpaper::{self, Adjust};
 use serde::{Deserialize, Serialize};
@@ -70,12 +71,13 @@ pub(crate) fn upload(ctx: &Context, name: &str, picture: &image::RgbaImage) -> T
     ctx.load_texture(name, ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), TextureOptions::LINEAR)
 }
 
-/// Рисует картинку в `rect`: кадр и затемнение из `style`.
-pub(crate) fn paint(painter: &Painter, rect: Rect, texture: &TextureHandle, style: &BackgroundStyle) {
+/// Рисует картинку в `rect` со скруглением `radius`: кадр и затемнение из `style`.
+pub(crate) fn paint(painter: &Painter, (rect, radius): (Rect, f32), texture: &TextureHandle, style: &BackgroundStyle) {
     let [w, h] = texture.size();
     let [x0, y0, x1, y1] = wallpaper::crop((w as u32, h as u32), (rect.width(), rect.height()), style.zoom, style.center.into());
     let tint = Color32::from_gray((255.0 * (1.0 - style.dim.clamp(0.0, 1.0))) as u8);
-    painter.image(texture.id(), rect, Rect::from_min_max(pos2(x0, y0), Pos2::new(x1, y1)), tint);
+    let uv = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+    painter.add(RectShape::filled(rect, radius, tint).with_texture(texture.id(), uv));
 }
 
 fn published_id() -> Id {
@@ -85,7 +87,7 @@ fn published_id() -> Id {
 /// Рисует фон приложения, если картинка загружена.
 pub(crate) fn paint_published(ctx: &Context, painter: &Painter, rect: Rect, style: &BackgroundStyle) {
     if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(published_id())) {
-        paint(painter, rect, &texture, style);
+        paint(painter, (rect, 0.0), &texture, style);
     }
 }
 
@@ -128,7 +130,9 @@ impl AppBackground {
             && let Some(source) = &self.source
         {
             let picture = wallpaper::render(source, &wanted.1);
-            ctx.data_mut(|d| d.insert_temp(published_id(), upload(ctx, "app_background", &picture)));
+            // Текстуру создаём до `data_mut`: внутри него контекст уже заблокирован, и `load_texture` зависнет.
+            let texture = upload(ctx, "app_background", &picture);
+            ctx.data_mut(|d| d.insert_temp(published_id(), texture));
             self.picture = Some(picture);
             self.rendered = Some(wanted);
             self.revision += 1;

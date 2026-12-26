@@ -95,6 +95,12 @@ impl McrateApp {
             let output = pane_scroll(ui, self.bleed, area, |area, ui| {
                 area.show(ui, |ui| {
                     crate::ui::autoscroll::apply_to_area(ui);
+                    // Без подложки верхней строки строки списка обрезаются по её нижнему краю, а не уходят под неё.
+                    if edge_fade_color(theme).is_none() {
+                        let mut clip = ui.clip_rect();
+                        clip.min.y = clip.min.y.max((bar.top() - self.bleed.top + last).min(bar.bottom()));
+                        ui.set_clip_rect(clip);
+                    }
                     ui.add_space(top_margin_overflow(self.bleed));
                     action = self.playlist_hero(ui, theme, &head, (last, &mut slot));
                     if matches!(source, PageSource::Album(_)) && self.album_notice(ui, theme) {
@@ -328,8 +334,9 @@ impl McrateApp {
         let (shrink, rise) = avatar_dock_progress(offset, theme.settings.reduce_motion);
         if rise > 0.0 {
             let back = Rect::from_min_max(bar.min - vec2(self.bleed.left, self.bleed.top), bar.max + vec2(self.bleed.right, 0.0));
-            let color = edge_fade_color(theme).unwrap_or(p.surface);
-            ui.painter().rect_filled(back, 0.0, with_alpha(color, (255.0 * rise) as u8));
+            if let Some(color) = edge_fade_color(theme) {
+                ui.painter().rect_filled(back, 0.0, with_alpha(color, (255.0 * rise) as u8));
+            }
             // Нажатия по строке не должны доходить до треков под ней.
             if rise > 0.5 {
                 ui.interact(back, ui.scope_id().with("playlist_bar"), Sense::click());

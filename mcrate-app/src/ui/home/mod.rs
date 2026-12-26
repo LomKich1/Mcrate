@@ -67,7 +67,7 @@ impl McrateApp {
         };
         // Прокрутка растянута до краёв панели: полоса прокрутки лежит на самом краю, а карточки
         // и заголовки уходят под край, а не режутся в отступе от него (см. `pane_scroll`).
-        let scroll_bleed = bleed_under_header(ui, bleed, header);
+        let scroll_bleed = bleed_under_header(ui, theme, bleed, header);
         pane_scroll(ui, scroll_bleed, ScrollArea::vertical().auto_shrink([false, false]), |area, ui| {
             area.show(ui, |ui| {
                 crate::ui::autoscroll::apply_to_area(ui);

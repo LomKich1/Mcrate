@@ -65,10 +65,16 @@ pub enum Icon {
     Share,
     /// Ссылка.
     Link,
+    /// Повернуть картинку.
+    Rotate,
+    /// Отразить картинку.
+    Flip,
+    /// Вернуть настройки по умолчанию.
+    Reset,
 }
 
 impl Icon {
-    const COUNT: usize = 32;
+    const COUNT: usize = 35;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -103,6 +109,9 @@ impl Icon {
         Self::Sync,
         Self::Share,
         Self::Link,
+        Self::Rotate,
+        Self::Flip,
+        Self::Reset,
     ];
 
     fn material_glyph(self) -> MaterialIcon {
@@ -139,6 +148,9 @@ impl Icon {
             Self::Sync => mi::ICON_SYNC,
             Self::Share => mi::ICON_SHARE,
             Self::Link => mi::ICON_LINK,
+            Self::Rotate => mi::ICON_ROTATE_RIGHT,
+            Self::Flip => mi::ICON_FLIP,
+            Self::Reset => mi::ICON_RESTART_ALT,
         }
     }
 
@@ -178,6 +190,9 @@ impl Icon {
             Self::Sync => ("arrow-sync", Style::Filled),
             Self::Share => ("share", Style::Filled),
             Self::Link => ("link", Style::Filled),
+            Self::Rotate => ("arrow-rotate-clockwise", Style::Filled),
+            Self::Flip => ("flip-horizontal", Style::Filled),
+            Self::Reset => ("arrow-reset", Style::Filled),
         }
     }
 

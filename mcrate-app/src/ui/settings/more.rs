@@ -15,13 +15,14 @@ use crate::theme::Theme;
 use crate::ui::components::{ConfirmDialog, DialogChoice, TokenDialog, confirm_dialog, token_dialog};
 use crate::ui::widgets::{ButtonKind, error_banner};
 
-/// Строка «Фон панели»: варианты кроме обычного доступны только с включённым материалом окна.
+/// Строка «Фон панели». В Liquid Glass варианты кроме обычного доступны только с включённым материалом окна.
 fn pane_fill_group(ui: &mut Ui, theme: &Theme, settings: &mut GraphicsSettings) {
     let fills = PaneFill::ALL;
     let material = platform::BACKDROP_SUPPORTED && settings.window_backdrop != WindowBackdrop::Off;
+    let unlocked = !theme.glass_active() || material;
     let mut idx = fills.iter().position(|f| *f == settings.pane_fill).unwrap_or(0);
     let chips =
-        fills.iter().map(|f| if *f == PaneFill::Solid || material { Chip::new(f.label()) } else { Chip::locked(f.label()) }).collect();
+        fills.iter().map(|f| if *f == PaneFill::Solid || unlocked { Chip::new(f.label()) } else { Chip::locked(f.label()) }).collect();
     let row = Row::new(mi::ICON_OPACITY, "Фон панели", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }));
     settings_group(ui, theme, "pane_fill", vec![row]);
     settings.pane_fill = fills[idx];

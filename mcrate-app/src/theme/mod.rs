@@ -151,19 +151,24 @@ impl Theme {
         (!self.glass_active() && !self.window_backdrop_active()).then_some(self.palette.surface)
     }
 
-    /// Какой фон у центральной панели на самом деле. Без Mica/Acrylic всегда обычный: иначе сквозь окно был бы
-    /// виден рабочий стол без размытия, и текст не читался бы.
+    /// Какой фон у центральной панели на самом деле. В Material 3 это всегда выбор пользователя. В Liquid Glass
+    /// без Mica/Acrylic фон обычный: вместе с ним пропали бы обои, которые преломляет стекло.
     pub fn pane_fill(&self) -> PaneFill {
-        if self.settings.background.is_some() {
-            return if self.glass_active() { PaneFill::Solid } else { PaneFill::Half };
+        if self.glass_active() {
+            let material = self.settings.background.is_none() && self.window_backdrop_active();
+            return if material { self.settings.pane_fill } else { PaneFill::Solid };
         }
-        if self.window_backdrop_active() { self.settings.pane_fill } else { PaneFill::Solid }
+        // Над своей картинкой «обычный» фон тоже просвечивает.
+        match self.settings.pane_fill {
+            PaneFill::Solid if self.settings.background.is_some() => PaneFill::Half,
+            fill => fill,
+        }
     }
 
     /// Цвет центральной панели с учётом `pane_fill`. `solid`: цвет обычного фона, `base`: тот же цвет без прозрачности.
     pub fn pane_color(&self, solid: Color32, base: Color32) -> Color32 {
-        // Над своей картинкой плотность панели выбирает пользователь.
-        if let Some(style) = self.settings.background.filter(|_| !self.glass_active()) {
+        // Над своей картинкой плотность «обычной» панели выбирает пользователь.
+        if let Some(style) = self.settings.background.filter(|_| !self.glass_active() && self.settings.pane_fill == PaneFill::Solid) {
             return with_alpha(base, (255.0 * style.panel.clamp(0.0, 1.0)) as u8);
         }
         match self.pane_fill() {
@@ -424,8 +429,24 @@ mod pane_fill_tests {
     }
 
     #[test]
-    fn pane_stays_solid_without_window_material() {
-        assert_eq!(theme(WindowBackdrop::Off, PaneFill::Clear).pane_fill(), PaneFill::Solid);
+    fn pane_can_be_removed_without_window_material() {
+        let settings = GraphicsSettings { design: Design::Material3, pane_fill: PaneFill::Clear, ..GraphicsSettings::default() };
+        assert_eq!(Theme::new(&settings).pane_fill(), PaneFill::Clear);
+    }
+
+    #[test]
+    fn pane_can_be_removed_over_own_background() {
+        let background = Some(Default::default());
+        let settings =
+            GraphicsSettings { design: Design::Material3, background, pane_fill: PaneFill::Clear, ..GraphicsSettings::default() };
+        let base = Color32::from_rgb(20, 40, 60);
+        assert_eq!(Theme::new(&settings).pane_color(base, base), Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn glass_keeps_wallpaper_without_window_material() {
+        let settings = GraphicsSettings { design: Design::LiquidGlass, pane_fill: PaneFill::Clear, ..GraphicsSettings::default() };
+        assert_eq!(Theme::new(&settings).pane_fill(), PaneFill::Solid);
     }
 
     #[test]

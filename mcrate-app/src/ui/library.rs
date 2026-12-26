@@ -241,7 +241,7 @@ impl McrateApp {
                 let count = self.filtered.len();
                 let current = self.ctl.now.as_ref().map(|track| (track.id.clone(), track.provider));
                 let playing = self.ctl.is_playing();
-                let bleed = bleed_under_header(ui, self.bleed, header);
+                let bleed = bleed_under_header(ui, theme, self.bleed, header);
                 // Полоса прокрутки начинается ниже затемнения: под ним она бы тускнела и пряталась.
                 let bar_top = header.bottom() + HEADER_FADE_DROP;
                 clicked = self.track_collection_scroll_page(ui, theme, bleed, (count, current.as_ref(), playing), (kind, bar_top));
@@ -630,13 +630,19 @@ fn paint_edge_fades(ui: &Ui, theme: &Theme, (top, bottom): (Rect, Rect), top_sol
     bottom_fade(ui.painter(), bottom, pane);
 }
 
-/// Цвет, в который растворяются края списка. `None`: затемнения нет (Liquid Glass или полупрозрачная панель).
+/// Цвет, в который растворяются края списка. `None`: затемнения нет (Liquid Glass, либо сквозь панель видна картинка
+/// или материал окна).
 pub(in crate::ui) fn edge_fade_color(theme: &Theme) -> Option<egui::Color32> {
     if theme.glass_active() {
         return None;
     }
     let surface = theme.palette.surface_container_low;
-    Some(theme.pane_color(surface, surface)).filter(|pane| pane.a() == u8::MAX)
+    let pane = theme.pane_color(surface, surface);
+    // За панелью сплошной цвет окна: края растворяются в том, что получается на экране.
+    match theme.flat_backdrop() {
+        Some(backdrop) => Some(backdrop.blend(pane)),
+        None => Some(pane).filter(|pane| pane.a() == u8::MAX),
+    }
 }
 
 /// Затемнение краёв прокручиваемой страницы, как на «Понравившихся». `fade_from`: откуда
