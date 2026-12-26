@@ -451,6 +451,7 @@ impl McrateApp {
                     }
                     theme.surface(page, Surface::Content, |ui| self.screen(ui, theme));
                 });
+                crate::app_background::fade_photo_edges(ui, content_pane, window, photo);
             });
 
         self.side_panel(ui, theme, side_panel_rect(full, side));
@@ -511,6 +512,18 @@ impl McrateApp {
             }
             page.scope_builder(UiBuilder::new().max_rect(inner), |ui| self.screen(ui, theme));
         });
+
+        // Растворяем всю страницу после размытия, но до плавающих элементов и вне снимка стекла.
+        if !test_backdrop {
+            let image = tex.filter(|_| theme.pane_fill() == PaneFill::Solid).map(|id| (id, glass::wallpaper_uv(window)));
+            let tint = match (image.is_some(), translucent) {
+                (true, false) => egui::Color32::WHITE,
+                (true, true) => egui::Color32::from_white_alpha(110),
+                (false, true) => egui::Color32::TRANSPARENT,
+                (false, false) => theme.palette.surface,
+            };
+            crate::ui::components::fade_to_wallpaper(ui, content_pane, window, image, tint);
+        }
 
         // Общая верхняя панель лежит над страницей; её поле поиска заказывает стеклянный слой ниже.
         let top_bar = Rect::from_min_max(window.min, egui::pos2(window.right(), full.top()));

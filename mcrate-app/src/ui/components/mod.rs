@@ -22,5 +22,6 @@ pub(super) use tab_strip::{
 pub(super) use text_dialog::{NAME_MAX_CHARS, TextDialog, text_dialog};
 pub(super) use title_scroll::{title_scroll_page, title_shown_after};
 pub(super) use token_dialog::{TokenDialog, token_dialog};
+pub(crate) use top_fade::fade_to_wallpaper;
 pub(super) use top_fade::{bottom_fade, top_fade};
 pub(super) use track_list::{badged_track_list, columned_track_list, same_track_as, track_list};

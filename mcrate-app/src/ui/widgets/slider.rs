@@ -145,7 +145,7 @@ pub(super) fn paint_m3_handle(ui: &Ui, theme: &Theme, resp: &Response, (center, 
 }
 
 /// Прямоугольник без привязки к пикселям: иначе ручка и заполнение двигались бы скачками по пикселю.
-pub(super) fn smooth_rect(rect: Rect, radius: impl Into<CornerRadius>, color: Color32) -> Shape {
+pub(in crate::ui) fn smooth_rect(rect: Rect, radius: impl Into<CornerRadius>, color: Color32) -> Shape {
     Shape::Rect(RectShape::filled(rect, radius, color).with_round_to_pixels(false))
 }
 

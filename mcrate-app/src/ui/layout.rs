@@ -329,11 +329,31 @@ pub(crate) fn wheel_scroll_area<T>(
     area: ScrollArea,
     show: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<T>,
 ) -> ScrollAreaOutput<T> {
-    let scroll_rect = ui.available_rect_before_wrap();
     let state_id = ui.make_persistent_id(("wheel_scroll_area", salt));
-    let mut st: WheelScroll = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
-    // Экран открыт заново: стоим наверху (см. `pane_scroll`).
     let top = scroll_visits::needs_reset(ui.ctx(), state_id);
+    wheel_scroll_impl(ui, state_id, top, area, show)
+}
+
+/// Медиатека остаётся на месте при переходе между страницами.
+pub(super) fn rail_scroll_area<T>(
+    ui: &mut Ui,
+    salt: &str,
+    area: ScrollArea,
+    show: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<T>,
+) -> ScrollAreaOutput<T> {
+    let state_id = ui.make_persistent_id(("rail_scroll", salt));
+    wheel_scroll_impl(ui, state_id, false, area.id_salt(salt), show)
+}
+
+fn wheel_scroll_impl<T>(
+    ui: &mut Ui,
+    state_id: Id,
+    top: bool,
+    area: ScrollArea,
+    show: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<T>,
+) -> ScrollAreaOutput<T> {
+    let scroll_rect = ui.available_rect_before_wrap();
+    let mut st: WheelScroll = ui.ctx().data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
     if top {
         st = WheelScroll::default();
     }

@@ -1,7 +1,7 @@
 //! Затемнение у краёв списка: он уходит под шапку сверху и под плавающий плеер снизу и плавно растворяется в цвет панели.
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, Painter, Rect, Shape, pos2};
+use egui::{Color32, Direction, Painter, Rect, Shape, pos2};
 
 /// Число полос градиента. Столько отрезков хватает, чтобы переход выглядел гладким без видимых ступеней.
 const FADE_STEPS: usize = 12;
@@ -18,12 +18,12 @@ fn fade_alpha(t: f32) -> u8 {
 /// закрашены целиком (место под шапкой, где строки не должны просвечивать), градиент идёт ниже них.
 /// Вызывать после списка и до шапки: затемнение ложится на строки, а шапка остаётся поверх него.
 pub(in crate::ui) fn top_fade(painter: &Painter, rect: Rect, color: Color32, solid: f32) {
-    paint_fade(painter, rect, color, (false, solid));
+    paint_fade(painter, rect, color, (Direction::TopDown, solid), None);
 }
 
 /// Зеркало `top_fade`: сверху прозрачный, к низу непрозрачный. Для низа списка, где его перекрывает плавающий плеер.
 pub(in crate::ui) fn bottom_fade(painter: &Painter, rect: Rect, color: Color32) {
-    paint_fade(painter, rect, color, (true, 0.0));
+    paint_fade(painter, rect, color, (Direction::BottomUp, 0.0), None);
 }
 
 /// Опорные точки затемнения: расстояние от плотного края и непрозрачность там. Первые `solid` px плотные, дальше градиент.
@@ -40,22 +40,68 @@ fn fade_stops(height: f32, solid: f32) -> Vec<(f32, u8)> {
     stops
 }
 
-/// Общий рисунок градиента. `(opaque_at_bottom, solid)`: плотная сторона внизу (иначе вверху) и сколько px у неё закрашено целиком.
-fn paint_fade(painter: &Painter, rect: Rect, color: Color32, (opaque_at_bottom, solid): (bool, f32)) {
+/// Края панели возвращаются к исходным пикселям обоев, а не к однотонной заливке.
+/// `image` задаёт текстуру и её UV для всего окна, а не для каждой полосы отдельно.
+pub(crate) fn fade_to_wallpaper(
+    ui: &egui::Ui, pane: Rect, window: Rect, image: Option<(egui::TextureId, Rect)>, tint: Color32,
+) {
+    let height = 32.0_f32.min(pane.height() * 0.5);
+    if height <= 0.0 || !pane.is_positive() || !window.is_positive() {
+        return;
+    }
+    // Боковой переход уже полей страницы: смягчаем срез, не задевая текст и обложки.
+    let width = 8.0_f32.min(pane.width() * 0.5);
+    let strips = [
+        (pane.with_max_y(pane.top() + height), Direction::TopDown),
+        (pane.with_min_y(pane.bottom() - height), Direction::BottomUp),
+        (pane.with_max_x(pane.left() + width), Direction::LeftToRight),
+        (pane.with_min_x(pane.right() - width), Direction::RightToLeft),
+    ];
+    for (strip, direction) in strips {
+        // Для Mica/Acrylic сначала убираем непрозрачность сцены, открывая материал окна.
+        if tint.a() < 255 {
+            egui_glass::fade_to_transparent(ui, strip, direction);
+        }
+        if tint.a() > 0 {
+            let texture = image.map(|(id, uv)| {
+                let map = egui::emath::RectTransform::from_to(window, uv);
+                (id, map.transform_rect(strip))
+            });
+            paint_fade(ui.painter(), strip, tint, (direction, 0.0), texture);
+        }
+    }
+}
+
+/// Направление градиента — от плотного края к прозрачному.
+fn paint_fade(
+    painter: &Painter, rect: Rect, color: Color32, (direction, solid): (Direction, f32), texture: Option<(egui::TextureId, Rect)>,
+) {
     if rect.height() <= 0.0 || rect.width() <= 0.0 {
         return;
     }
-    let mut stops = fade_stops(rect.height(), solid);
-    let mut mesh = Mesh::default();
-    if opaque_at_bottom {
-        stops.reverse(); // y должен расти от верха к низу
+    let horizontal = matches!(direction, Direction::LeftToRight | Direction::RightToLeft);
+    let reverse = matches!(direction, Direction::RightToLeft | Direction::BottomUp);
+    let length = if horizontal { rect.width() } else { rect.height() };
+    let mut stops = fade_stops(length, solid);
+    let (id, uv) = texture.unwrap_or((egui::TextureId::default(), Rect::from_min_max(WHITE_UV, WHITE_UV)));
+    let mut mesh = Mesh::with_texture(id);
+    if reverse {
+        stops.reverse();
     }
+    let map = egui::emath::RectTransform::from_to(rect, uv);
     for (step, (offset, alpha)) in stops.into_iter().enumerate() {
-        let y = if opaque_at_bottom { rect.bottom() - offset } else { rect.top() + offset };
-        // Из неумноженного цвета: egui хранит премультиплицированный, и вершины так интерполируются верно.
-        let tinted = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
-        mesh.vertices.push(Vertex { pos: pos2(rect.left(), y), uv: WHITE_UV, color: tinted });
-        mesh.vertices.push(Vertex { pos: pos2(rect.right(), y), uv: WHITE_UV, color: tinted });
+        let d = if reverse { length - offset } else { offset };
+        let tinted = color.gamma_multiply(alpha as f32 / 255.0);
+        let pair = if horizontal {
+            let x = rect.left() + d;
+            [pos2(x, rect.bottom()), pos2(x, rect.top())]
+        } else {
+            let y = rect.top() + d;
+            [pos2(rect.left(), y), pos2(rect.right(), y)]
+        };
+        for pos in pair {
+            mesh.vertices.push(Vertex { pos, uv: map.transform_pos(pos), color: tinted });
+        }
         if step > 0 {
             let i = (step * 2) as u32;
             mesh.indices.extend_from_slice(&[i - 2, i - 1, i, i - 1, i + 1, i]);

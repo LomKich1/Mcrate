@@ -4,7 +4,7 @@
 //! Что здесь есть:
 //! - `group_label` + `settings_group`: подпись раздела и тональный блок со строками без разделителей
 //!   (иконка в плитке, название, справа значение/шеврон/переключатель);
-//! - `m3_switch`: переключатель Material 3 (дорожка 52x32, бегунок растёт и получает галочку);
+//! - сегментированный выбор и переключатель с меняющим форму бегунком.
 //!
 //! Всё рисуется самим кодом по ролям палитры, поэтому подстраивается под любую из 12 тем.
 
@@ -135,7 +135,7 @@ const CHIPS_GROUP_MAX_WIDTH: f32 = 560.0;
 /// Сегментированный список строк (Material 3): каждая строка на своей плашке, зазор между плашками, крупные углы у
 /// первой сверху и у последней снизу, мелкие на стыках (`widgets::segment`). Возвращает номер строки, на которую нажали (переключатели и чипы
 /// сами меняют своё значение и сюда не попадают). `id` отличает блоки друг от друга.
-/// Подсветки при наведении нет; при нажатии вся плашка строки вдавливается, а от места нажатия расходятся крапинки (`ripple::press_sparkles`).
+/// Вдавливаются только строки действий. У переключателей остаётся волна нажатия.
 pub(crate) fn settings_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row<'_>>) -> Option<usize> {
     if theme.glass_active() {
         return super::apple::apple_group(ui, theme, id, rows);
@@ -222,9 +222,8 @@ fn row_ui(ui: &mut Ui, theme: &Theme, group_id: &str, index: usize, mut row: Row
 
     let sense = if m.is_choice { Sense::hover() } else { Sense::click() };
     let (rect, resp) = ui.allocate_exact_size(vec2(total_w, m.row_h), sense);
-    // Продавливание при нажатии: общий для приложения вид (`widgets/press.rs`). Сжимается вся плашка,
-    // содержимое лежит внутри неё и идёт за её краями.
-    let plate = if m.is_choice { rect } else { press_rect(ui, resp.id, &resp, rect) };
+    let fixed = matches!(row.trailing, Trailing::Choice(_) | Trailing::Switch(_));
+    let plate = if fixed { rect } else { press_rect(ui, resp.id, &resp, rect) };
     let (area, shift) = press_layout(theme, rect, plate);
     let shown = area.shrink2(vec2(ROW_INSET, 0.0));
     let activated = press_content(ui, shift, |ui| {
@@ -366,25 +365,31 @@ fn layout_chips(ui: &Ui, theme: &Theme, choice: &Choice<'_>, total_w: f32, text_
     // На широком окне чипы не растягиваются на сотни пикселей каждый:
     // оставляем компактную группу, а при узком окне используем всю доступную ширину.
     let chip_width = if total_w >= CHIPS_WIDE_MIN_WIDTH { avail.min(CHIPS_GROUP_MAX_WIDTH) } else { avail };
-    let n = choice.chips.len().max(1) as f32;
+    // Резервируем место под галочку независимо от выбора, чтобы границы не прыгали.
+    let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
+    let widths: Vec<_> = choice
+        .chips
+        .iter()
+        .map(|chip| ui.painter().layout_no_wrap(chip.label.to_owned(), font.clone(), p.on_surface).size().x + 46.0)
+        .collect();
+    let equal = chip_width / widths.len().max(1) as f32;
+    let spare = (chip_width - widths.iter().sum::<f32>()) / widths.len().max(1) as f32;
+    let fits = widths.iter().all(|&w| w <= equal);
     let (mut x, mut y) = (0.0_f32, 0.0_f32);
-    for chip in &choice.chips {
-        let w = if choice.stretch {
-            (chip_width - CHIP_GAP * (n - 1.0)) / n
+    for width in widths {
+        let w = if choice.stretch && fits {
+            equal
+        } else if choice.stretch && spare >= 0.0 {
+            width + spare
         } else {
-            let tw = ui
-                .painter()
-                .layout_no_wrap(chip.label.to_string(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), p.on_surface)
-                .size()
-                .x;
-            tw + 36.0 + if chip.locked { 22.0 } else { 0.0 }
+            width.min(avail)
         };
         if x > 0.0 && x + w > avail + 0.5 {
             x = 0.0;
             y += CHIP_H + CHIP_GAP;
         }
         chip_slots.push((x, y, w));
-        x += w + CHIP_GAP;
+        x += w;
     }
     let chips_h = y + CHIP_H;
     (chip_slots, chips_h)
@@ -397,8 +402,22 @@ fn paint_choice(ui: &Ui, theme: &Theme, row_id: Id, choice: &mut Choice<'_>, chi
         let chip_rect = Rect::from_min_size(origin + vec2(dx, dy), vec2(w, CHIP_H));
         let sense = if chip.locked { Sense::hover() } else { Sense::click() };
         let chip_resp = ui.interact(chip_rect, row_id.with(("chip", i)), sense);
+        let first = dx == 0.0;
+        let last = chip_slots.get(i + 1).is_none_or(|slot| slot.1 != dy);
+        let round = (CHIP_H * 0.5) as u8;
+        let left = if first { round } else { 0 };
+        let right = if last { round } else { 0 };
+        let corners = CornerRadius { nw: left, sw: left, ne: right, se: right };
         let is_selected = *choice.selected == i;
-        paint_chip(ui, theme, chip_rect, &chip_resp, chip, is_selected);
+        paint_chip(ui, theme, &chip_resp, chip, is_selected, corners);
+        let border = Stroke::new(1.0, theme.palette.outline);
+        if !first {
+            ui.painter().vline(chip_rect.left(), chip_rect.y_range(), border);
+        }
+        if last {
+            let group = chip_rect.with_min_x(origin.x);
+            ui.painter().rect_stroke(group, round, border, StrokeKind::Inside);
+        }
         let (label, locked) = (chip.label.to_string(), chip.locked);
         chip_resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !locked, is_selected, label.clone()));
         let cursor = if chip.locked { CursorIcon::NotAllowed } else { CursorIcon::PointingHand };
@@ -408,37 +427,39 @@ fn paint_choice(ui: &Ui, theme: &Theme, row_id: Id, choice: &mut Choice<'_>, chi
     }
 }
 
-/// Рисует чип выбора: выбранный залит цветом primary, остальные тональные; недоступный с замком.
-fn paint_chip(ui: &Ui, theme: &Theme, rect: Rect, resp: &Response, chip: &Chip<'_>, selected: bool) {
+/// Сегменты имеют общий контур. Галочка появляется слева, сдвигая подпись от центра на полширины значка.
+fn paint_chip(ui: &Ui, theme: &Theme, resp: &Response, chip: &Chip<'_>, selected: bool, corners: CornerRadius) {
     let p = &theme.palette;
     let painter = ui.painter();
-    let radius = rect.height() * 0.5;
-    let (fill, fg) = if selected { (p.primary, p.on_primary) } else { (p.surface_container_highest, p.on_surface_variant) };
-    painter.rect_filled(rect, radius, fill);
-    let fg = if chip.locked { with_alpha(fg, 130) } else { fg };
+    let rect = resp.rect;
+    let secs = if theme.settings.reduce_motion { 0.0 } else { 0.16 };
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("selected"), selected, secs);
+    painter.rect_filled(rect, corners, p.secondary_container.gamma_multiply(t));
     if !chip.locked {
-        // Нажатие: тёмные крапинки от точки нажатия (ripple.rs).
-        state_layer(ui, theme, painter, resp, rect, radius);
+        state_layer(ui, theme, painter, resp, rect, corners);
     }
+    let fg = if chip.locked { with_alpha(p.on_surface, 130) } else { p.on_surface.lerp_to_gamma(p.on_secondary_container, t) };
+    let icon = if chip.locked { mi::ICON_LOCK } else { mi::ICON_CHECK };
+    let shown = if chip.locked { 1.0 } else { t };
+    let icon_width = 24.0 * shown;
     let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
-    if chip.locked {
-        let tw = painter.layout_no_wrap(chip.label.to_string(), font.clone(), fg).size().x;
-        let start = rect.center().x - (tw + 26.0) * 0.5;
-        paint_symbol(painter, mi::ICON_LOCK, pos2(start + 10.0, rect.center().y), 20.0, fg);
-        painter.text(pos2(start + 26.0, rect.center().y), Align2::LEFT_CENTER, chip.label, font, fg);
-    } else {
-        painter.text(rect.center(), Align2::CENTER_CENTER, chip.label, font, fg);
+    let label = crate::ui::widgets::elided(painter, chip.label, font, fg, (rect.width() - icon_width - 16.0).max(1.0));
+    let start = rect.center().x - (label.size().x + icon_width) * 0.5;
+    if shown > 0.0 {
+        paint_symbol(painter, icon, pos2(start + 9.0, rect.center().y), 18.0, fg.gamma_multiply(shown));
     }
+    let pos = pos2(start + icon_width, rect.center().y - label.size().y * 0.5);
+    painter.galley(pos, label, fg);
 }
 
 /// Рисует переключатель Material 3 (52x32) с плавным переходом. `center` это центр дорожки.
-/// Выкл: контурная дорожка и маленький бегунок; вкл: дорожка цвета primary и крупный бегунок с галочкой.
+/// На середине пути бегунок вытягивается по горизонтали, на обоих концах остаётся круглым.
 fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: Pos2, on: bool) {
     let p = &theme.palette;
-    // `t` может чуть выходить за 0..1 (отскок): положение и размер это показывают, цвета нет.
     let motion = (DEFAULT_SPATIAL, 0.001, theme.settings.reduce_motion);
-    let t = spring_to(ui.ctx(), id.with("switch"), if on { 1.0 } else { 0.0 }, motion);
-    let mix = t.clamp(0.0, 1.0);
+    let t = spring_to(ui.ctx(), id.with("switch"), if on { 1.0 } else { 0.0 }, motion).clamp(0.0, 1.0);
+    let secs = if theme.settings.reduce_motion { 0.0 } else { 0.08 };
+    let mix = ui.ctx().animate_bool_with_time(id.with("switch_color"), on, secs);
     let track = Rect::from_center_size(center, vec2(52.0, 32.0));
     let painter = ui.painter();
 
@@ -449,13 +470,11 @@ fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: Pos2, on: bool) {
         painter.rect_stroke(track, crate::theme::radius::FULL, Stroke::new(2.0, with_alpha(p.outline, outline_alpha)), StrokeKind::Inside);
     }
 
-    let radius = 8.0 + 4.0 * t;
-    let x = track.left() + 16.0 + (track.width() - 32.0) * t;
-    let thumb = pos2(x, center.y);
-    painter.circle_filled(thumb, radius, p.outline.lerp_to_gamma(p.on_primary, mix));
-    if t > 0.02 {
-        paint_symbol(painter, mi::ICON_CHECK, thumb, 16.0, with_alpha(p.primary, (mix * 255.0).round() as u8));
-    }
+    let diameter = 16.0 + 8.0 * t;
+    let stretch = 4.0 * t * (1.0 - t);
+    let size = vec2(diameter + 5.0 * stretch, diameter - 1.5 * stretch);
+    let thumb = Rect::from_center_size(center + vec2(20.0 * t - 10.0, 0.0), size);
+    painter.add(crate::ui::widgets::smooth_rect(thumb, crate::theme::radius::FULL, p.outline.lerp_to_gamma(p.on_primary, mix)));
 }
 
 /// Круглая аватарка с центром `center`: картинка владельца, а без неё буква имени на цветном круге.

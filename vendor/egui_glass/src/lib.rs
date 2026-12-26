@@ -59,7 +59,7 @@ pub use backdrop::{
 pub use live::LiveBackdrop;
 pub use context::{GlassContext, GlassError, GlassTexture};
 pub use live_quality::LiveBackdropQuality;
-pub use renderer::{init, paint_edge_blur};
+pub use renderer::{fade_to_transparent, init, paint_edge_blur};
 pub use slider::GlassSlider;
 pub use style::GlassStyle;
 pub use widgets::{glass_shape, paint_glass, Glass, GlassButton, GlassToolbar};

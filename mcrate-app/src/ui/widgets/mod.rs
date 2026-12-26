@@ -42,6 +42,7 @@ pub(crate) use search::{search_bar_fixed, search_height};
 pub(crate) use search_glass::{clear_slots as clear_glass_search_slots, paint_glass_search, take_slots as take_glass_search_slots};
 pub(crate) use segment::{SegmentPos, apply_list_gap, plate_shape, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use selectable::{SelectableText, selectable_galley};
+pub(super) use slider::smooth_rect;
 pub(crate) use slider::{seek_bar, slider_bar};
 pub(crate) use text::elided;
 pub(crate) use track_columns::{ColumnSpec, RowCells, track_columns_header};

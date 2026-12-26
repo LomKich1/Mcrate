@@ -110,7 +110,7 @@ impl McrateApp {
         }
     }
 
-    /// Блок «Главный экран»: волна или звуковая топография.
+    /// Блок «Главный экран»: выбор или отключение визуализации.
     fn personalization_home_visual(&mut self, ui: &mut Ui, theme: &Theme) {
         group_label(ui, theme, "Главный экран");
         let mut idx = HomeVisual::ALL.iter().position(|v| *v == self.settings.home_visual).unwrap_or(0);

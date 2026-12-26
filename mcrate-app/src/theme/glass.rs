@@ -107,13 +107,16 @@ pub fn paint_wallpaper(painter: &Painter, rect: Rect, tex: Option<TextureId>, ba
         painter.rect_filled(rect, 0.0, base);
     }
     if let Some(id) = tex {
-        let size = vec2(W as f32, H as f32);
-        let scale = (rect.width() / size.x).max(rect.height() / size.y);
-        let img = Rect::from_center_size(rect.center(), size * scale);
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let uv = wallpaper_uv(rect);
         // from_white_alpha = «премультипликативный» белый: так в egui задаётся прозрачность картинки
-        painter.with_clip_rect(rect).image(id, img, uv, Color32::from_white_alpha(alpha));
+        painter.with_clip_rect(rect).image(id, rect, uv, Color32::from_white_alpha(alpha));
     }
+}
+
+pub(crate) fn wallpaper_uv(rect: Rect) -> Rect {
+    let size = vec2(W as f32, H as f32);
+    let scale = (rect.width() / size.x).max(rect.height() / size.y).max(f32::EPSILON);
+    Rect::from_center_size(pos2(0.5, 0.5), rect.size() / (size * scale))
 }
 
 const W: usize = 512;

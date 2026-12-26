@@ -3,7 +3,6 @@
 //! Network requests are spawned on the Controller runtime. The UI only reads the
 //! resulting state; the engine queries all configured providers automatically.
 
-use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 
 use mcrate_core::{AlbumKind, ProviderKind, Track};
@@ -56,7 +55,7 @@ struct RequestKey {
 
 struct LyricsCompleted {
     key: RequestKey,
-    result: Result<Option<Lyrics>, String>,
+    result: Result<Option<Lyrics>, LyricsError>,
 }
 
 /// Runtime bridge and view state. This type deliberately knows nothing about egui.
@@ -71,7 +70,6 @@ pub(super) struct LyricsState {
     tx: mpsc::Sender<LyricsCompleted>,
     rx: mpsc::Receiver<LyricsCompleted>,
     startup_error: Option<String>,
-    diagnostics: VecDeque<String>,
 }
 
 impl LyricsState {
@@ -112,7 +110,6 @@ impl LyricsState {
             tx,
             rx,
             startup_error: if startup_errors.is_empty() { None } else { Some(startup_errors.join("; ")) },
-            diagnostics: VecDeque::new(),
         }
     }
 
@@ -179,14 +176,8 @@ impl LyricsState {
         let tx = self.tx.clone();
         let key = request_key;
         self.status = LyricsStatus::Loading;
-        self.log(format!(
-            "Поиск в LRCLIB, NetEase, Kugou и Genius: «{}» — {} (длительность: {} с)",
-            query.title,
-            if query.artist_is_uploader || query.artist.is_empty() { "исполнитель будет определён по названию" } else { query.artist.as_str() },
-            query.duration_secs.map(|value| value.to_string()).unwrap_or_else(|| "неизвестна".into()),
-        ));
         handle.spawn(async move {
-            let result = engine.fetch_best(&query).await.map_err(|error: LyricsError| error.to_string());
+            let result = engine.fetch_best(&query).await;
             let _ = tx.send(LyricsCompleted { key, result });
         });
     }
@@ -199,27 +190,20 @@ impl LyricsState {
             let synced = completed.result.as_ref().ok().and_then(Option::as_ref).and_then(|l| l.synced.as_deref());
             self.timed = synced.map(mcrate_lyrics::parse_lrc).unwrap_or_default();
             match completed.result {
-                Ok(Some(lyrics)) if lyrics.has_text() => {
-                    let plain_chars = lyrics.plain.as_deref().map(|value| value.chars().count()).unwrap_or(0);
-                    let synced_chars = lyrics.synced.as_deref().map(|value| value.chars().count()).unwrap_or(0);
-                    self.log(format!("Текст получен (обычный: {plain_chars} символов, синхронный: {synced_chars}); источник: {:?}", lyrics.source));
-                    self.lyrics = Some(lyrics);
-                    self.status = LyricsStatus::Loaded;
-                }
                 Ok(Some(lyrics)) => {
-                    self.log("Источник вернул пустой текст".into());
                     self.lyrics = Some(lyrics);
                     self.status = LyricsStatus::Loaded;
                 }
                 Ok(None) => {
-                    self.log("Ни в одном источнике совпадений нет".into());
                     self.lyrics = None;
                     self.status = LyricsStatus::NotFound;
                 }
                 Err(error) => {
-                    self.log(format!("Не удалось загрузить текст: {error}"));
                     self.lyrics = None;
-                    self.status = LyricsStatus::Error(error);
+                    self.status = match error {
+                        LyricsError::NoSourcesEnabled => LyricsStatus::Unavailable,
+                        other => LyricsStatus::Error(other.to_string()),
+                    };
                 }
             }
         }
@@ -227,16 +211,5 @@ impl LyricsState {
 
     pub(super) fn startup_error(&self) -> Option<&str> {
         self.startup_error.as_deref()
-    }
-
-    pub(super) fn diagnostics(&self) -> Vec<String> {
-        self.diagnostics.iter().cloned().collect()
-    }
-
-    fn log(&mut self, line: String) {
-        if self.diagnostics.len() >= 24 {
-            self.diagnostics.pop_front();
-        }
-        self.diagnostics.push_back(line);
     }
 }

@@ -10,6 +10,7 @@ use egui::{
 use mcrate_core::ArtistRef;
 
 use super::autoscroll;
+use super::layout::rail_scroll_area;
 use super::library_entries::{Chip, Entry, EntryKind, Target, visible};
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::ripple;
@@ -268,19 +269,19 @@ impl McrateApp {
         ui.scope(|ui| {
             // `show_rows` прибавляет к высоте строки вертикальный зазор из стиля: задаём его заранее.
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            // Кадр СКМ применяется внутри замыкания области: она рисуется напрямую, а не через `pane_scroll`.
             let area = ScrollArea::vertical()
-                .id_salt("library_list")
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-            area.show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
-                autoscroll::apply_to_area(ui);
-                for entry in &shown[range] {
-                    if self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
-                        clicked = Some(entry.target);
+            rail_scroll_area(ui, "library_list", area, |area, ui| {
+                area.show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
+                    autoscroll::apply_to_area(ui);
+                    for entry in &shown[range] {
+                        if self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
+                            clicked = Some(entry.target);
+                        }
                     }
-                }
+                })
             });
         });
         clicked
@@ -294,17 +295,18 @@ impl McrateApp {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = ROW_GAP;
             let area = ScrollArea::vertical()
-                .id_salt("library_list_compact")
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-            area.show_rows(ui, COMPACT_ROW_HEIGHT, shown.len(), |ui, range| {
-                autoscroll::apply_to_area(ui);
-                for entry in &shown[range] {
-                    if self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
-                        clicked = Some(entry.target);
+            rail_scroll_area(ui, "library_list_compact", area, |area, ui| {
+                area.show_rows(ui, COMPACT_ROW_HEIGHT, shown.len(), |ui, range| {
+                    autoscroll::apply_to_area(ui);
+                    for entry in &shown[range] {
+                        if self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
+                            clicked = Some(entry.target);
+                        }
                     }
-                }
+                })
             });
         });
         clicked

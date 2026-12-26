@@ -34,7 +34,7 @@ struct Uniforms {
     max_lod: f32,
     backdrop_scale: f32,
     corner_a: [f32; 4], // p, a, b, c
-    corner_b: [f32; 4], // d, r, theta3, edge blur direction (+1 top, -1 bottom, 0 lens)
+    corner_b: [f32; 4], // d, r, theta3, edge direction (±1 vertical, ±2 horizontal, 0 lens)
     fill: [f32; 4],     // colour outside the backdrop rect
     shadow_geo: [f32; 4], // offset, spread, opacity, pixels_per_point
 }
@@ -68,6 +68,7 @@ pub(crate) fn corner_params(radius: f32, smoothing: f32, budget: f32) -> [f32; 7
 pub(crate) struct GlassResources {
     pub(crate) mipgen: std::sync::Arc<MipGen>,
     pipeline: wgpu::RenderPipeline,
+    fade_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     backdrop_view: wgpu::TextureView,
@@ -127,16 +128,16 @@ impl GlassResources {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_pipeline = |entry, blend| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("egui_glass"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(entry),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: render_state.target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -147,6 +148,14 @@ impl GlassResources {
             multiview_mask: None,
             cache: None,
         });
+        let pipeline = make_pipeline("fs_main", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        // Destination-out: attenuate both premultiplied colour and alpha over system backdrops.
+        let erase = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let fade_pipeline = make_pipeline("fs_fade", wgpu::BlendState { color: erase, alpha: erase });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("egui_glass"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -178,6 +187,7 @@ impl GlassResources {
         Self {
             mipgen: std::sync::Arc::new(MipGen::new(device)),
             pipeline,
+            fade_pipeline,
             layout,
             sampler,
             backdrop_view,
@@ -307,12 +317,13 @@ pub(crate) struct GlassCallback {
     pub opacity: f32,
     pub pass_nr: u64,
     edge_direction: f32,
+    erase: bool,
     slot: AtomicU32,
 }
 
 impl GlassCallback {
     pub fn new(rect: Rect, backdrop_rect: Rect, fill: egui::Color32, style: GlassStyle, opacity: f32, pass_nr: u64) -> Self {
-        Self { rect, backdrop_rect, fill, style, opacity, pass_nr, edge_direction: 0.0, slot: AtomicU32::new(0) }
+        Self { rect, backdrop_rect, fill, style, opacity, pass_nr, edge_direction: 0.0, erase: false, slot: AtomicU32::new(0) }
     }
 
     fn uniforms(&self, ppp: f32, srgb_out: bool, max_lod: f32) -> Uniforms {
@@ -372,6 +383,21 @@ pub fn paint_edge_blur(ui: &egui::Ui, rect: Rect, radius: f32, at_bottom: bool) 
     ui.painter().add(egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, callback)));
 }
 
+/// Fade the completed page to the transparent window surface at its outer edge.
+pub fn fade_to_transparent(ui: &egui::Ui, rect: Rect, direction: egui::Direction) {
+    let mut callback = GlassCallback::new(
+        rect, ui.ctx().viewport_rect(), egui::Color32::TRANSPARENT, GlassStyle::regular(), ui.painter().opacity(), ui.ctx().cumulative_pass_nr(),
+    );
+    callback.edge_direction = match direction {
+        egui::Direction::TopDown => 1.0,
+        egui::Direction::BottomUp => -1.0,
+        egui::Direction::LeftToRight => 2.0,
+        egui::Direction::RightToLeft => -2.0,
+    };
+    callback.erase = true;
+    ui.painter().add(egui::Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, callback)));
+}
+
 impl CallbackTrait for GlassCallback {
     fn prepare(
         &self,
@@ -393,7 +419,7 @@ impl CallbackTrait for GlassCallback {
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         let Some(res) = resources.get::<GlassResources>() else { return };
         let offset = (SLOT_SIZE * self.slot.load(Ordering::Relaxed) as u64) as u32;
-        pass.set_pipeline(&res.pipeline);
+        pass.set_pipeline(if self.erase { &res.fade_pipeline } else { &res.pipeline });
         pass.set_bind_group(0, &res.bind_group, &[offset]);
         pass.draw(0..3, 0..1);
     }

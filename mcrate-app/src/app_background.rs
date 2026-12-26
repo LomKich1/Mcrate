@@ -73,11 +73,22 @@ pub(crate) fn upload(ctx: &Context, name: &str, picture: &image::RgbaImage) -> T
 
 /// Рисует картинку в `rect` со скруглением `radius`: кадр и затемнение из `style`.
 pub(crate) fn paint(painter: &Painter, (rect, radius): (Rect, f32), texture: &TextureHandle, style: &BackgroundStyle) {
+    let (uv, tint) = photo_mapping(rect, texture, style);
+    painter.add(RectShape::filled(rect, radius, tint).with_texture(texture.id(), uv));
+}
+
+fn photo_mapping(rect: Rect, texture: &TextureHandle, style: &BackgroundStyle) -> (Rect, Color32) {
     let [w, h] = texture.size();
     let [x0, y0, x1, y1] = wallpaper::crop((w as u32, h as u32), (rect.width(), rect.height()), style.zoom, style.center.into());
     let tint = Color32::from_gray((255.0 * (1.0 - style.dim.clamp(0.0, 1.0))) as u8);
-    let uv = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-    painter.add(RectShape::filled(rect, radius, tint).with_texture(texture.id(), uv));
+    (Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), tint)
+}
+
+pub(crate) fn fade_photo_edges(ui: &egui::Ui, pane: Rect, window: Rect, style: &BackgroundStyle) {
+    if let Some(texture) = ui.ctx().data(|d| d.get_temp::<TextureHandle>(published_id())) {
+        let (uv, tint) = photo_mapping(window, &texture, style);
+        crate::ui::components::fade_to_wallpaper(ui, pane, window, Some((texture.id(), uv)), tint);
+    }
 }
 
 fn published_id() -> Id {

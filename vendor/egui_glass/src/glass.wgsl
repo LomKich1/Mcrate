@@ -237,14 +237,24 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
+fn edge_strength(p: vec2<f32>) -> f32 {
+    let local = (p - u.rect_min) / (u.rect_max - u.rect_min);
+    let t = select(local.y, local.x, abs(u.corner_b.w) > 1.5);
+    return smoothstep(0.0, 1.0, select(t, 1.0 - t, u.corner_b.w > 0.0));
+}
+
+@fragment
+fn fs_fade(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, edge_strength(frag.xy) * u.shadow_geo.z);
+}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = frag.xy;
     // Page edges use the live mip chain without lens displacement, tint or shadow.
     let direction = u.corner_b.w;
     if (direction != 0.0) {
-        let y = (p.y - u.rect_min.y) / (u.rect_max.y - u.rect_min.y);
-        let strength = smoothstep(0.0, 1.0, select(y, 1.0 - y, direction > 0.0));
+        let strength = edge_strength(p);
         var rgb = sample_backdrop(p, u.blur * strength);
         if (u.srgb_out > 0.5) {
             rgb = srgb_to_linear(rgb);
