@@ -120,6 +120,18 @@ class ArtistTest {
                 }
             }
             val cover = onNodeWithTag("playerArtwork")
+            val start = cover.fetchSemanticsNode().boundsInRoot
+            cover.performTouchInput {
+                down(percentOffset(.8f, .5f))
+                moveTo(percentOffset(.65f, .5f), 60)
+                moveTo(percentOffset(.4f, .5f), 90)
+            }
+            val current = onNodeWithTag("coverPage:0").fetchSemanticsNode().boundsInRoot
+            val incoming = onNodeWithTag("coverPage:1").fetchSemanticsNode().boundsInRoot
+            check(current.right < start.right - start.width * .2f && incoming.left < start.right - start.width * .2f)
+            runOnUiThread { check(player.currentMediaItemIndex == 0) }
+            cover.performTouchInput { moveTo(percentOffset(.8f, .5f), 180); up() }
+            onNodeWithText("Песня 0").assertIsDisplayed()
             cover.performTouchInput { swipeLeft() }
             onNodeWithText("Песня 1").assertIsDisplayed()
             cover.performTouchInput { swipeLeft() }

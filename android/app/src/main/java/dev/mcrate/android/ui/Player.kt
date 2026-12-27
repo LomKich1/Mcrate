@@ -12,8 +12,6 @@ import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -155,15 +153,7 @@ private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
             val song = music.current
             val frame = Modifier.size(side.coerceAtLeast(0.dp))
             ArtworkTransition(lyrics && song != null, if (landscape) frame.clip(androidx.compose.ui.graphics.RectangleShape) else frame, cover = {
-                PlayerCover(music, skip, Modifier.fillMaxSize().pointerInput(skip, lyrics) {
-                    if (lyrics) return@pointerInput
-                    var distance = 0f
-                    detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
-                        val threshold = minOf(64.dp.toPx(), size.width * .22f)
-                        if (distance < -threshold) skip.next()
-                        if (distance > threshold) skip.previous()
-                    }) { _, dx -> distance += dx }
-                }.graphicsLayer { scaleX = scale; scaleY = scale },
+                PlayerCover(music, skip, !lyrics, scale, Modifier.fillMaxSize(),
                     if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
             }) {
                 if (song != null) LyricsPane(music.app, song, player, Modifier.fillMaxSize())

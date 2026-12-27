@@ -11,6 +11,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.media3.common.Player
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.platform.testTag
+import kotlin.math.abs
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -203,7 +210,7 @@ internal fun Cover(url: String?, modifier: Modifier, radius: Dp = Metrics.gap) {
 }
 
 /// Направление задаёт команда, а не порядок индексов: очередь может быть перемешана или зациклена.
-internal class TrackSkip(private val player: Player) {
+internal class TrackSkip(val player: Player) {
     private var backward: Pair<Int, Int>? = null
 
     fun previous() {
@@ -224,19 +231,55 @@ internal class TrackSkip(private val player: Player) {
 private data class Artwork(val index: Int, val id: String?, val url: String?)
 
 @Composable
-internal fun PlayerCover(music: Music, skip: TrackSkip, modifier: Modifier, radius: Dp = Metrics.gap) {
-    val url = music.current?.cover ?: music.playback.item?.mediaMetadata?.artworkUri?.toString()
-    if (LocalReduceMotion.current || !LocalAppearance.current.coverMorph) {
-        Cover(url, modifier, radius)
-        return
-    }
-    val artwork = Artwork(music.playback.index, music.playback.item?.mediaId ?: music.current?.id, url)
+internal fun PlayerCover(music: Music, skip: TrackSkip, enabled: Boolean, scale: Float, modifier: Modifier, radius: Dp) {
+    val state = music.playback
+    val player = skip.player
+    val animate = !LocalReduceMotion.current && LocalAppearance.current.coverMorph
+    val url = music.current?.cover ?: state.item?.mediaMetadata?.artworkUri?.toString()
+    val artwork = Artwork(state.index, state.item?.mediaId ?: music.current?.id, url)
+    // После свайпа соседняя страница уже на месте. Не запускаем второй переход поверх неё.
+    var swipedTo by remember(player) { mutableIntStateOf(-1) }
+    val arrived = swipedTo == artwork.index
+    LaunchedEffect(artwork.index) { swipedTo = -1 }
     AnimatedContent(artwork, modifier, contentKey = { it.index to it.id }, transitionSpec = {
+        if (!animate || arrived) return@AnimatedContent EnterTransition.None togetherWith ExitTransition.None
         val direction = skip.direction(initialState.index, targetState.index)
         val enter = slideInHorizontally(tween(360)) { direction * it * 11 / 10 } + scaleIn(tween(360), initialScale = .88f)
         val exit = slideOutHorizontally(tween(360)) { -direction * it * 11 / 10 } + scaleOut(tween(360), targetScale = .88f)
         (enter togetherWith exit).using(SizeTransform(clip = false))
     }, label = "Обложка") { frame ->
-        Cover(frame.url, Modifier.fillMaxSize(), radius)
+        if (frame.index != artwork.index || frame.id != artwork.id) {
+            Cover(frame.url, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale }, radius)
+            return@AnimatedContent
+        }
+        val home = if (state.previous) 1 else 0
+        val count = home + 1 + if (state.next) 1 else 0
+        // Только окно из трёх страниц: соседей определяет Media3, включая shuffle и повтор.
+        val pager = remember(frame.index, frame.id, home, count) { PagerState(currentPage = home) { count } }
+        LaunchedEffect(pager, enabled) {
+            if (!enabled) return@LaunchedEffect
+            snapshotFlow { pager.settledPage }.collect { page ->
+                if (page == home || player.currentMediaItemIndex != frame.index) return@collect
+                val next = page > home
+                swipedTo = if (next) player.nextMediaItemIndex else player.previousMediaItemIndex
+                if (next) skip.next() else skip.previous()
+                if (swipedTo == frame.index || swipedTo < 0) pager.scrollToPage(home)
+            }
+        }
+        HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = enabled,
+            flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = if (animate) spring() else snap())) { page ->
+            val index = when {
+                page < home -> player.previousMediaItemIndex
+                page > home -> player.nextMediaItemIndex
+                else -> frame.index
+            }
+            val image = if (page == home) frame.url else if (index in 0 until player.mediaItemCount)
+                player.getMediaItemAt(index).mediaMetadata.artworkUri?.toString() else null
+            Cover(image, Modifier.fillMaxSize().testTag("coverPage:$index").graphicsLayer {
+                val distance = abs(pager.currentPage - page + pager.currentPageOffsetFraction).coerceAtMost(1f)
+                scaleX = scale * if (animate) 1f - .12f * distance else 1f
+                scaleY = scaleX
+            }, radius)
+        }
     }
 }
