@@ -1,6 +1,7 @@
 package dev.mcrate.android
 
 import android.net.Uri
+import android.content.SharedPreferences
 import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -20,15 +21,20 @@ class PlaybackService : MediaSessionService() {
     private lateinit var session: MediaSession
     private var lastRequest = 0L
     private var recorded = false
+    private val options = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == AUTO_PLAY) player.setPauseAtEndOfMediaItems(!prefs.getBoolean(AUTO_PLAY, true))
+    }
 
     override fun onCreate() {
         super.onCreate()
         lastRequest = app.playlists.value?.request ?: 0L
         player = ExoPlayer.Builder(this)
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setPauseAtEndOfMediaItems(!preferences().getBoolean(AUTO_PLAY, true))
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
+        preferences().registerOnSharedPreferenceChangeListener(options)
         session = MediaSession.Builder(this, player).build()
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -84,6 +90,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
+        preferences().unregisterOnSharedPreferenceChangeListener(options)
         scope.cancel()
         session.release()
         player.release()

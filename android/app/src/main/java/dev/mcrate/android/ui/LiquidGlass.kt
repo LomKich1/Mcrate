@@ -1,122 +1,124 @@
 package dev.mcrate.android
 
-import android.graphics.RenderEffect
-import android.graphics.RuntimeShader
-import android.graphics.Shader
+import android.graphics.Bitmap
 import android.os.Build
-import androidx.annotation.RequiresApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.mcrate.glass.Glass
+import dev.mcrate.glass.GlassEdge
+import dev.mcrate.glass.GlassStyle
+import dev.mcrate.glass.LiveBackdrop
+import kotlin.math.sqrt
 
-/// Записываем только нижний слой, иначе стекло попало бы в собственное отражение.
+/// Настройки по умолчанию GraphicsSettings и коэффициенты из theme/glass.rs.
+private val Appearance.glassBlur get() = (this[Optic.Blur] * .8f).dp
+private val pageBlur = 24.dp
+internal val playerRadius = 38.dp
+internal val playerCoverRadius = 14.dp
+
+@Composable
+internal fun glassMaterial(radius: Dp): GlassStyle {
+    val a = LocalAppearance.current
+    val dark = a.palette != Palette.Light
+    val tint = MaterialTheme.colorScheme.surfaceContainerHigh
+    val alpha = (a[Optic.Opacity] * 255).toInt().coerceAtLeast(if (a.quiet) 236 else 0)
+    return GlassStyle(
+        radius = radius, blur = a.glassBlur, refraction = if (a.quiet) 0.dp else (a[Optic.Bend] * 4.4f).dp,
+        edgeWidth = 22.dp, chromatic = if (a.quiet) 0f else a[Optic.Chroma], tint = tint.copy(alpha / 255f),
+        brightness = if (dark) 1.10f else 1.04f, saturation = a[Optic.Saturation], edgeClarity = .8f,
+        edgeLight = a[Optic.Edge] * (if (dark) 1.15f else .9f) * (if (a.quiet) .3f else 1f),
+        adaptiveContrast = a[Optic.Contrast] * (if (dark) -1f else 1f),
+        pointerLight = if (a.quiet || !a.animations) 0f else a[Optic.Pointer],
+        shadow = a[Optic.Shadow] * (if (dark) .40f else .16f), shadowRadius = 36.dp, shadowOffset = 12.dp,
+    )
+}
+
+@Composable
+internal fun liveGlass() = LocalGlass.current && Build.VERSION.SDK_INT >= 33 && LocalView.current.isHardwareAccelerated
+
+/// Только нижняя страница и обои попадают в закадровый проход.
 @Composable
 internal fun Backdrop(content: @Composable () -> Unit, overlay: @Composable BoxScope.() -> Unit) {
-    val layer = if (LocalGlass.current && Build.VERSION.SDK_INT >= 31) rememberGraphicsLayer() else null
-    Box(Modifier.fillMaxSize()) {
-        val capture = if (layer == null) Modifier else Modifier.drawWithContent {
-            layer.record { this@drawWithContent.drawContent() }
-            drawLayer(layer)
-        }
-        Box(Modifier.fillMaxSize().then(capture).background(MaterialTheme.colorScheme.surface)) {
-            if (LocalGlass.current) Aurora()
+    val page: @Composable () -> Unit = {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            val a = LocalAppearance.current
+            if (a.photo != null) PhotoBackground(a) else if (a.glass) Wallpaper()
             content()
         }
-        CompositionLocalProvider(LocalBackdrop provides layer) { overlay() }
+    }
+    if (Build.VERSION.SDK_INT >= 33 && liveGlass()) {
+        val a = LocalAppearance.current
+        LiveBackdrop(maxOf(a.glassBlur, pageBlur), a.quality, content = page, overlay = overlay)
+    } else Box(Modifier.fillMaxSize()) { page(); overlay() }
+}
+
+/// Градиент размытия страницы под плавающими элементами, без дополнительной плёнки.
+@Composable
+internal fun BoxScope.PageEdge(height: Dp) {
+    if (Build.VERSION.SDK_INT >= 33 && liveGlass()) {
+        Glass(Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().height(height),
+            GlassStyle(blur = pageBlur), edge = GlassEdge.Bottom)
     }
 }
 
-private val LocalBackdrop = staticCompositionLocalOf<GraphicsLayer?> { null }
+/// Обои ПК: смешивание в гамме sRGB, затем центральная обрезка с сохранением пропорций.
+private data class Blob(val x: Float, val y: Float, val radius: Float, val color: Color, val strength: Float)
 
 @Composable
-private fun Aurora() {
-    val colors = MaterialTheme.colorScheme
-    Spacer(Modifier.fillMaxSize().drawWithContent {
-        val radius = size.minDimension
-        val mint = Offset(size.width, size.height * .15f)
-        val violet = Offset(0f, size.height * .9f)
-        drawRect(Brush.radialGradient(listOf(colors.primary.copy(.22f), Color.Transparent), mint, radius))
-        drawRect(Brush.radialGradient(listOf(colors.tertiary.copy(.28f), Color.Transparent), violet, radius))
-    })
+private fun Wallpaper() {
+    val p = MaterialTheme.colorScheme
+    val bitmap = remember(p) {
+        val blobs = listOf(
+            Blob(.18f, .28f, .55f, p.primary, .38f), Blob(.82f, .22f, .50f, p.tertiaryContainer, .42f),
+            Blob(.55f, .88f, .60f, p.secondaryContainer, .36f), Blob(.92f, .80f, .35f, p.primaryContainer, .30f),
+        )
+        val w = 512
+        val h = 320
+        val pixels = IntArray(w * h) { i ->
+            var c = p.surfaceContainerLowest
+            for (b in blobs) {
+                val x = ((i % w).toFloat() / w - b.x) * 1.6f
+                val y = (i / w).toFloat() / h - b.y
+                val t = 1f - sqrt(x*x + y*y) / b.radius
+                if (t > 0f) {
+                    val k = t*t*(3f - 2f*t) * b.strength
+                    c = Color(c.red + (b.color.red - c.red)*k, c.green + (b.color.green - c.green)*k,
+                        c.blue + (b.color.blue - c.blue)*k)
+                }
+            }
+            c.toArgb()
+        }
+        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+    Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
 }
 
-/// На API 26–30 усиливаем тонировку, чтобы текст не сливался со строками сзади.
 @Composable
 internal fun FloatingSurface(modifier: Modifier, shape: Shape, content: @Composable () -> Unit) {
-    val base = modifier.shadow(Metrics.inset, shape).clip(shape)
-    if (LocalGlass.current) GlassSurface(base, shape, content)
-    else MaterialSurface(base, content)
-}
-
-@Composable
-private fun MaterialSurface(modifier: Modifier, content: @Composable () -> Unit) {
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) { content() }
-}
-
-@Composable
-private fun GlassSurface(modifier: Modifier, shape: Shape, content: @Composable () -> Unit) {
-    val backdrop = LocalBackdrop.current
-    val fill = MaterialTheme.colorScheme.surfaceContainer
-    val rim = Brush.linearGradient(listOf(Color.White.copy(.5f), Color.White.copy(.06f), Color.White.copy(.24f)))
-    val film = Brush.verticalGradient(listOf(Color.White.copy(.12f), Color.Transparent, Color.White.copy(.04f)))
-    Box(modifier.border(1.dp, rim, shape)) {
-        if (backdrop != null && Build.VERSION.SDK_INT >= 31) Lens(backdrop)
-        val tint = fill.copy(if (backdrop == null) .94f else .62f)
-        Box(Modifier.background(tint).background(film)) { content() }
+    if (!LocalGlass.current) {
+        Box(modifier.shadow(Metrics.inset, shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) { content() }
+        return
     }
-}
-
-/// Эффект применяется к копии участка под панелью, а не к тексту и кнопкам.
-@RequiresApi(31)
-@Composable
-private fun BoxScope.Lens(backdrop: GraphicsLayer) {
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    val radius = with(LocalDensity.current) { Metrics.gap.toPx() }
-    val blur = remember(radius) { RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) }
-    val lens = if (Build.VERSION.SDK_INT >= 33) remember(blur) { Refraction(blur) } else null
-    Spacer(Modifier.matchParentSize().onGloballyPositioned { origin = it.positionInRoot() }
-        .graphicsLayer {
-            renderEffect = if (Build.VERSION.SDK_INT >= 33 && lens != null) {
-                lens.effect(size.width, size.height)
-            } else blur.asComposeRenderEffect()
-        }.drawWithContent { translate(-origin.x, -origin.y) { drawLayer(backdrop) } })
-}
-
-/// AGSL (шейдер Android) сжимает фон у скруглённой кромки; внутри остаётся чистый блюр.
-@RequiresApi(33)
-private class Refraction(private val blur: RenderEffect) {
-    private val shader = RuntimeShader("""
-        uniform shader background;
-        uniform float2 bounds;
-        half4 main(float2 p) {
-            float2 halfSize = bounds * 0.5;
-            float2 delta = p - halfSize;
-            float2 edge = max(abs(delta) - halfSize + halfSize.y, 0.0);
-            float dist = length(edge);
-            float bend = smoothstep(0.55, 1.0, dist / max(halfSize.y, 1.0));
-            float2 normal = sign(delta) * edge / max(dist, 1.0);
-            return background.eval(p - normal * bend * halfSize.y * 0.28);
+    val capsule = RoundedCornerShape(playerRadius)
+    if (Build.VERSION.SDK_INT >= 33 && liveGlass()) {
+        // Не обрезаем саму линзу: вне контура шейдер рисует тень.
+        Box(modifier) {
+            Glass(Modifier.matchParentSize(), glassMaterial(playerRadius))
+            Box(Modifier.clip(capsule)) { content() }
         }
-    """.trimIndent())
-
-    fun effect(width: Float, height: Float): androidx.compose.ui.graphics.RenderEffect {
-        shader.setFloatUniform("bounds", width, height)
-        val bend = RenderEffect.createRuntimeShaderEffect(shader, "background")
-        return RenderEffect.createChainEffect(bend, blur).asComposeRenderEffect()
+    } else {
+        Box(modifier.clip(capsule).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(.94f))) { content() }
     }
 }

@@ -1,0 +1,158 @@
+package dev.mcrate.android
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.compose.animation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+private enum class Section(val title: String) {
+    Root("Настройки"), Design("Оформление"), Background("Фон приложения"),
+    Effects("Эффекты"), Glass("Параметры стекла"), About("О приложении"),
+}
+internal typealias Change = (Appearance) -> Unit
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SettingsScreen(close: () -> Unit, change: Change) {
+    var page by rememberSaveable { mutableStateOf(Section.Root) }
+    val scroll = rememberScrollState()
+    fun back() {
+        when (page) {
+            Section.Root -> close()
+            Section.Glass -> page = Section.Design
+            else -> page = Section.Root
+        }
+    }
+    BackHandler { back() }
+    val reduced = LocalReduceMotion.current
+    AnimatedContent(page, transitionSpec = {
+        if (reduced) EnterTransition.None togetherWith ExitTransition.None else {
+            val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+            (slideInHorizontally { dir * it / 5 } + fadeIn()) togetherWith (fadeOut() + slideOutHorizontally { -dir * it / 5 })
+        }
+    }, label = "Раздел настроек") { section ->
+        val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        Scaffold(modifier = Modifier.nestedScroll(behavior.nestedScrollConnection), topBar = {
+            LargeFlexibleTopAppBar(title = { Text(section.title, fontWeight = FontWeight.Bold,
+                style = androidx.compose.ui.text.lerp(MaterialTheme.typography.headlineLarge, MaterialTheme.typography.titleLarge,
+                    behavior.state.collapsedFraction)) },
+                colors = TopAppBarDefaults.topAppBarColors(titleContentColor = MaterialTheme.colorScheme.primary),
+                navigationIcon = {
+                    FilledTonalIconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад") }
+                }, scrollBehavior = behavior)
+        }) { padding ->
+            val state = if (section == Section.Root) scroll else rememberScrollState()
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().verticalScroll(state)
+                    .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    val a = LocalAppearance.current
+                    when (section) {
+                        Section.Root -> MainOptions(a, change) { page = it }
+                        Section.Design -> DesignOptions(a, change) { page = Section.Glass }
+                        Section.Background -> BackgroundOptions(a, change)
+                        Section.Effects -> EffectOptions(a, change)
+                        Section.Glass -> GlassOptions(a, change)
+                        Section.About -> AboutOptions()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) {
+    val design = if (a.glass) "Liquid Glass" else "Material 3 Expressive"
+    SettingsGroup("Внешний вид",
+        Setting(Icons.Rounded.Palette, "Оформление", "$design · ${a.palette.title}") { open(Section.Design) },
+        Setting(Icons.Rounded.Wallpaper, "Фон приложения", if (a.photo == null) "Выбрать фото" else "Настроить фото") { open(Section.Background) },
+        Setting(Icons.Rounded.AutoAwesome, "Эффекты", "Анимации, обложки и главный экран") { open(Section.Effects) })
+    SettingsGroup("Воспроизведение",
+        Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
+            change(a.copy(autoplay = !a.autoplay))
+        })
+    SettingsGroup("Mcrate", Setting(Icons.Rounded.Info, "О приложении", "Версия и система") { open(Section.About) })
+}
+
+@Composable
+private fun DesignOptions(a: Appearance, change: Change, optics: () -> Unit) {
+    Choices("Дизайн", listOf("Material 3 Expressive", "Liquid Glass"), if (a.glass) 1 else 0) { change(a.copy(glass = it == 1)) }
+    if (a.glass) {
+        if (liveGlass()) SettingsGroup("Liquid Glass", Setting(Icons.Rounded.Tune, "Параметры стекла",
+            "Оптика, прозрачность и качество", action = optics))
+        else Text("Для преломления нужен Android 13 или новее с аппаратным ускорением. Сейчас используется плотная подложка.")
+    }
+    Choices("Цветовая тема", Palette.entries.map { it.title }, a.palette.ordinal) { change(a.copy(palette = Palette.entries[it])) }
+    Choices("Размер текста", TextScale.entries.map { it.title }, a.text.ordinal) { change(a.copy(text = TextScale.entries[it])) }
+}
+
+@Composable
+private fun EffectOptions(a: Appearance, change: Change) {
+    SettingsGroup("Интерфейс", Setting(Icons.Rounded.AutoAwesome, "Анимации", "Плавные переходы и отклик на нажатие", a.animations) {
+        change(a.copy(animations = !a.animations))
+    })
+    if (a.animations) SettingsGroup("Плеер", Setting(Icons.Rounded.Album, "Морфинг обложки", "Плавная смена обложки трека", a.coverMorph) {
+        change(a.copy(coverMorph = !a.coverMorph))
+    })
+    Choices("Главный экран", listOf("Волна", "Без эффектов"), if (a.wave) 0 else 1) { change(a.copy(wave = it == 0)) }
+}
+
+@Composable
+private fun BackgroundOptions(a: Appearance, change: Change) {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    fun setPhoto(photo: Uri?) {
+        val old = a.photo
+        change(a.copy(photo = photo?.toString(), brightness = 0f, photoBlur = 0f))
+        if (old != null && old != photo?.toString()) runCatching {
+            resolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) try {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            setPhoto(uri)
+        } catch (_: SecurityException) {
+            Toast.makeText(context, "Не удалось сохранить доступ к фото", Toast.LENGTH_SHORT).show()
+        }
+    }
+    SettingsGroup("Фотография", Setting(Icons.Rounded.Photo, "Выбрать фото", "Из файлов на устройстве") {
+        picker.launch(arrayOf("image/*"))
+    })
+    if (a.photo != null) {
+        Box(Modifier.fillMaxWidth().height(156.dp)) { PhotoBackground(a) }
+        Adjustment("Яркость", a.brightness, -.5f.. .5f) { change(a.copy(brightness = it)) }
+        if (Build.VERSION.SDK_INT >= 31) Adjustment("Размытие", a.photoBlur, 0f..20f) { change(a.copy(photoBlur = it)) }
+        OutlinedButton(onClick = { setPhoto(null) }) { Text("Убрать фон") }
+    }
+}
+
+@Composable
+private fun AboutOptions() {
+    val context = LocalContext.current
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
+    val renderer = if (liveGlass()) "AGSL · RuntimeShader" else if (LocalView.current.isHardwareAccelerated) "Android HWUI" else "Android Canvas"
+    SettingsGroup("Mcrate", Setting(Icons.Rounded.Info, "Версия", version),
+        Setting(Icons.Rounded.Memory, "Графический API", renderer),
+        Setting(Icons.Rounded.PhoneAndroid, "Система", "Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}"))
+}

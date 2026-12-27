@@ -4,10 +4,10 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -61,8 +61,8 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
         val colors = MaterialTheme.colorScheme
         val current = song.id == music.playback.item?.mediaId
         val highlight = if (current) colors.primary.copy(.11f) else Color.Transparent
-        Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.inset).clip(RoundedCornerShape(Metrics.gutter))
-            .background(highlight).clickable(onClickLabel = "Слушать") { music.app.play(song) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.inset).pressAction("Слушать") { music.app.play(song) }
+            .clip(RoundedCornerShape(Metrics.gutter)).background(highlight)
             .padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
             verticalAlignment = Alignment.CenterVertically) {
             Cover(song.cover, Modifier.size(Metrics.artwork))
@@ -100,7 +100,7 @@ internal fun SongLabel(title: String, artist: String, modifier: Modifier, curren
     val type = MaterialTheme.typography
     Column(modifier) {
         Text(title.ifBlank { "Без названия" }, maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis,
-            style = if (large) type.headlineSmall else type.titleMedium, fontWeight = FontWeight.SemiBold,
+            style = if (large) type.headlineSmall else type.titleMedium, fontWeight = FontWeight.Bold,
             color = if (current) colors.primary else colors.onSurface)
         if (artist.isNotBlank()) Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = if (large) type.bodyLarge else type.bodyMedium, color = colors.onSurfaceVariant)
@@ -110,7 +110,7 @@ internal fun SongLabel(title: String, artist: String, modifier: Modifier, curren
 @Composable
 internal fun LikeButton(music: Music, song: Song) {
     val liked = song.id in music.likedIds
-    val scale by animateFloatAsState(if (liked) 1.12f else 1f, label = "Сердце")
+    val scale by animateFloatAsState(if (liked && !LocalReduceMotion.current) 1.12f else 1f, label = "Сердце")
     IconToggleButton(checked = liked, onCheckedChange = { music.app.toggleLike(song) }) {
         Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
             if (liked) "Убрать из любимых" else "Добавить в любимые",
@@ -135,5 +135,20 @@ internal fun Cover(url: String?, modifier: Modifier, radius: Dp = Metrics.gap) {
 @Composable
 internal fun PlayerCover(music: Music, modifier: Modifier, radius: Dp = Metrics.gap) {
     val url = music.current?.cover ?: music.playback.item?.mediaMetadata?.artworkUri?.toString()
-    Crossfade(url, modifier, label = "Обложка") { cover -> Cover(cover, Modifier.fillMaxSize(), radius) }
+    if (LocalReduceMotion.current || !LocalAppearance.current.coverMorph) {
+        Cover(url, modifier, radius)
+    } else MorphCover(url, modifier, radius)
+}
+
+/// При смене обложки края сходятся к кругу, затем раскрываются на новом изображении.
+@Composable
+private fun MorphCover(url: String?, modifier: Modifier, radius: Dp) {
+    AnimatedContent(url, modifier, transitionSpec = {
+        (fadeIn() + scaleIn(initialScale = .78f)) togetherWith (fadeOut() + scaleOut(targetScale = .78f))
+    }, label = "Обложка") { cover ->
+        val corner by transition.animateDp(label = "Угол обложки") { state ->
+            if (state == EnterExitState.Visible) radius else radius * 6
+        }
+        Cover(cover, Modifier.fillMaxSize(), corner.coerceAtLeast(0.dp))
+    }
 }

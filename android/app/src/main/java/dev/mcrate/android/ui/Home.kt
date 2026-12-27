@@ -4,7 +4,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -27,6 +26,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -74,7 +74,7 @@ private fun Spotlight(song: Song?, playing: Boolean, start: () -> Unit) {
         else Brush.horizontalGradient(listOf(colors.primaryContainer, colors.primaryContainer))
     Box(Modifier.padding(horizontal = Metrics.gutter).fillMaxWidth().clip(RoundedCornerShape(Metrics.cardRadius))
         .background(brush)) {
-        SoundWave(Modifier.matchParentSize(), playing)
+        if (LocalAppearance.current.wave) SoundWave(Modifier.matchParentSize(), playing && !LocalReduceMotion.current)
         Row(Modifier.fillMaxWidth().padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
             Column(Modifier.weight(1f)) {
@@ -125,15 +125,15 @@ private fun Shortcuts(library: LibraryState, actions: PageActions) {
         horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
         CollectionKind.entries.forEach { kind ->
             val color = if (kind == CollectionKind.Likes) colors.tertiary else colors.primary
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(Metrics.gutter)).background(colors.surfaceContainer.copy(
-                if (LocalGlass.current) .72f else 1f)).clickable { actions.collection(kind) }.padding(Metrics.gap)) {
+            Column(Modifier.weight(1f).pressAction { actions.collection(kind) }.clip(RoundedCornerShape(Metrics.gutter))
+                .background(colors.surfaceContainer.copy(if (LocalGlass.current) .72f else 1f)).padding(Metrics.gap)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(kind.icon, null, tint = color)
                     Spacer(Modifier.weight(1f))
                     Text("${kind.songs(library).size}", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
                 }
                 Spacer(Modifier.height(Metrics.gap))
-                Text(kind.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(kind.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -142,7 +142,7 @@ private fun Shortcuts(library: LibraryState, actions: PageActions) {
 @Composable
 private fun AlbumTile(song: Song, play: () -> Unit) {
     val width = 144.dp
-    Column(Modifier.width(width).clip(RoundedCornerShape(Metrics.inset)).clickable(onClick = play)) {
+    Column(Modifier.width(width).pressAction(action = play).clip(RoundedCornerShape(Metrics.inset))) {
         Cover(song.cover, Modifier.size(width), Metrics.gutter)
         SongLabel(song.title, song.artist, Modifier.padding(vertical = Metrics.inset))
     }
@@ -163,8 +163,8 @@ private fun SectionHeader(title: String, kind: CollectionKind, actions: PageActi
 private fun ImportCard(add: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(Modifier.padding(horizontal = Metrics.gutter, vertical = Metrics.inset).fillMaxWidth()
-        .clip(RoundedCornerShape(Metrics.cardRadius)).background(colors.secondaryContainer)
-        .clickable(onClick = add).padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically) {
+        .pressAction(action = add).clip(RoundedCornerShape(Metrics.cardRadius)).background(colors.secondaryContainer)
+        .padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Музыка с устройства", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Выбрать аудиофайлы", style = MaterialTheme.typography.bodyMedium, color = colors.onSecondaryContainer)
@@ -182,9 +182,12 @@ internal fun PageHeader(title: String, actions: PageActions, brand: Boolean = fa
                 .background(MaterialTheme.colorScheme.primary, CircleShape).padding(2.dp))
             Spacer(Modifier.width(Metrics.gap))
         }
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontSize = 26.sp, fontWeight = FontWeight.Bold,
             overflow = TextOverflow.Ellipsis, maxLines = 1)
         IconButton(onClick = actions.add) { Icon(Icons.Rounded.Add, "Добавить музыку") }
-        FilledTonalIconButton(onClick = actions.theme) { Icon(Icons.Rounded.Palette, "Оформление") }
+        val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        FilledTonalIconButton(onClick = actions.theme, modifier = Modifier.squish(pressProgress(source)), interactionSource = source) {
+            Icon(Icons.Rounded.Settings, "Настройки")
+        }
     }
 }
