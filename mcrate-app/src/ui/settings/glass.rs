@@ -1,9 +1,11 @@
 //! Блоки выбора оформления, общие для обеих тем: карточки дизайна, параметры стекла, меню цветовых тем и
-//! предпросмотр палитры. Сами экраны настроек теперь живут в меню (`menu.rs` и `sections.rs`).
+//! предпросмотр палитры. Сами экраны настроек теперь живут в меню (`menu.rs` и `screens.rs`).
 
 use egui::collapsing_header::CollapsingState;
 use egui::{Color32, CornerRadius, CursorIcon, FontId, Margin, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
+use super::apple::{GROUP_RADIUS, group_fill, group_label};
+use super::controls::{Chip, Choice, Row, Trailing, settings_group};
 use crate::icons::{self, Icon};
 use crate::settings::{Design, GlassQuality, GraphicsSettings, ThemePreset};
 use crate::theme::Palette;
@@ -13,7 +15,17 @@ use crate::ui::metrics::MENU_CORNER;
 use crate::ui::ripple::state_layer;
 use crate::ui::widgets::{ButtonKind, dialog_button, press_content, press_layout, press_rect};
 
-/// Компактная M3-проба основных семантических ролей выбранной палитры.
+/// Отступ внутри группы ползунков и по краям заголовка.
+const OPTIONS_PAD: i8 = 18;
+/// Более свободная высота строк ползунков в раскрытом блоке.
+const SLIDER_GAP: f32 = 10.0;
+/// Зазор вокруг стрелки, чтобы длинные подписи могли переноситься в узком окне.
+const ARROW_SPACE: f32 = 48.0;
+/// Ширина, при которой подпись с галочкой ещё помещается под превью.
+const DESIGN_MIN_W: f32 = 152.0;
+/// Зазор для второй строки в заголовке группы.
+const CAPTION_GAP: f32 = 4.0;
+/// Проба основных семантических ролей выбранной палитры.
 pub(super) fn palette_preview(ui: &mut Ui, theme: &Theme, palette: &Palette) {
     let samples = [
         ("Primary", palette.primary, palette.on_primary),
@@ -25,7 +37,8 @@ pub(super) fn palette_preview(ui: &mut Ui, theme: &Theme, palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
         for (label, fill, foreground) in samples {
             let (rect, _) = ui.allocate_exact_size(vec2(104.0, 48.0), Sense::hover());
-            ui.painter().rect_filled(rect, theme.shape_radius(ShapeRole::Medium), fill);
+            let radius = if theme.glass_active() { rect.height() * 0.5 } else { f32::from(theme.shape_radius(ShapeRole::Medium)) };
+            ui.painter().rect_filled(rect, radius, fill);
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(12.0), foreground);
         }
     });
@@ -44,29 +57,42 @@ pub(super) fn glass_options(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings
     }
     state.show_body_unindented(ui, |ui| {
         ui.add_space(6.0);
-        let fill = if theme.glass_active() {
-            with_alpha(p.surface_container_high, if p.dark { 82 } else { 110 })
+        let options_frame = if theme.glass_active() {
+            egui::Frame::NONE
         } else {
-            p.surface_container_low
+            egui::Frame::new().fill(p.surface_container_low).corner_radius(16).inner_margin(Margin::same(14))
         };
-        let options_frame = egui::Frame::new().fill(fill).corner_radius(16).inner_margin(egui::Margin::same(14));
         options_frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            use super::controls::{Row, Trailing, settings_group};
             let quiet = Row::plain("Уменьшить прозрачность", Trailing::Switch(&mut s.glass_reduce_transparency))
                 .with_subtitle("Плотный фон без преломления и подвижных бликов. Ваши настройки сохранятся.");
             settings_group(ui, theme, "glass_accessibility", vec![quiet]);
             ui.add_space(10.0);
-            ui.add_enabled_ui(!s.glass_reduce_transparency, |ui| glass_material_sliders(ui, theme, s));
+            let mut sliders = |ui: &mut Ui| {
+                ui.add_enabled_ui(!s.glass_reduce_transparency, |ui| glass_material_sliders(ui, theme, s));
+            };
+            if theme.glass_active() {
+                let frame = egui::Frame::new().fill(group_fill(theme)).corner_radius(GROUP_RADIUS).inner_margin(Margin::same(OPTIONS_PAD));
+                frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    sliders(ui);
+                });
+            } else {
+                sliders(ui);
+            }
             if dialog_button(ui, theme, "Сбросить материал стекла", None, ButtonKind::Tonal).clicked() {
                 s.reset_glass_material();
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Качество живого фона:");
-                for q in GlassQuality::ALL {
-                    ui.selectable_value(&mut s.glass_quality, q, q.label());
-                }
-            });
+            if theme.glass_active() {
+                glass_quality(ui, theme, s);
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Качество живого фона:");
+                    for q in GlassQuality::ALL {
+                        ui.selectable_value(&mut s.glass_quality, q, q.label());
+                    }
+                });
+            }
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Фон отрисовывается дважды за кадр. Если интерфейс тормозит, снизьте качество или выберите Material 3.")
@@ -75,6 +101,16 @@ pub(super) fn glass_options(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings
             );
         });
     });
+}
+
+/// Для качества фона используем ту же линзу выбора, что для языка и темы.
+fn glass_quality(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
+    group_label(ui, theme, "Качество живого фона");
+    let mut selected = GlassQuality::ALL.iter().position(|q| *q == s.glass_quality).unwrap_or_default();
+    let chips = GlassQuality::ALL.iter().map(|q| Chip::new(q.label())).collect();
+    let row = Row::plain("", Trailing::Choice(Choice { chips, selected: &mut selected, stretch: true }));
+    settings_group(ui, theme, "glass_quality", vec![row]);
+    s.glass_quality = GlassQuality::ALL[selected];
 }
 
 /// В процентах удобнее вводить небольшую дисперсию и сравнивать множители с исходными 100 %.
@@ -92,6 +128,7 @@ fn percent_slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::Ra
 fn glass_material_sliders(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
     if theme.glass_active() {
         borderless_slider_style(ui, theme);
+        ui.spacing_mut().item_spacing.y = SLIDER_GAP;
     }
     ui.add(egui::Slider::new(&mut s.blur_radius, GraphicsSettings::GLASS_BLUR).fixed_decimals(1).text("Размытие"));
     ui.add(egui::Slider::new(&mut s.refraction, GraphicsSettings::GLASS_REFRACTION).fixed_decimals(1).text("Преломление"));
@@ -131,14 +168,23 @@ fn borderless_slider_style(ui: &mut Ui, theme: &Theme) {
 /// поворачивается вместе с раскрытием (`openness`: 0 = закрыто, 1 = открыто).
 fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, openness: f32) -> egui::Response {
     let p = &theme.palette;
-    let (base_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(SETTINGS_CONTENT_MAX_WIDTH), 60.0), Sense::click());
+    let width = ui.available_width().min(SETTINGS_CONTENT_MAX_WIDTH);
+    let pad = f32::from(OPTIONS_PAD);
+    let labels = theme.glass_active().then(|| {
+        let w = width - pad - ARROW_SPACE;
+        let title_font = FontId::new(theme.text_size(TextRole::BodyLarge), crate::fonts::bold());
+        let sub_font = FontId::proportional(theme.text_size(TextRole::BodySmall));
+        let title = ui.painter().layout(title.to_owned(), title_font, p.on_surface, w);
+        let sub = ui.painter().layout(subtitle.to_owned(), sub_font, p.on_surface_variant, w);
+        (title, sub)
+    });
+    let height = labels.as_ref().map_or(60.0, |(t, s)| t.size().y + CAPTION_GAP + s.size().y + pad * 2.0);
+    let (base_rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
     if theme.glass_active() {
-        if openness > 0.01 {
-            painter.rect_filled(rect, 16.0, theme.tonal_fill());
-        }
-        paint_row_state(painter, theme, rect, 16.0.into(), &resp);
+        painter.rect_filled(rect, GROUP_RADIUS, group_fill(theme));
+        paint_row_state(painter, theme, rect, GROUP_RADIUS.into(), &resp);
     } else {
         painter.rect_filled(rect, 16.0, p.surface_container_high);
         state_layer(ui, theme, painter, &resp, rect, 16.0);
@@ -146,20 +192,27 @@ fn expander_header(ui: &mut Ui, theme: &Theme, title: &str, subtitle: &str, open
     let (area, shift) = press_layout(theme, base_rect, rect);
     press_content(ui, shift, |ui| {
         let painter = ui.painter();
-        painter.text(
-            pos2(area.left() + 16.0, area.center().y - 9.0),
-            egui::Align2::LEFT_CENTER,
-            title,
-            FontId::proportional(15.0),
-            p.on_surface,
-        );
-        painter.text(
-            pos2(area.left() + 16.0, area.center().y + 11.0),
-            egui::Align2::LEFT_CENTER,
-            subtitle,
-            FontId::proportional(theme.text_size(TextRole::BodySmall)),
-            p.on_surface_variant,
-        );
+        if let Some((title, sub)) = labels {
+            let start = area.min + Vec2::splat(pad);
+            let next = start + vec2(0.0, title.size().y + CAPTION_GAP);
+            painter.galley(start, title, p.on_surface);
+            painter.galley(next, sub, p.on_surface_variant);
+        } else {
+            painter.text(
+                pos2(area.left() + 16.0, area.center().y - 9.0),
+                egui::Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(15.0),
+                p.on_surface,
+            );
+            painter.text(
+                pos2(area.left() + 16.0, area.center().y + 11.0),
+                egui::Align2::LEFT_CENTER,
+                subtitle,
+                FontId::proportional(theme.text_size(TextRole::BodySmall)),
+                p.on_surface_variant,
+            );
+        }
         // Шеврон «>» поворачиваем на 90° по часовой, получается «v».
         let (sin, cos) = (openness * std::f32::consts::FRAC_PI_2).sin_cos();
         let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
@@ -185,7 +238,7 @@ pub(super) fn theme_menu(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
         let id = ui.make_persistent_id("theme_menu");
         let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
         let openness = state.openness(ui.ctx());
-        let width = ui.available_width().min(MENU_MAX_W);
+        let width = if theme.glass_active() { ui.available_width() } else { ui.available_width().min(MENU_MAX_W) };
 
         if theme_menu_button(ui, theme, s.theme.label(), openness, width).clicked() {
             state.toggle(ui);
@@ -231,7 +284,12 @@ pub(super) fn theme_menu(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
 /// Кнопка меню тем: название слева, стрелка справа (▼ закрыто, ▲ открыто).
 fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, width: f32) -> egui::Response {
     menu_button(ui, theme, vec2(width, MENU_BUTTON_H), openness, |ui, area, fg| {
-        ui.painter().text(pos2(area.left() + 20.0, area.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(15.0), fg);
+        let font = if theme.glass_active() {
+            FontId::new(theme.text_size(TextRole::BodyLarge), crate::fonts::bold())
+        } else {
+            FontId::proportional(15.0)
+        };
+        ui.painter().text(pos2(area.left() + 20.0, area.center().y), egui::Align2::LEFT_CENTER, label, font, fg);
     })
 }
 
@@ -301,7 +359,7 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, swatch: Color32, preset: ThemePres
     let (base_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), MENU_ROW_H), Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
-    let row_radius = if theme.glass_active() { 12.0 } else { theme.shape_radius(ShapeRole::Small) as f32 };
+    let row_radius = if theme.glass_active() { MENU_ROW_H * 0.5 } else { theme.shape_radius(ShapeRole::Small) as f32 };
     let fg = if theme.glass_active() { theme.palette.on_surface } else { theme.on_tonal() };
     if theme.glass_active() {
         if selected {
@@ -328,7 +386,7 @@ fn theme_menu_row(ui: &mut Ui, theme: &Theme, swatch: Color32, preset: ThemePres
             pos2(area.left() + 40.0, area.center().y),
             egui::Align2::LEFT_CENTER,
             preset.label(),
-            FontId::proportional(label_size),
+            if theme.glass_active() && selected { FontId::new(label_size, crate::fonts::bold()) } else { FontId::proportional(label_size) },
             fg,
         );
         if selected {
@@ -372,13 +430,23 @@ const DESIGN_CARD_HEIGHT: f32 = 150.0;
 /// Ряд из двух карточек выбора дизайна (Material 3 и Liquid Glass): нажатие меняет `*current`.
 pub(super) fn design_cards(ui: &mut Ui, theme: &Theme, current: &mut Design) {
     let w = ((ui.available_width() - DESIGN_CARD_GAP) / 2.0).min(DESIGN_CARD_MAX_WIDTH);
-    ui.horizontal(|ui| {
+    let stack = theme.glass_active() && w < DESIGN_MIN_W;
+    let w = if stack { ui.available_width() } else { w };
+    let cards = |ui: &mut Ui| {
+        if theme.glass_active() {
+            ui.spacing_mut().item_spacing.x = DESIGN_CARD_GAP;
+        }
         for (design, name) in [(Design::Material3, "Material 3"), (Design::LiquidGlass, "Liquid Glass")] {
             if design_card(ui, theme, design, name, *current == design, w).clicked() {
                 *current = design;
             }
         }
-    });
+    };
+    if stack {
+        ui.vertical(cards);
+    } else {
+        ui.horizontal(cards);
+    }
 }
 
 /// Карточка выбора дизайна с мини-превью.
@@ -401,11 +469,21 @@ fn design_card(ui: &mut Ui, theme: &Theme, design: Design, name: &str, selected:
             pos2(area.left() + 16.0, area.bottom() - 20.0),
             egui::Align2::LEFT_CENTER,
             name,
-            FontId::proportional(15.0),
+            if theme.glass_active() {
+                FontId::new(theme.text_size(TextRole::TitleMedium), crate::fonts::bold())
+            } else {
+                FontId::proportional(15.0)
+            },
             p.on_surface,
         );
         if selected {
-            painter.circle_filled(pos2(area.right() - 22.0, area.bottom() - 20.0), 6.0, p.primary);
+            let center = pos2(area.right() - 22.0, area.bottom() - 20.0);
+            if theme.glass_active() {
+                painter.circle_filled(center, 10.0, p.primary);
+                icons::paint(theme, painter, Icon::Checkmark, center, 16.0, p.on_primary);
+            } else {
+                painter.circle_filled(center, 6.0, p.primary);
+            }
         }
     });
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -418,6 +496,7 @@ fn paint_design_card_frame(ui: &Ui, theme: &Theme, rect: Rect, resp: &egui::Resp
     // Liquid Glass: радиус концентричен превью (12 + отступ 12).
     let shape = if theme.glass_active() { 24.0 } else { theme.shape_radius(ShapeRole::Large) as f32 };
     if theme.glass_active() {
+        painter.rect_filled(rect, shape, group_fill(theme));
         if selected {
             painter.rect_filled(rect, shape, with_alpha(p.primary, 40));
         }
@@ -434,7 +513,7 @@ fn paint_design_card_frame(ui: &Ui, theme: &Theme, rect: Rect, resp: &egui::Resp
 /// Liquid Glass: посветление строки или карточки под курсором и кольцо фокуса с клавиатуры.
 fn paint_row_state(painter: &egui::Painter, theme: &Theme, rect: Rect, radius: CornerRadius, resp: &egui::Response) {
     if resp.hovered() || resp.is_pointer_button_down_on() {
-        painter.rect_filled(rect, radius, theme.hover_lift(0.7));
+        painter.add(crate::ui::ripple::hover_light(&resp.ctx, theme, rect, radius, 0.7));
     }
     if resp.has_focus() {
         painter.rect_stroke(rect, radius, Stroke::new(1.5, theme.palette.primary), egui::StrokeKind::Inside);

@@ -1,4 +1,4 @@
-//! Главная Material 3: подборки по тегам, миксы, недавнее, любимые артисты и плейлисты.
+//! Общая лента главной: подборки по тегам, миксы, недавнее, любимые артисты и плейлисты.
 //! Что в них лежит, решает ядро (`mcrate_core::home_feed`); здесь только отрисовка и нажатия.
 
 use egui::{Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Response, RichText, Sense, Ui, Vec2, pos2, vec2};
@@ -70,9 +70,7 @@ impl McrateApp {
             }
             if feed.artists.is_empty() {
                 self.home_artists(ui, theme);
-                ui.add_space(SECTION_GAP);
             }
-            self.home_chart(ui, theme);
         }
     }
 
@@ -303,7 +301,7 @@ fn cover_card(ui: &mut Ui, theme: &Theme, item: &Item, card: &CoverCard, cover: 
             // Через зазоры коллажа виден фон страницы. Затемняем его под плитками, не перекрывая сами фото.
             ui.painter().rect_filled(rest, radius, Color32::from_black_alpha(alpha.round() as u8));
         }
-        cover_hover(ui, hover, alpha / 255.0, |ui| cover(ui, rest, radius));
+        cover_hover(ui, theme, hover, alpha / 255.0, |ui| cover(ui, rest, radius));
         // Подпись плейлиста видна и в покое. При наведении градиент уступает место сплошному затемнению.
         if !card.on_hover && hover < 1.0 {
             scrim(ui, rest, radius, reveal * (1.0 - hover));
@@ -395,7 +393,7 @@ fn wide_card(ui: &mut Ui, theme: &Theme, card: &WideCard, track: Option<&Track>,
     let (_, shift) = squish(ui, id, &resp, rest);
     let mut play = false;
     press_content(ui, shift, |ui| {
-        cover_hover(ui, hover, PICK_DIM * hover, |ui| diffusion(ui, theme, (rest, cover), track, radius));
+        cover_hover(ui, theme, hover, PICK_DIM * hover, |ui| diffusion(ui, theme, (rest, cover), track, radius));
         let p = &theme.palette;
         let left = rest.left() + rest.height() + 16.0;
         let max_w = (rest.right() - left - 16.0).max(0.0);

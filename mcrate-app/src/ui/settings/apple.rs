@@ -1,54 +1,58 @@
-//! Вид настроек в Liquid Glass: обычное «яблочное» меню (как «Настройки» в iOS и macOS), без стекла.
-//!
-//! Строки описываются теми же `Row` и `Trailing`, что и в Material 3 (`controls.rs`), поэтому содержимое
-//! разделов пишется один раз, а тема решает только, как его нарисовать. Здесь это сгруппированные списки:
-//! строки на одной скруглённой плашке, между ними тонкие разделители, переключатель в стиле iOS,
-//! сегментированный выбор вместо чипов. Стекло в самом меню намеренно не используется: оно нужно навигации
-//! и плееру, а в окне настроек читаемость важнее.
+//! Группы настроек Liquid Glass. Содержимое строк общее с Material 3 (`controls.rs`).
+//! У линзы переключателя раздельные пружины нажатия и перемещения: при удержании она
+//! поднимается над дорожкой, но само значение меняется только по клику.
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Response, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, Id, Rect, Response, RichText, Sense, Shadow, Stroke, Ui, pos2, vec2};
 
 use super::controls::{Choice, Row, Trailing, paint_symbol};
-use crate::theme::{TextRole, Theme, with_alpha};
+use crate::theme::{TextRole, Theme, glass, with_alpha, with_alpha_over};
+use crate::ui::anim::{SpringToken, spring_to};
+use crate::ui::widgets::smooth_rect;
 
 /// Радиус плашки группы строк, px.
-const GROUP_RADIUS: f32 = 12.0;
-/// Наименьшая высота строки (минимум для удобного нажатия по рекомендациям Apple), px.
-const ROW_MIN_H: f32 = 44.0;
-/// Отступ содержимого строки от краёв плашки по горизонтали, px.
-const ROW_PAD_X: f32 = 16.0;
-/// Вертикальный отступ содержимого строки, px.
-const ROW_PAD_Y: f32 = 11.0;
-/// Сторона цветной плитки с иконкой слева, px.
-const ICON_TILE: f32 = 29.0;
-/// Радиус плитки с иконкой: у iOS это «суперэллипс», здесь близкое к нему скругление.
-const ICON_TILE_RADIUS: f32 = 7.0;
-/// Зазор между плиткой с иконкой и текстом, px.
-const ICON_GAP: f32 = 12.0;
-/// Зазор между названием и сегментированным выбором под ним, px.
-const CHOICE_GAP: f32 = 10.0;
-/// Высота сегментированного выбора, px.
-const SEGMENT_H: f32 = 32.0;
-/// Радиус дорожки и бегунка сегментированного выбора, px.
+pub(super) const GROUP_RADIUS: f32 = 26.0;
+/// Минимальная высота сохраняет воздух над увеличенной линзой переключателя.
+const ROW_MIN_H: f32 = 58.0;
+/// Горизонтальные поля группы.
+const ROW_PAD_X: f32 = 18.0;
+/// Вертикальные поля многострочного содержимого.
+const ROW_PAD_Y: f32 = 14.0;
+/// Размер монохромного значка в строке.
+const ICON_SIZE: f32 = 22.0;
+/// Зазор между значком и текстом.
+const ICON_GAP: f32 = 14.0;
+/// Поле заголовка: чуть ближе к краю, чем текст внутри группы.
+const HEADING_INSET: f32 = 8.0;
+/// Воздух перед новой группой.
+const HEADING_TOP: f32 = 16.0;
+/// Зазор между названием и сегментированным выбором под ним.
+const CHOICE_GAP: f32 = 12.0;
+/// Высота сегментированного выбора.
+const SEGMENT_H: f32 = 40.0;
+/// Радиус дорожки и бегунка сегментированного выбора.
 const SEGMENT_RADIUS: f32 = SEGMENT_H * 0.5;
-/// Размеры переключателя iOS, px.
-const SWITCH_SIZE: (f32, f32) = (51.0, 31.0);
-/// Радиус круглого бегунка переключателя, px.
-const SWITCH_KNOB_RADIUS: f32 = 13.5;
-/// Длительность переключения, с.
-const SWITCH_SECS: f32 = 0.18;
+/// Дорожка переключателя, px.
+const SWITCH_SIZE: (f32, f32) = (58.0, 30.0);
+/// Ширина ручки в покое.
+const KNOB_WIDTH: f32 = 34.0;
+/// Отступ белой ручки от края дорожки.
+const KNOB_INSET: f32 = 3.0;
+/// Насколько линза выступает за контуры дорожки при нажатии, px с каждой стороны.
+const LENS_OVERHANG: f32 = 5.0;
+/// Быстрый подъём с небольшим отскоком; продольный ход чуть мягче.
+const LIFT_SPRING: SpringToken = SpringToken { stiffness: 860.0, ratio: 0.65 };
+/// Бегунок тормозит уже у края, чтобы при быстром развороте сохранить импульс.
+const SLIDE_SPRING: SpringToken = SpringToken { stiffness: 530.0, ratio: 0.68 };
+/// Погрешность пружин в долях полного хода.
+const SWITCH_REST: f32 = 0.001;
+/// Выключенная дорожка смешивается с фоном до преломления, чтобы шейдер видел тот же цвет.
+const OFF_TINT: f32 = 0.22;
+/// Тень приподнимает белую ручку над дорожкой даже на светлой теме.
+const KNOB_SHADOW: Shadow = Shadow { offset: [0, 2], blur: 5, spread: 0, color: Color32::from_black_alpha(54) };
 /// Слой нажатия поверх строки: альфа цвета текста.
 const PRESS_ALPHA: u8 = 18;
-/// Системные цвета iOS для плиток с иконками: ряд по кругу, чтобы строки одного блока различались.
-const TILE_COLORS: [Color32; 7] = [
-    Color32::from_rgb(10, 132, 255),
-    Color32::from_rgb(48, 209, 88),
-    Color32::from_rgb(255, 159, 10),
-    Color32::from_rgb(255, 69, 58),
-    Color32::from_rgb(191, 90, 242),
-    Color32::from_rgb(90, 200, 250),
-    Color32::from_rgb(255, 55, 95),
-];
+/// Мягкая подсветка интерактивной строки при наведении.
+const HOVER_ALPHA: u8 = 9;
 
 /// Цвет плашки группы: на тёмной теме чуть светлее окна, на светлой белая.
 pub(super) fn group_fill(theme: &Theme) -> Color32 {
@@ -56,26 +60,16 @@ pub(super) fn group_fill(theme: &Theme) -> Color32 {
     if p.dark { p.surface_container_high } else { p.surface_container_lowest }
 }
 
-/// Цвет плитки с иконкой для строки или раздела с номером `index`.
-pub(super) fn tile_color(index: usize) -> Color32 {
-    TILE_COLORS[index % TILE_COLORS.len()]
-}
-
-/// Цветная плитка с белой иконкой по центру `center`, как значки разделов в «Настройках» iOS.
-pub(super) fn paint_tile(ui: &Ui, center: egui::Pos2, side: f32, color: Color32, icon: egui_material_icons::MaterialIcon) {
-    let rect = Rect::from_center_size(center, vec2(side, side));
-    ui.painter().rect_filled(rect, side * ICON_TILE_RADIUS / ICON_TILE, color);
-    paint_symbol(ui.painter(), icon, center, side * 0.62, Color32::WHITE);
-}
-
-/// Подпись над группой строк: мелкие заглавные, как в списках iOS.
+/// Заголовок группы сохраняет регистр и читается отдельно от второстепенных пояснений.
 pub(super) fn group_label(ui: &mut Ui, theme: &Theme, text: &str) {
-    ui.add_space(22.0);
+    ui.add_space(HEADING_TOP);
     ui.horizontal(|ui| {
-        ui.add_space(ROW_PAD_X);
-        ui.label(RichText::new(text.to_uppercase()).size(12.0).color(with_alpha(theme.palette.on_surface_variant, 230)));
+        ui.add_space(HEADING_INSET);
+        ui.label(
+            RichText::new(text).family(crate::fonts::bold()).size(theme.text_size(TextRole::BodyLarge)).color(theme.palette.on_surface),
+        );
     });
-    ui.add_space(6.0);
+    ui.add_space(HEADING_INSET);
 }
 
 /// Серая поясняющая строка под группой.
@@ -92,57 +86,24 @@ pub(super) fn hint_text(ui: &mut Ui, theme: &Theme, text: &str) {
     });
 }
 
-/// Итог одной строки: её прямоугольник и «нажали на действие».
-struct RowOutcome {
-    rect: Rect,
-    activated: bool,
-    /// У строки слева плитка с иконкой: разделитель начинается правее неё.
-    has_icon: bool,
-}
-
-/// Блок строк на одной плашке. Возвращает номер строки, на которую нажали (переключатели и сегменты сами меняют своё
-/// значение и сюда не попадают). `id` отличает блоки друг от друга.
-pub(super) fn apple_group(ui: &mut Ui, theme: &Theme, id: &str, rows: Vec<Row<'_>>) -> Option<usize> {
-    let count = rows.len();
-    let width = ui.available_width();
+/// У выбора без подписи уже есть собственная дорожка: не помещаем капсулу в ещё одну карточку.
+pub(super) fn apple_group(ui: &mut Ui, theme: &Theme, id: &str, mut rows: Vec<Row<'_>>) -> Option<usize> {
+    if let [Row { title: "", subtitle: None, icon: None, trailing: Trailing::Choice(choice) }] = rows.as_mut_slice() {
+        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), SEGMENT_H), Sense::hover());
+        paint_segments(ui, theme, ui.make_persistent_id(("apple_row", id, 0_usize)), area, choice);
+        return None;
+    }
     let mut clicked = None;
-    ui.scope(|ui| {
+    egui::Frame::new().fill(group_fill(theme)).corner_radius(GROUP_RADIUS).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        // Плашка рисуется под строками: место под неё занимаем сейчас, заливаем, когда известна высота блока.
-        let slot = ui.painter().add(Shape::Noop);
-        let start = ui.cursor().min;
         for (index, row) in rows.into_iter().enumerate() {
-            let out = apple_row(ui, theme, (id, index, count), row, width);
-            if index > 0 {
-                paint_separator(ui, theme, out.rect, out.has_icon);
-            }
-            if out.activated {
+            let row_id = ui.make_persistent_id(("apple_row", id, index));
+            if apple_row(ui, theme, row_id, row) {
                 clicked = Some(index);
             }
         }
-        let group = Rect::from_min_max(start, pos2(start.x + width, ui.cursor().min.y));
-        ui.painter().set(slot, Shape::rect_filled(group, GROUP_RADIUS, group_fill(theme)));
     });
     clicked
-}
-
-/// Тонкий разделитель по верхнему краю строки, с отступом слева как у списков iOS (у строки с иконкой правее плитки).
-fn paint_separator(ui: &Ui, theme: &Theme, row: Rect, has_icon: bool) {
-    let y = row.top();
-    let inset = ROW_PAD_X + if has_icon { ICON_TILE + ICON_GAP } else { 0.0 };
-    let color = with_alpha(theme.palette.outline_variant, 150);
-    ui.painter().line_segment([pos2(row.left() + inset, y), pos2(row.right(), y)], Stroke::new(1.0, color));
-}
-
-/// Скругление строки по её месту в группе: у первой сверху, у последней снизу (нужно слою нажатия).
-fn row_corners(index: usize, count: usize) -> CornerRadius {
-    let r = GROUP_RADIUS as u8;
-    CornerRadius {
-        nw: if index == 0 { r } else { 0 },
-        ne: if index == 0 { r } else { 0 },
-        sw: if index + 1 == count { r } else { 0 },
-        se: if index + 1 == count { r } else { 0 },
-    }
 }
 
 /// Размеры строки, посчитанные заранее: от высоты подписей зависит высота строки.
@@ -159,7 +120,7 @@ struct Measure {
 
 fn measure(ui: &Ui, theme: &Theme, row: &Row<'_>, width: f32) -> Measure {
     let p = &theme.palette;
-    let text_x = ROW_PAD_X + if row.icon.is_some() { ICON_TILE + ICON_GAP } else { 0.0 };
+    let text_x = ROW_PAD_X + if row.icon.is_some() { ICON_SIZE + ICON_GAP } else { 0.0 };
     let value_font = FontId::proportional(theme.text_size(TextRole::BodyMedium));
     // Справа от текста держим место под значение, шеврон или переключатель.
     let reserve = match &row.trailing {
@@ -170,7 +131,7 @@ fn measure(ui: &Ui, theme: &Theme, row: &Row<'_>, width: f32) -> Measure {
         Trailing::Action | Trailing::Choice(_) => 0.0,
     };
     let text_w = (width - text_x - ROW_PAD_X - reserve).max(60.0);
-    let title_font = FontId::proportional(theme.text_size(TextRole::BodyLarge));
+    let title_font = FontId::new(theme.text_size(TextRole::BodyLarge), crate::fonts::semibold());
     let sub_font = FontId::proportional(theme.text_size(TextRole::BodySmall));
     let title = (!row.title.is_empty()).then(|| ui.painter().layout(row.title.to_string(), title_font, p.on_surface, text_w));
     let subtitle = row.subtitle.map(|t| ui.painter().layout(t.to_string(), sub_font, p.on_surface_variant, text_w));
@@ -188,16 +149,28 @@ fn measure(ui: &Ui, theme: &Theme, row: &Row<'_>, width: f32) -> Measure {
 }
 
 /// Одна строка блока.
-fn apple_row(ui: &mut Ui, theme: &Theme, (group, index, count): (&str, usize, usize), mut row: Row<'_>, width: f32) -> RowOutcome {
+fn apple_row(ui: &mut Ui, theme: &Theme, row_id: Id, mut row: Row<'_>) -> bool {
+    let width = ui.available_width();
     let p = &theme.palette;
     let m = measure(ui, theme, &row, width);
-    let row_id = ui.make_persistent_id(("apple_row", group, index));
-    let sense = if m.is_choice { Sense::hover() } else { Sense::click() };
+    let interactive = !matches!(row.trailing, Trailing::Choice(_) | Trailing::Label(_));
+    let sense = if matches!(row.trailing, Trailing::Switch(_)) {
+        Sense::click_and_drag()
+    } else if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(vec2(width, m.height), sense);
     let painter = ui.painter();
 
-    if resp.is_pointer_button_down_on() && !m.is_choice {
-        painter.rect_filled(rect, row_corners(index, count), with_alpha(p.on_surface, PRESS_ALPHA));
+    if interactive && (resp.hovered() || resp.is_pointer_button_down_on() || resp.has_focus()) {
+        let alpha = if resp.is_pointer_button_down_on() { PRESS_ALPHA } else { HOVER_ALPHA };
+        if resp.has_focus() && !resp.hovered() {
+            painter.rect_filled(rect, GROUP_RADIUS, with_alpha(p.on_surface, alpha));
+        } else {
+            painter.add(crate::ui::ripple::hover_light(ui.ctx(), theme, rect, GROUP_RADIUS, alpha as f32 / PRESS_ALPHA as f32));
+        }
     }
 
     // Название и пояснение: у обычной строки по центру по вертикали, у строки с выбором сверху.
@@ -212,16 +185,15 @@ fn apple_row(ui: &mut Ui, theme: &Theme, (group, index, count): (&str, usize, us
         painter.galley(pos2(text_x, y), g.clone(), p.on_surface_variant);
     }
     if let Some(icon) = row.icon {
-        let cy = if m.is_choice { rect.top() + ROW_PAD_Y + (m.block_h * 0.5).max(ICON_TILE * 0.5) } else { rect.center().y };
-        paint_tile(ui, pos2(rect.left() + ROW_PAD_X + ICON_TILE * 0.5, cy), ICON_TILE, tile_color(index), icon);
+        let cy = if m.is_choice { rect.top() + ROW_PAD_Y + (m.block_h * 0.5).max(ICON_SIZE * 0.5) } else { rect.center().y };
+        paint_symbol(painter, icon, pos2(rect.left() + ROW_PAD_X + ICON_SIZE * 0.5, cy), ICON_SIZE, p.on_surface_variant);
     }
 
-    let has_icon = row.icon.is_some();
     let activated = paint_trailing(ui, theme, row_id, rect, &mut row, &resp);
-    if !m.is_choice {
+    if interactive {
         let _ = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    RowOutcome { rect, activated, has_icon }
+    activated
 }
 
 /// Правая часть строки. Возвращает «нажали на действие»: у переключателя и выбора `false`, они сами обработали нажатие.
@@ -243,13 +215,23 @@ fn paint_trailing(ui: &Ui, theme: &Theme, row_id: Id, rect: Rect, row: &mut Row<
         }
         Trailing::Action => {}
         Trailing::Switch(on) => {
+            let center = pos2(right - SWITCH_SIZE.0 * 0.5, cy);
+            let travel = SWITCH_SIZE.0 - KNOB_WIDTH - 2.0 * KNOB_INSET;
+            let drag = resp
+                .interact_pointer_pos()
+                .filter(|_| resp.dragged_by(egui::PointerButton::Primary) || resp.drag_stopped_by(egui::PointerButton::Primary));
+            let preview = drag.filter(|p| rect.expand(10.0).contains(*p)).map(|p| (0.5 + (p.x - center.x) / travel).clamp(0.0, 1.0));
             if activated {
                 **on = !**on;
-                activated = false; // переключатель сам обработал нажатие
+            } else if resp.drag_stopped()
+                && let Some(position) = preview
+            {
+                **on = position >= 0.5;
             }
-            paint_switch(ui, theme, row_id, pos2(right - SWITCH_SIZE.0 * 0.5, cy), **on);
+            activated = false;
+            paint_switch(ui, theme, row_id, center, preview.unwrap_or(f32::from(**on)), resp.is_pointer_button_down_on());
             let (label, on_now) = (row.title.to_string(), **on);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on_now, label.clone()));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on_now, label.clone()));
         }
         Trailing::Choice(choice) => {
             let top = rect.bottom() - ROW_PAD_Y - SEGMENT_H;
@@ -269,22 +251,35 @@ fn paint_chevron(ui: &Ui, theme: &Theme, center: egui::Pos2) {
     ui.painter().line_segment([pos2(center.x + dx, center.y), pos2(center.x - dx, center.y + dy)], stroke);
 }
 
-/// Переключатель iOS: дорожка цвета акцента и белый круглый бегунок с мягкой тенью. `center` это центр дорожки.
-fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: egui::Pos2, on: bool) {
-    let p = &theme.palette;
-    let secs = if theme.settings.reduce_motion { 0.0 } else { SWITCH_SECS };
-    let t = ui.ctx().animate_bool_with_time(id.with("apple_switch"), on, secs);
+/// Положение и размер в координатах дорожки. При коротком клике ручка тоже раскрывается
+/// на середине хода, даже если указатель уже отпущен.
+fn switch_lens(track: Rect, position: f32, lift: f32) -> (Rect, f32) {
+    let t = position.clamp(0.0, 1.0);
+    let travel = track.width() - KNOB_WIDTH - KNOB_INSET * 2.0;
+    let center = track.center() + vec2(travel * (position - 0.5), 0.0);
+    let moving = 4.0 * t * (1.0 - t);
+    let amount = lift.max(0.0) + (1.0 - lift.clamp(0.0, 1.0)) * moving;
+    let growth = (KNOB_INSET + LENS_OVERHANG) * 2.0 * amount;
+    let size = vec2(KNOB_WIDTH, track.height() - KNOB_INSET * 2.0) + vec2(growth, growth);
+    (Rect::from_center_size(center, size), amount.min(1.0))
+}
+
+/// Одна и та же дорожка в обычном рисунке и под линзой. Белая капсула остаётся
+/// запасным вариантом при отключённом преломлении или недоступном GPU-эффекте.
+fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: egui::Pos2, target: f32, held: bool) {
+    let still = theme.settings.reduce_motion;
+    let position = spring_to(ui.ctx(), id.with("position"), target, (SLIDE_SPRING, SWITCH_REST, still));
+    let lift = spring_to(ui.ctx(), id.with("lift"), f32::from(held), (LIFT_SPRING, SWITCH_REST, still));
     let track = Rect::from_center_size(center, vec2(SWITCH_SIZE.0, SWITCH_SIZE.1));
-    let off = with_alpha(p.on_surface, 46);
-    ui.painter().rect_filled(track, SWITCH_SIZE.1 * 0.5, off.lerp_to_gamma(p.primary, t));
-    let travel = SWITCH_SIZE.0 - SWITCH_SIZE.1;
-    let knob = pos2(track.left() + SWITCH_SIZE.1 * 0.5 + travel * t, center.y);
-    let stretch = 4.0 * t * (1.0 - t);
-    let h = SWITCH_KNOB_RADIUS * 2.0 + stretch * 2.0;
-    let lens = Rect::from_center_size(knob, vec2(h + 7.0 * stretch, h));
-    ui.painter().rect_filled(lens.translate(vec2(0.0, 1.5)), h * 0.5, Color32::from_black_alpha(40));
-    ui.painter().rect_filled(lens, h * 0.5, Color32::from_white_alpha((255.0 - stretch * 105.0) as u8));
-    ui.painter().rect_stroke(lens, h * 0.5, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
+    let (lens, amount) = switch_lens(track, position, lift);
+    let p = &theme.palette;
+    let off = with_alpha_over(group_fill(theme), p.on_surface, OFF_TINT);
+    let color = off.lerp_to_gamma(p.primary, position.clamp(0.0, 1.0));
+    let radius = lens.height() * 0.5;
+    ui.painter().add(smooth_rect(track, track.height() * 0.5, color));
+    ui.painter().add(KNOB_SHADOW.as_shape(lens, radius));
+    ui.painter().add(smooth_rect(lens, radius, Color32::WHITE));
+    glass::track_lens(ui, theme, lens, track, (color, color), amount);
 }
 
 /// Сегментированный выбор iOS: общая дорожка, выбранный сегмент приподнят. Недоступный сегмент с замком.
@@ -293,7 +288,7 @@ fn paint_segments(ui: &Ui, theme: &Theme, row_id: Id, area: Rect, choice: &mut C
     let count = choice.chips.len().max(1);
     let seg_w = area.width() / count as f32;
     ui.painter().rect_filled(area, SEGMENT_RADIUS, with_alpha(p.on_surface, 26));
-    let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
+    let font_size = theme.text_size(TextRole::LabelLarge);
     let segments: Vec<_> =
         (0..count).map(|i| Rect::from_min_size(pos2(area.left() + seg_w * i as f32, area.top()), vec2(seg_w, SEGMENT_H))).collect();
     if choice.chips.is_empty() {
@@ -305,7 +300,8 @@ fn paint_segments(ui: &Ui, theme: &Theme, row_id: Id, area: Rect, choice: &mut C
     }) {
         *choice.selected = index;
     }
-    for (chip, seg) in choice.chips.iter().zip(segments) {
+    for (i, (chip, seg)) in choice.chips.iter().zip(segments).enumerate() {
+        let font = if i == *choice.selected { FontId::new(font_size, crate::fonts::bold()) } else { FontId::proportional(font_size) };
         let color = if chip.locked { with_alpha(p.on_surface_variant, 120) } else { p.on_surface };
         let clip = ui.painter().with_clip_rect(seg.shrink2(vec2(4.0, 0.0)));
         if chip.locked {
@@ -319,5 +315,68 @@ fn paint_segments(ui: &Ui, theme: &Theme, row_id: Id, area: Rect, choice: &mut C
         if chip.locked && ui.rect_contains_pointer(seg) {
             ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_hold_refracts_before_release_and_respects_reduced_transparency() {
+        use crate::settings::{Design, GraphicsSettings};
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+
+        for quiet in [false, true] {
+            let theme = Theme::new(&GraphicsSettings {
+                design: Design::LiquidGlass,
+                glass_reduce_transparency: quiet,
+                reduce_motion: true,
+                ..Default::default()
+            });
+            let ctx = egui::Context::default();
+            let mut enabled = false;
+            let pos = pos2(40.0, 30.0);
+            for frame in 0..6 {
+                let mut input = RawInput::default();
+                input.events.push(Event::PointerMoved(pos));
+                if matches!(frame, 2 | 4) {
+                    input.events.push(Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: frame == 2,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.set_width(320.0);
+                    let row = Row::plain("Test", Trailing::Switch(&mut enabled));
+                    assert_eq!(apple_group(ui, &theme, "test", vec![row]), None);
+                });
+                output.textures_delta.clear();
+                let refracting = output.shapes.iter().any(|shape| matches!(shape.shape, egui::Shape::Callback(_)));
+                assert_eq!(refracting, !quiet && (2..4).contains(&frame));
+                assert_eq!(enabled, frame >= 4);
+            }
+        }
+    }
+
+    #[test]
+    fn switch_lens_expands_while_held_and_during_travel() {
+        let track = Rect::from_center_size(pos2(90.0, 50.0), vec2(SWITCH_SIZE.0, SWITCH_SIZE.1));
+        for position in [0.0, 1.0] {
+            let (idle, amount) = switch_lens(track, position, 0.0);
+            assert_eq!(amount, 0.0);
+            assert!(track.contains_rect(idle));
+            assert_eq!(idle.left() - track.left() == KNOB_INSET, position == 0.0);
+            let (pressed, amount) = switch_lens(track, position, 1.0);
+            assert_eq!(pressed.center(), idle.center());
+            assert!(pressed.width() > idle.width() && pressed.height() > track.height());
+            assert_eq!(amount, 1.0);
+        }
+        let (moving, amount) = switch_lens(track, 0.5, 0.0);
+        assert_eq!(moving.center(), track.center());
+        assert_eq!(amount, 1.0);
+        assert!(moving.height() > track.height());
     }
 }

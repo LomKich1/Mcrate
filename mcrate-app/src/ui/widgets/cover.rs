@@ -1,10 +1,10 @@
 //! Обложка-заглушка и контур загрузки вокруг неё.
 
-use super::cover_images::{paint_remote_image, paint_track_image};
+use super::cover_images::{blurred_texture, paint_remote_image, paint_track_image};
 use crate::icons::{self, Icon};
 use crate::settings::Design;
 use crate::theme::{Theme, with_alpha};
-use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, Ui, epaint::shape_transform, layers::ShapeIdx, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, TextureId, Ui, epaint::shape_transform, layers::ShapeIdx, pos2, vec2};
 use mcrate_core::{ProviderKind, Track};
 
 /// Насколько приближаем фото при полном наведении, не меняя границы обложки.
@@ -12,13 +12,14 @@ const COVER_ZOOM: f32 = 0.08;
 
 /// Обрабатываем только фигуры обложки до подписей и кнопок. Затемняем их собственные цвета: у отдельного
 /// чёрного слоя сглаживание по краям не совпадает с краем фото и оставляет светлый ободок.
-pub(in crate::ui) fn cover_hover(ui: &mut Ui, hover: f32, dim: f32, paint: impl FnOnce(&mut Ui)) {
+pub(in crate::ui) fn cover_hover(ui: &mut Ui, theme: &Theme, hover: f32, dim: f32, paint: impl FnOnce(&mut Ui)) {
     if hover <= 0.0 && dim <= 0.0 {
         return paint(ui);
     }
     let layer = ui.layer_id();
     let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
     paint(ui);
+    let mut photos = Vec::new();
     ui.ctx().graphics_mut(|g| {
         let list = g.entry(layer);
         for i in start..list.next_idx().0 {
@@ -29,6 +30,9 @@ pub(in crate::ui) fn cover_hover(ui: &mut Ui, hover: f32, dim: f32, paint: impl 
                     && let Shape::Rect(rect) = shape
                     && let Some(brush) = &mut rect.brush
                 {
+                    if theme.glass_active() {
+                        photos.push((ShapeIdx(i), brush.fill_texture_id));
+                    }
                     let uv = &mut std::sync::Arc::make_mut(brush).uv;
                     *uv = Rect::from_center_size(uv.center(), uv.size() / (1.0 + COVER_ZOOM * hover));
                 }
@@ -40,6 +44,28 @@ pub(in crate::ui) fn cover_hover(ui: &mut Ui, hover: f32, dim: f32, paint: impl 
             });
         }
     });
+    // Загрузка текстуры сама обращается к контексту egui: нельзя держать его блокировку graphics_mut.
+    for (idx, sharp) in photos {
+        if let Some(soft) = blurred_texture(ui.ctx(), sharp) {
+            ui.ctx().graphics_mut(|g| g.entry(layer).mutate_shape(idx, |clip| blend_photo(&mut clip.shape, soft, hover)));
+        }
+    }
+}
+
+/// Обе текстуры получают уже приближённый фрагмент и те же скругления. Покрытие края задаёт только
+/// первая фигура; вторая добавляет долю цвета без альфы, чтобы не удваивать сглаживание на скруглениях.
+fn blend_photo(shape: &mut Shape, soft: TextureId, hover: f32) {
+    let Shape::Rect(rect) = shape else { return };
+    let Some(brush) = &rect.brush else { return };
+    let mut blurred = rect.clone().with_texture(soft, brush.uv);
+    if hover >= 1.0 {
+        *rect = blurred;
+        return;
+    }
+    let fill = rect.fill;
+    blurred.fill = fill.gamma_multiply(hover).additive();
+    rect.fill = fill.lerp_to_gamma(Color32::from_black_alpha(fill.a()), hover);
+    *shape = Shape::Vec(vec![Shape::Rect(rect.clone()), Shape::Rect(blurred)]);
 }
 
 /// Радиус скругления настолько велик, что прямоугольник превращается в круг (у круглых обложек исполнителей он равен
@@ -279,6 +305,11 @@ pub(crate) fn loading_outline(ui: &Ui, theme: &Theme, cover: Rect, radius: f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::GraphicsSettings;
+
+    fn theme(design: Design) -> Theme {
+        Theme::new(&GraphicsSettings { design, ..Default::default() })
+    }
 
     fn square() -> Rect {
         Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0))
@@ -294,7 +325,7 @@ mod tests {
             let radius = CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 };
             let image = |rect| RectShape::filled(rect, radius, Color32::WHITE).with_texture(TextureId::User(1), uv);
             ui.painter().add(image(square()));
-            cover_hover(ui, 1.0, 0.5, |ui| {
+            cover_hover(ui, &theme(Design::Material3), 1.0, 0.5, |ui| {
                 for tile in &tiles {
                     ui.painter().add(image(tile.rect));
                 }
@@ -324,9 +355,56 @@ mod tests {
     }
 
     #[test]
+    fn cover_hover_blends_only_glass_photos_and_preserves_tile_crop_and_corners() {
+        use crate::ui::widgets::paint_image;
+        use mcrate_providers::CoverImage;
+        use std::sync::Arc;
+
+        egui::__run_test_ui(|ui| {
+            let glass = theme(Design::LiquidGlass);
+            let material = theme(Design::Material3);
+            let tile = collage_tiles(square(), 2)[0].rect;
+            let radius = CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 };
+            let photo = Arc::new(CoverImage { size: [2, 2], rgba: vec![255; 16] });
+            let paint = |ui: &mut Ui| paint_image(ui, tile, &photo, radius);
+            cover_hover(ui, &glass, 0.0, 0.5, paint);
+            cover_hover(ui, &glass, 0.5, 0.5, paint);
+            cover_hover(ui, &glass, 1.0, 0.5, paint);
+            cover_hover(ui, &material, 1.0, 0.5, paint);
+            paint(ui);
+            let mut shapes = Vec::new();
+            ui.painter().for_each_shape(|clip| {
+                if matches!(clip.shape, Shape::Rect(_) | Shape::Vec(_)) {
+                    shapes.push(clip.shape.clone());
+                }
+            });
+            let [Shape::Rect(idle), Shape::Vec(pair), Shape::Rect(full), Shape::Rect(m3), Shape::Rect(outside)] = shapes.as_slice() else {
+                panic!("При переходе нужны две текстуры, в покое и при полном наведении — одна");
+            };
+            let [Shape::Rect(sharp), Shape::Rect(soft)] = pair.as_slice() else { panic!("Нет пары текстур") };
+            assert_eq!(idle.fill_texture_id(), sharp.fill_texture_id());
+            assert_eq!(m3.fill_texture_id(), sharp.fill_texture_id());
+            assert_eq!(outside.fill_texture_id(), sharp.fill_texture_id());
+            assert_ne!(sharp.fill_texture_id(), soft.fill_texture_id());
+            assert_eq!(full.fill_texture_id(), soft.fill_texture_id());
+            assert_eq!(sharp.fill.blend(soft.fill), idle.fill);
+            assert_eq!(soft.fill.r(), 64);
+            assert_eq!(outside.fill, Color32::WHITE);
+            let uv = sharp.brush.as_ref().unwrap().uv;
+            assert_eq!(soft.brush.as_ref().unwrap().uv, uv);
+            assert!(idle.brush.as_ref().unwrap().uv.width() > uv.width());
+            assert!(full.brush.as_ref().unwrap().uv.width() < uv.width());
+            for rect in [sharp, soft, full] {
+                assert_eq!(rect.rect, tile);
+                assert_eq!(rect.corner_radius, radius);
+            }
+        });
+    }
+
+    #[test]
     fn cover_hover_dims_translucent_placeholders_without_changing_opacity() {
         egui::__run_test_ui(|ui| {
-            cover_hover(ui, 0.0, 0.5, |ui| {
+            cover_hover(ui, &theme(Design::LiquidGlass), 0.0, 0.5, |ui| {
                 ui.painter().circle_filled(square().center(), 50.0, Color32::from_white_alpha(180));
             });
             let mut fills = Vec::new();

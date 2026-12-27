@@ -28,6 +28,9 @@ struct Uniforms {
     fill: vec4<f32>,       // colour shown where a sample falls outside the backdrop rect
     shadow_geo: vec4<f32>, // offset (down), spread, painter opacity, pixels_per_point
     interaction: vec4<f32>, // cursor in pixels, reflection strength, signed contrast
+    track: vec4<f32>,
+    track_left: vec4<f32>,
+    track_right: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -311,6 +314,22 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let correction = excess * abs(u.interaction.w) * (1.0 - smoothstep(0.55, 1.0, bt));
     col = mix(col, vec3<f32>(select(0.0, 1.0, light_surface)), correction / max(conflict, 0.001));
 
+    // A slider is drawn after the backdrop. Reconstruct its capsule at refracted coordinates
+    // instead of sampling an unrelated part of the page through the thumb.
+    if (u.track.w > u.track.y) {
+        let r = 0.5 * (u.track.w - u.track.y);
+        let axis = 0.5 * (u.track.y + u.track.w);
+        let q = p + disp - (p - center) * min(0.16, u.refraction * k / max(half.y, 1.0));
+        let nearest = vec2<f32>(clamp(q.x, u.track.x + r, max(u.track.x + r, u.track.z - r)), axis);
+        let coverage = 1.0 - smoothstep(r - 0.9, r + 0.9, distance(q, nearest));
+        // The filled part ends in a round cap under the lens, not a vertical colour seam.
+        let end = min(center.x, u.track.z);
+        let cap = min(r, max(0.0, (end - u.track.x) * 0.5));
+        let line = vec2<f32>(clamp(q.x, u.track.x + cap, max(u.track.x + cap, end - cap)), axis);
+        let filled = (1.0 - smoothstep(cap - 0.9, cap + 0.9, distance(q, line))) * min(cap, 1.0);
+        let track_color = mix(u.track_right, u.track_left, filled);
+        col = mix(col, track_color.rgb, coverage * track_color.a * 0.89);
+    }
     col = edge_highlight(col, p, d, n, width);
 
     col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));

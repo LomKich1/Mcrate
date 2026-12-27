@@ -103,7 +103,7 @@ fn paint_nav_highlight(ui: &Ui, theme: &Theme, resp: &Response, (rect, corner): 
         let t = ui.ctx().animate_bool_with_time(id.with("glass_hover"), resp.hovered() || resp.is_pointer_button_down_on(), 0.16);
         if t > 0.01 {
             let strength = if resp.is_pointer_button_down_on() { 1.0 } else { 0.7 };
-            painter.rect_filled(rect.shrink(1.0), corner - 1.0, theme.hover_lift(t * strength));
+            painter.add(crate::ui::ripple::hover_light(ui.ctx(), theme, rect.shrink(1.0), corner - 1.0, t * strength));
         }
     }
     if enabled {
@@ -189,6 +189,12 @@ fn paint_glass_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, glyph_
 /// Мелкая подпись у правого края пункта («бета», «скоро»).
 fn paint_trailing(painter: &egui::Painter, rect: Rect, trailing: Option<&str>, fg: Color32, glyph_scale: f32) {
     if let Some(t) = trailing {
-        painter.text(pos2(rect.right() - 14.0 * glyph_scale, rect.center().y), Align2::RIGHT_CENTER, t, FontId::proportional((12.0 * glyph_scale).max(12.0)), fg);
+        painter.text(
+            pos2(rect.right() - 14.0 * glyph_scale, rect.center().y),
+            Align2::RIGHT_CENTER,
+            t,
+            FontId::proportional((12.0 * glyph_scale).max(12.0)),
+            fg,
+        );
     }
 }

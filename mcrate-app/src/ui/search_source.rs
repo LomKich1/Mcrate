@@ -77,6 +77,28 @@ pub(super) fn source_picker(ui: &mut Ui, theme: &Theme, scope: SearchScope) -> O
         },
         |ui| {
             let fg = if theme.glass_active() { theme.palette.on_surface } else { theme.on_tonal() };
+            let glass = theme.glass_active();
+            if glass {
+                let rows = SCOPE_TABS.map(|_| ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover()).0);
+                let selected = SCOPE_TABS.iter().position(|e| e.1 == scope).unwrap_or(0);
+                let chosen = super::liquid_selector::selector(ui, theme, ui.scope_id().with("source_lens"), &rows, selected, |i| {
+                    Some(label(SCOPE_TABS[i]))
+                });
+                for (i, row) in rows.into_iter().enumerate() {
+                    paint_source(ui, theme, row.shrink2(vec2(8.0, 0.0)).with_max_x(row.right() - 28.0), SCOPE_TABS[i], fg);
+                    if i == chosen.unwrap_or(selected) {
+                        icons::paint_centered(theme, ui.painter(), Icon::Checkmark, row.right_center() - vec2(15.0, 0.0), 18.0, fg);
+                    }
+                }
+                if let Some(i) = chosen {
+                    picked = Some(SCOPE_TABS[i].1);
+                    ui.close();
+                } else if ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| rows[selected].contains(p)))
+                {
+                    ui.close();
+                }
+                return;
+            }
             for entry in SCOPE_TABS {
                 let selected = entry.1 == scope;
                 let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
@@ -127,35 +149,37 @@ mod tests {
 
     #[test]
     fn source_list_overlays_content_and_closes_on_selection() {
-        let ctx = egui::Context::default();
-        let theme = Theme::new(&Default::default());
-        let mut origin = egui::Pos2::ZERO;
-        let mut after = None;
-        let mut picked = None;
-        for frame in 0..25 {
-            let mut input = RawInput { time: Some(frame as f64 / 60.0), ..Default::default() };
-            let pos = origin + vec2(60.0, if frame < 20 { 19.0 } else { 38.0 + 72.0 });
-            input.events.push(Event::PointerMoved(pos));
-            if matches!(frame, 2 | 3 | 21 | 22) {
-                input.events.push(Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed: matches!(frame, 2 | 21),
-                    modifiers: Modifiers::NONE,
+        for design in [crate::settings::Design::Material3, crate::settings::Design::LiquidGlass] {
+            let ctx = egui::Context::default();
+            let theme = Theme::new(&crate::settings::GraphicsSettings { design, ..Default::default() });
+            let mut origin = egui::Pos2::ZERO;
+            let mut after = None;
+            let mut picked = None;
+            for frame in 0..25 {
+                let mut input = RawInput { time: Some(frame as f64 / 60.0), ..Default::default() };
+                let pos = origin + vec2(60.0, if frame < 20 { 19.0 } else { 38.0 + 72.0 });
+                input.events.push(Event::PointerMoved(pos));
+                if matches!(frame, 2 | 3 | 21 | 22) {
+                    input.events.push(Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: matches!(frame, 2 | 21),
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    origin = ui.next_widget_position();
+                    picked = source_picker(ui, &theme, SearchScope::All).or(picked);
+                    let y = ui.next_widget_position().y;
+                    assert_eq!(*after.get_or_insert(y), y);
                 });
+                output.textures_delta.clear();
+                if frame == 18 {
+                    assert!(Popup::is_any_open(&ctx));
+                }
             }
-            let mut output = ctx.run_ui(input, |ui| {
-                origin = ui.next_widget_position();
-                picked = source_picker(ui, &theme, SearchScope::All).or(picked);
-                let y = ui.next_widget_position().y;
-                assert_eq!(*after.get_or_insert(y), y);
-            });
-            output.textures_delta.clear();
-            if frame == 18 {
-                assert!(Popup::is_any_open(&ctx));
-            }
+            assert_eq!(picked, Some(SCOPE_TABS[1].1));
+            assert!(!Popup::is_any_open(&ctx));
         }
-        assert_eq!(picked, Some(SCOPE_TABS[1].1));
-        assert!(!Popup::is_any_open(&ctx));
     }
 }

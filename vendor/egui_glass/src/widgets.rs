@@ -12,12 +12,22 @@ pub fn paint_glass(ui: &Ui, rect: Rect, style: &GlassStyle) {
 /// Публичная (для Mcrate): возвращает фигуру стекла, а не рисует её сразу. Так её можно положить
 /// в заранее зарезервированный слот painter.set(...), то есть ПОД текст и обложки.
 pub fn glass_shape(ui: &Ui, rect: Rect, style: &GlassStyle) -> Shape {
+    lens_shape(ui, rect, style, None, 1.0)
+}
+
+/// Add a local capsule track to the optical input, even when the control itself is above the live backdrop.
+pub fn track_lens_shape(ui: &Ui, rect: Rect, style: &GlassStyle, track: Rect, colors: (Color32, Color32), opacity: f32) -> Shape {
+    lens_shape(ui, rect, style, Some((track, colors.0, colors.1)), opacity.clamp(0.0, 1.0))
+}
+
+fn lens_shape(ui: &Ui, rect: Rect, style: &GlassStyle, track: Option<(Rect, Color32, Color32)>, opacity: f32) -> Shape {
     let (backdrop_rect, fill) = match crate::live::live_state(ui.ctx()) {
         Some(live) => (live.screen_rect, Color32::TRANSPARENT),
         None => backdrop_state(ui.ctx()).map(|s| (s.rect, s.fill)).unwrap_or((rect, Color32::TRANSPARENT)),
     };
     let margin = style.shadow_radius * 1.5;
-    let mut callback = GlassCallback::new(rect, backdrop_rect, fill, *style, ui.painter().opacity(), ui.ctx().cumulative_pass_nr());
+    let mut callback = GlassCallback::new(rect, backdrop_rect, fill, *style, ui.painter().opacity() * opacity, ui.ctx().cumulative_pass_nr());
+    callback.track = track;
     if style.pointer_light > 0.0 && ui.is_enabled() {
         callback.pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.expand(96.0).contains(*p));
     }
@@ -205,6 +215,11 @@ impl GlassButton {
             shown = visual(ui, &response, rect);
             let scale = (shown.width() / rect.width().max(1.0)).min(shown.height() / rect.height().max(1.0));
             let mut style = crate::animation::interaction_style(ui, &response, self.style, self.animate);
+            // Pointer glint already follows the cursor; avoid lighting the entire button as well.
+            if self.style.pointer_light > 0.0 {
+                style.brightness = self.style.brightness;
+                style.edge_light = self.style.edge_light;
+            }
             style.corner_radius *= scale;
             paint_glass(ui, shown, &style);
             let color = self.text_color.unwrap_or_else(|| text_color(ui, &style));

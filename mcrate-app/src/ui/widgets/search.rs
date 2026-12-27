@@ -18,6 +18,12 @@ const HINT: &str = "Что хочешь включить?";
 pub(in crate::ui) fn search_bar_fixed(ui: &mut Ui, theme: &Theme, width: f32, moving: bool) -> Response {
     let height = search_height(theme);
     let (rect, resp) = ui.allocate_exact_size(vec2(width.min(ui.available_width()), height), Sense::click());
+    let hot = !moving && !resp.clicked() && (resp.hovered() || resp.has_focus());
+    let hover = if theme.glass_active() && !theme.settings.reduce_motion {
+        ui.ctx().animate_bool_with_time(resp.id.with("search_light"), hot, 0.20)
+    } else {
+        f32::from(hot)
+    };
     if moving || resp.clicked() {
         return resp;
     }
@@ -27,8 +33,8 @@ pub(in crate::ui) fn search_bar_fixed(ui: &mut Ui, theme: &Theme, width: f32, mo
     } else {
         ui.painter().rect_filled(rect, height * 0.5, p.surface_container_high);
     }
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, height * 0.5, theme.hover_lift(1.0));
+    if hover > 0.0 {
+        ui.painter().add(crate::ui::ripple::hover_light(ui.ctx(), theme, rect, height * 0.5, hover * hover * (3.0 - 2.0 * hover)));
     }
     search_hint(ui, theme, rect);
     resp.on_hover_cursor(CursorIcon::Text).accessible_name(HINT)
@@ -40,5 +46,12 @@ pub(in crate::ui) fn search_hint(ui: &Ui, theme: &Theme, rect: Rect) {
     let center = pos2(rect.left() + height * 0.5, rect.center().y);
     icons::paint_centered(theme, ui.painter(), Icon::Search, center, 22.0, p.on_surface_variant);
     let text = Rect::from_min_max(pos2(rect.left() + height, rect.top()), rect.right_bottom());
-    ui.painter().with_clip_rect(text).text(text.left_center(), Align2::LEFT_CENTER, HINT, FontId::proportional(15.0), p.on_surface_variant);
+    let font = if theme.glass_active() { FontId::new(15.0, crate::fonts::semibold()) } else { FontId::proportional(15.0) };
+    ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).text(
+        text.left_center(),
+        Align2::LEFT_CENTER,
+        HINT,
+        font,
+        p.on_surface_variant,
+    );
 }

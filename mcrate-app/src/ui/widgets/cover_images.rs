@@ -19,7 +19,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use egui::epaint::RectShape;
 use egui::{Color32, ColorImage, Context, CornerRadius, Rect, TextureHandle, TextureId, TextureOptions, Ui, pos2};
 use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgba};
+use image::{ImageBuffer, Rgba, RgbaImage};
 use mcrate_core::Track;
 use mcrate_providers::{CoverImage, CoverSize};
 
@@ -31,6 +31,10 @@ const MAX_TEXTURES: usize = 400;
 const EXACT_SIDE_MAX: u32 = 256;
 /// Крупнее сторона округляется вверх до этого шага: при изменении размера окна не плодятся сотни текстур.
 const SIDE_STEP: u32 = 16;
+/// У размытой копии нет мелких деталей: достаточно одной миниатюры на все размеры карточки.
+const BLUR_SIDE: u32 = 64;
+/// Стандартное отклонение размытия в пикселях миниатюры (около 6 пикселей на карточке 184 × 184).
+const BLUR_SIGMA: f32 = 2.0;
 
 /// Хаб обложек, общий для всего приложения. Глобальный, потому что рисуют обложки десятки мест
 /// (строки, карточки, плеер) в двух контекстах, и тянуть хаб через все их параметры незачем.
@@ -44,14 +48,20 @@ pub(crate) fn install(hub: Arc<CoverHub>) {
 /// Одна текстура в кэше контекста.
 struct Entry {
     /// Держим пиксели: пока запись жива, адрес `Arc` не может достаться другой картинке (по адресу ищем).
-    _image: Arc<CoverImage>,
+    image: Arc<CoverImage>,
     texture: TextureHandle,
     /// Номер последнего показа (по нему вытесняем).
     used: u64,
 }
 
-/// Адрес пикселей и сторона текстуры.
-type TextureKey = (usize, u32);
+/// Наведение не входит в ключ: анимация смешивает две готовые текстуры.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Variant {
+    Sharp(u32),
+    Blurred,
+}
+
+type TextureKey = (usize, Variant);
 
 /// Кэш текстур одного контекста. `Clone` дешёвый (общий `Arc`).
 #[derive(Clone, Default)]
@@ -165,18 +175,49 @@ fn scaled(image: &CoverImage, side: u32) -> ColorImage {
 
 /// Текстура для картинки со стороной `side` в этом контексте: из кэша, а если нет, загружаем.
 fn texture_id(ctx: &Context, image: &Arc<CoverImage>, side: u32) -> TextureId {
+    cached_texture(ctx, image, Variant::Sharp(side))
+}
+
+/// Берём только фото из кэша данного контекста: значки и чужие текстуры размывать нельзя.
+pub(super) fn blurred_texture(ctx: &Context, sharp: TextureId) -> Option<TextureId> {
+    let cache = cache_of(ctx);
+    let image = {
+        let entries = cache.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(&entries.values().find(|entry| entry.texture.id() == sharp)?.image)
+    };
+    Some(cached_texture(ctx, &image, Variant::Blurred))
+}
+
+/// Сначала берём пробы по всей обложке, затем размываем только небольшую сетку. Число проб не зависит
+/// от разрешения исходника. Умножаем цвет на альфу до фильтра, чтобы прозрачные пиксели не дали ореол.
+fn blurred(image: &CoverImage) -> ColorImage {
+    let [w, h] = image.size;
+    let sample = |index: u32, size: usize| ((2 * index + 1) as usize * size) / (2 * BLUR_SIDE as usize);
+    let small = RgbaImage::from_fn(BLUR_SIDE, BLUR_SIDE, |x, y| {
+        let i = (sample(y, h) * w + sample(x, w)) * 4;
+        let [r, g, b, a] = image.rgba[i..i + 4].try_into().unwrap();
+        Rgba(Color32::from_rgba_unmultiplied(r, g, b, a).to_array())
+    });
+    let soft = imageops::fast_blur(&small, BLUR_SIGMA);
+    ColorImage::from_rgba_premultiplied([BLUR_SIDE as usize; 2], soft.as_raw())
+}
+
+fn cached_texture(ctx: &Context, image: &Arc<CoverImage>, variant: Variant) -> TextureId {
     let cache = cache_of(ctx);
     let mut entries = cache.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let used = ctx.cumulative_pass_nr();
-    let key = (Arc::as_ptr(image) as usize, side);
+    let key = (Arc::as_ptr(image) as usize, variant);
     if let Some(entry) = entries.get_mut(&key) {
         entry.used = used;
         return entry.texture.id();
     }
-    let color = scaled(image, side);
+    let color = match variant {
+        Variant::Sharp(side) => scaled(image, side),
+        Variant::Blurred => blurred(image),
+    };
     let texture = ctx.load_texture("cover", color, TextureOptions::LINEAR);
     let id = texture.id();
-    entries.insert(key, Entry { _image: Arc::clone(image), texture, used });
+    entries.insert(key, Entry { image: Arc::clone(image), texture, used });
     evict_oldest(&mut entries, MAX_TEXTURES, key);
     id
 }
@@ -287,14 +328,46 @@ mod tests {
     }
 
     #[test]
+    fn blurred_softens_a_hard_edge_without_leaking_transparent_rgb() {
+        let row = [255, 0, 0, 0, 0, 0, 255, 255];
+        let soft = blurred(&CoverImage { size: [2, 2], rgba: row.repeat(2) });
+        let mid = BLUR_SIDE as usize / 2;
+        let left = soft[(mid - 1, mid)];
+        let right = soft[(mid, mid)];
+        assert!(0 < left.a() && left.a() < right.a() && right.a() < 255);
+        assert_eq!(left.b(), left.a());
+        assert_eq!(right.b(), right.a());
+        assert!(soft.pixels.iter().all(|color| color.r() == 0));
+    }
+
+    #[test]
+    fn blurred_texture_is_lazy_shared_between_sizes_and_local_to_context() {
+        let (main, twin) = (Context::default(), Context::default());
+        let pic = image(123);
+        let sharp = texture_id(&main, &pic, 2);
+        assert_eq!(cached(&main), 1);
+        let soft = blurred_texture(&main, sharp).unwrap();
+        assert_ne!(soft, sharp);
+        assert_eq!(blurred_texture(&main, sharp), Some(soft));
+        let smaller = texture_id(&main, &pic, 1);
+        assert_eq!(blurred_texture(&main, smaller), Some(soft));
+        assert_eq!(cached(&main), 3);
+        copy_memory(&main, &twin);
+        assert_eq!(blurred_texture(&twin, sharp), None);
+        let twin_sharp = texture_id(&twin, &pic, 2);
+        assert!(blurred_texture(&twin, twin_sharp).is_some());
+        assert_eq!(cached(&twin), 2);
+    }
+
+    #[test]
     fn eviction_drops_oldest_but_keeps_the_new_one() {
         let ctx = Context::default();
         let mut entries = HashMap::new();
         for (key, used) in [(1usize, 10u64), (2, 5), (3, 20)] {
             let texture = ctx.load_texture("t", ColorImage::example(), TextureOptions::LINEAR);
-            entries.insert((key, 1), Entry { _image: image(0), texture, used });
+            entries.insert((key, Variant::Sharp(1)), Entry { image: image(0), texture, used });
         }
-        evict_oldest(&mut entries, 2, (2, 1)); // самая давняя (2) сохраняется как «только что пришедшая»
+        evict_oldest(&mut entries, 2, (2, Variant::Sharp(1))); // самая давняя (2) сохраняется как «только что пришедшая»
         let mut left: Vec<usize> = entries.keys().map(|key| key.0).collect();
         left.sort();
         assert_eq!(left, [2, 3], "из остальных выброшена давняя (1)");

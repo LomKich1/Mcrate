@@ -298,7 +298,11 @@ pub(super) fn round_button(ui: &mut Ui, theme: &Theme, button: RoundButton) -> b
     let resp = ui.interact(rect, id, sense);
     let (shown, scale) = press_button(ui, id, &resp, rect);
     let a = (255.0 * alpha) as u8;
-    ui.painter().circle_filled(center, shown.width() / 2.0, with_alpha(fill, a));
+    if theme.glass_active() {
+        crate::theme::glass::relief(ui, theme, shown, shown.width() * 0.5, with_alpha(fill, a));
+    } else {
+        ui.painter().circle_filled(center, shown.width() / 2.0, with_alpha(fill, a));
+    }
     press_content(ui, PressShift::uniform(center, scale), |ui| {
         let angle = if mirrored { std::f32::consts::PI } else { 0.0 };
         icons::paint_rotated(theme, ui.painter(), icon, center, (ICON_SIZE, angle), with_alpha(color, a));

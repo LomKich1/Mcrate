@@ -111,7 +111,7 @@ pub(crate) fn glide_end(ui: &Ui, theme: &Theme, slot: ShapeIdx, salt: Id, target
         let shown = Rect::from_min_max(g.min, g.max);
         // Наведение это лёгкое посветление без стекла и обводки. Кладём в слот, который
         // резервирует glide_begin: фигура оказывается ПОД текстом и обложками.
-        ui.painter().set(slot, Shape::rect_filled(shown, radius, theme.hover_lift(g.alpha * GLIDE_LIFT)));
+        ui.painter().set(slot, crate::ui::ripple::hover_light(ui.ctx(), theme, shown, radius, g.alpha * GLIDE_LIFT));
     }
     if moving {
         ui.ctx().request_repaint();

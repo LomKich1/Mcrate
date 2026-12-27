@@ -106,7 +106,7 @@ pub enum Surface {
 /// Сколько курсор должен постоять на значке, прежде чем покажется подсказка, с (оба дизайна).
 pub(crate) const TOOLTIP_DELAY: f32 = 1.0;
 
-/// Ключ признака «прежний вид нажатия» в памяти egui (`Theme::classic_press`).
+/// Ключ режима нажатия и доступности в памяти egui.
 pub(crate) fn classic_press_id() -> egui::Id {
     egui::Id::unique("classic_press")
 }
@@ -245,7 +245,7 @@ impl Theme {
         }
     }
 
-    /// Прежний вид нажатия (масштаб 0,98, крапинки): только у Liquid Glass.
+    /// У Liquid Glass своя геометрия подложки и обработка эффектов нажатия.
     pub fn classic_press(&self) -> bool {
         self.glass_active()
     }
@@ -254,7 +254,7 @@ impl Theme {
     pub fn apply(&self, ctx: &Context) {
         ctx.set_visuals(self.visuals());
         // `press_rect` не получает тему, поэтому вид нажатия лежит в памяти egui.
-        ctx.data_mut(|data| data.insert_temp(classic_press_id(), self.classic_press()));
+        ctx.data_mut(|data| data.insert_temp(classic_press_id(), (self.glass_active(), self.settings.reduce_motion)));
 
         // Сглаживание шрифтов (antialiasing) для обеих тем: feathering на краях
         // глифов + чуть мягче размер, чтобы Open Sans и Segoe UI не выглядели

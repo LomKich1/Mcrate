@@ -107,6 +107,9 @@ impl LiveBackdrop {
     pub fn run_with_quality(&self, ui: &mut Ui, clear: Color32, quality: LiveBackdropQuality, mut add_contents: impl FnMut(&mut Ui)) {
         let ctx = ui.ctx().clone();
         let slot = ui.painter().add(Shape::Noop);
+        // Controls in the main pass already need screen-relative backdrop coordinates.
+        let state = LiveState { pass_nr: ctx.cumulative_pass_nr(), screen_rect: ctx.viewport_rect() };
+        ctx.data_mut(|d| d.insert_temp(state_id(), state));
         add_contents(ui);
 
         // Twin pass: identical memory, identical ui id/rect, no events.
@@ -132,8 +135,6 @@ impl LiveBackdrop {
         let frame = FrameData { primitives, clear, quality };
         let callback = LiveCallback { frame: Mutex::new(Some(frame)), textures: self.pending_textures.clone() };
         ui.painter().set(slot, Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect, callback)));
-        let state = LiveState { pass_nr: ctx.cumulative_pass_nr(), screen_rect: ctx.viewport_rect() };
-        ctx.data_mut(|d| d.insert_temp(state_id(), state));
     }
 }
 

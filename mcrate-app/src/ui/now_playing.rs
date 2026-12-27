@@ -85,15 +85,17 @@ impl McrateApp {
                 artists_row(&mut body, theme, track, (Align::Center, Id::unique("np_track_artists")));
             } else {
                 body.multiply_opacity(shown * 2.0 - 1.0);
-                self.lyrics_panel(&mut body, theme, track);
+                if let Some(ms) = self.lyrics_panel(&mut body, theme, track) {
+                    self.ctl.seek_to(ms as f32 / 1000.0);
+                }
             }
         }
         if theme.page_blur_active() {
-            super::library::page_edge_fades(ui, theme, self.bleed, (pane.top(), pane.top() + self.bleed.top), self.bottom_inset);
+            egui_glass::paint_edge_blur(ui, pane.with_min_y(bottom), 24.0, true);
         }
     }
 
-    fn lyrics_panel(&self, ui: &mut Ui, theme: &Theme, track: &Track) {
+    fn lyrics_panel(&self, ui: &mut Ui, theme: &Theme, track: &Track) -> Option<u64> {
         let identity = (track.provider, &track.id);
         let message = match (self.ctl.lyrics_status(), self.ctl.lyrics()) {
             (LyricsStatus::Loading, _) => {
@@ -103,7 +105,7 @@ impl McrateApp {
                     let size = ui.available_height().min(ui.available_width()).min(96.0);
                     super::widgets::loading_indicator(ui, theme, size);
                 }
-                return;
+                return None;
             }
             (LyricsStatus::Loaded, Some(lyrics)) if lyrics.instrumental => "Инструментальная композиция".to_owned(),
             (LyricsStatus::Loaded, Some(lyrics)) => {
@@ -112,8 +114,7 @@ impl McrateApp {
                     let rect = ui.available_rect_before_wrap();
                     let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
                     let view = LyricsScroll::main(Id::unique(("np_lyrics_scroll", identity)), lines, position_ms);
-                    lyrics_scroll(ui, theme, rect, view);
-                    return;
+                    return lyrics_scroll(ui, theme, rect, view);
                 }
                 if let Some(text) = lyrics.text(mcrate_lyrics::LyricsTextKind::Plain) {
                     let scroll = ScrollArea::vertical().id_salt(identity).auto_shrink([false, false]);
@@ -127,7 +128,7 @@ impl McrateApp {
                             });
                         })
                     });
-                    return;
+                    return None;
                 }
                 "Источник вернул пустой текст.".to_owned()
             }
@@ -139,6 +140,7 @@ impl McrateApp {
             (LyricsStatus::Loaded, None) => "Текст не получен.".to_owned(),
         };
         ui.label(RichText::new(message).size(15.0).color(theme.palette.on_surface_variant));
+        None
     }
 }
 

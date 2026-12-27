@@ -289,6 +289,7 @@ impl McrateApp {
         card_frame(ui, theme, |ui| {
             let title_color = ui.visuals().strong_text_color();
             let title = RichText::new("Об исполнителе").size(CARD_TITLE_SIZE).strong();
+            let title = if theme.glass_active() { title.family(crate::fonts::bold()) } else { title };
             open_dialog = hover_link(ui, title, title_color).clicked();
             ui.add_space(10.0);
             let photo = profile.as_ref().and_then(artist_photo_url);
@@ -308,7 +309,8 @@ impl McrateApp {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.add(egui::Label::new(RichText::new(&artist.name).size(CARD_TITLE_SIZE).strong()).truncate());
+                        let name = RichText::new(&artist.name).size(CARD_TITLE_SIZE).strong();
+                        ui.add(egui::Label::new(if theme.glass_active() { name.family(crate::fonts::bold()) } else { name }).truncate());
                         if profile.as_ref().is_some_and(|i| i.details.verified) {
                             ui.label(mi::ICON_VERIFIED.rich_text().size(16.0).color(theme.palette.primary));
                         }
@@ -506,6 +508,17 @@ fn card_inner_radius(theme: &Theme) -> f32 {
 pub(super) fn card_frame(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) -> (Rect, CornerRadius) {
     let radius = CornerRadius::same(theme.pane_radius());
     let frame = Frame::new().fill(theme.side_card_fill()).corner_radius(radius).inner_margin(Margin::same(CARD_PAD));
+    let frame = if theme.glass_active() {
+        let shadow = egui::Shadow {
+            offset: [0, 3],
+            blur: 13,
+            spread: 0,
+            color: egui::Color32::from_black_alpha((23.0 * theme.settings.glass_shadow) as u8),
+        };
+        frame.shadow(shadow)
+    } else {
+        frame
+    };
     let rect = frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

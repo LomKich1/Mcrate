@@ -173,13 +173,14 @@ fn paint_glass_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
         ));
     }
     let thumb_r = ui.ctx().animate_value_with_time(resp.id.with("glass_thumb_radius"), if active { 9.5 } else { 7.5 }, secs);
-    // Дорожка видна сквозь ручку только при перетаскивании. Никакой второй выборки фона плеера.
+    // При захвате рефракция учитывает и живой фон, и геометрию дорожки.
     let held = ui.ctx().animate_bool_with_time(resp.id.with("glass_grip"), resp.is_pointer_button_down_on(), secs);
-    let lens = Rect::from_center_size(pos2(x, cy), vec2(2.0 * thumb_r + 6.0 + 9.0 * held, 2.0 * thumb_r + 2.0 * held));
+    let width = (2.0 * thumb_r + 6.0 + 13.0 * held).min(right - left + 18.0);
+    let lens = Rect::from_center_size(pos2(x, cy), vec2(width, 2.0 * thumb_r + 4.0 * held));
     let radius = lens.height() * 0.5;
     painter.add(smooth_rect(lens.translate(vec2(0.0, 1.3)), radius, Color32::from_black_alpha(42)));
-    painter.add(smooth_rect(lens, radius, Color32::from_white_alpha((250.0 - held * 126.0) as u8)));
-    painter.rect_stroke(lens, radius, Stroke::new(1.0, Color32::from_white_alpha(210)), StrokeKind::Inside);
+    painter.add(smooth_rect(lens, radius, Color32::from_white_alpha(245)));
+    crate::theme::glass::track_lens(ui, theme, lens, track_rect, (fg, track_bg), held);
     if resp.has_focus() {
         painter.rect_stroke(lens.expand(3.0), radius + 3.0, Stroke::new(1.6, p.primary), StrokeKind::Outside);
     }

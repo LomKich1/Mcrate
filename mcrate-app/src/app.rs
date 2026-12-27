@@ -509,6 +509,7 @@ impl McrateApp {
         let translucent = theme.window_backdrop_active() && theme.settings.background.is_none();
         let quality = glass::lib_quality(theme.settings.glass_quality);
         let test_backdrop = self.test_backdrop;
+        let main = ui.ctx().clone();
 
         // Внутри замыкания нет побочных эффектов, кроме обычной отрисовки: во втором (закадровом)
         // проходе нет событий мыши и клавиатуры, поэтому клики не повторяются.
@@ -523,6 +524,14 @@ impl McrateApp {
                 glass::paint_wallpaper(page.painter(), window, tex, theme.palette.surface, translucent);
             }
             page.scope_builder(UiBuilder::new().max_rect(inner), |ui| self.screen(ui, theme));
+            if page.ctx() == &main {
+                page.scope_builder(UiBuilder::new().max_rect(rail), |ui| {
+                    ui.interact(rail, egui::Id::unique("rail_shield"), Sense::click_and_drag());
+                    theme.surface(ui, Surface::Rail, |ui| self.rail_view(ui, theme, compact));
+                });
+            } else {
+                self.rail_backdrop(page, theme);
+            }
         });
 
         // Растворяем всю страницу после размытия, но до плавающих элементов и вне снимка стекла.
@@ -543,12 +552,11 @@ impl McrateApp {
 
         self.tab_glass_overlays(ui, theme);
 
-        // Прозрачный «щит» (Sense::click_and_drag) идёт до содержимого и не даёт кликам
-        // и прокрутке проваливаться в список, который лежит под панелью.
-        ui.scope_builder(UiBuilder::new().max_rect(rail), |ui| {
-            ui.interact(rail, egui::Id::unique("rail_shield"), Sense::click_and_drag());
-            theme.surface(ui, Surface::Rail, |ui| self.rail_view(ui, theme, compact));
-        });
+        if test_backdrop {
+            ui.scope_builder(UiBuilder::new().max_rect(rail), |ui| {
+                theme.surface(ui, Surface::Rail, |ui| self.rail_view(ui, theme, compact));
+            });
+        }
         self.side_panel(ui, theme, side_panel_rect(full, side));
         self.column_handles(ui, full, (rail_width, side));
         self.floating_player_bar(ui, theme, bar, "bar_shield");

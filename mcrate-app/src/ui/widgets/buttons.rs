@@ -88,6 +88,9 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
         .min_size(Vec2::splat(diameter.max(44.0)))
         .accessible_name(tip)
         .show_with(ui, |ui, resp, rect| press_button(ui, resp.id, resp, rect).0);
+    if response.hovered() {
+        ui.painter().add(ripple::hover_light(ui.ctx(), theme, visual_rect, visual_rect.height() * 0.5, 0.75));
+    }
     let foreground = if prominent {
         p.on_primary
     } else if active {
@@ -121,6 +124,9 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
         .min_size(size.max(vec2(GLASS_PILL_MIN_H, GLASS_PILL_MIN_H)))
         .accessible_name(label)
         .show_with(ui, |ui, resp, rect| press_button(ui, resp.id, resp, rect).0);
+    if response.hovered() {
+        ui.painter().add(ripple::hover_light(ui.ctx(), theme, visual_rect, visual_rect.height() * 0.5, 0.75));
+    }
     let foreground = if kind == ButtonKind::Filled { p.on_primary } else { p.on_surface };
     let scale = visual_rect.width() / response.rect.width().max(1.0);
     let icon_width = if icon.is_some() { PILL_ICON_W } else { 0.0 };
@@ -155,6 +161,7 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
             scale *= 0.88 + 0.17 * t;
         }
     }
+    let kind = if glass && player && matches!(icon, Icon::Play | Icon::Pause) { ButtonKind::Plain } else { kind };
     let idle_fill = idle_fill.filter(|_| !active);
     // На чужой заливке цвет тональной пары не годится: берём обычный цвет текста.
     let fg = if idle_fill.is_some() { theme.palette.on_surface } else { icon_button_foreground(theme, kind, active, glass) };
@@ -302,21 +309,22 @@ fn icon_button_glass(
     let painter = ui.painter();
     let center = visual_rect.center();
     let r = visual_rect.width() / 2.0;
-    let hot = (!player && resp.hovered()) || resp.is_pointer_button_down_on();
+    let hot = !player && (resp.hovered() || resp.is_pointer_button_down_on());
     let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("glass_hover"), hot, 0.14);
     let fill = match kind {
         ButtonKind::Filled => Some(with_alpha(p.primary, if p.dark { 224 } else { 218 })),
         ButtonKind::Tonal | ButtonKind::Outlined => Some(with_alpha(p.surface_container_high, 82)),
         ButtonKind::Plain => active.then(|| with_alpha(p.primary, 54)),
     };
-    if kind == ButtonKind::Filled {
-        painter.circle_filled(center + vec2(0.0, 1.2), r, Color32::from_black_alpha(if p.dark { 46 } else { 26 }));
-    }
     if let Some(fill) = idle_fill.or(fill) {
-        painter.circle_filled(center, r, fill);
+        if player {
+            painter.circle_filled(center, r, fill);
+        } else {
+            crate::theme::glass::relief(ui, theme, visual_rect, r, fill);
+        }
     }
     if hover_t > 0.0 {
-        painter.circle_filled(center, r, theme.hover_lift(hover_t));
+        painter.add(ripple::hover_light(ui.ctx(), theme, visual_rect, r, hover_t));
     }
     if resp.has_focus() {
         painter.circle_stroke(center, r + 2.0, Stroke::new(1.6, with_alpha(p.primary, 220)));
@@ -405,7 +413,7 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
         ButtonKind::Outlined => p.primary,
         ButtonKind::Plain => p.on_surface,
     };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), button_font(theme), fg);
     let icon_w = if icon.is_some() { PILL_ICON_W } else { 0.0 };
     let natural = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, PILL_H);
     let size = vec2(width.unwrap_or(natural.x), natural.y);
@@ -444,18 +452,23 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
     resp
 }
 
-/// Значок и подпись плоской «таблетки» от левого края `rect`. Под нажатием их сжимает `press_content`.
+fn button_font(theme: &Theme) -> FontId {
+    let size = theme.text_size(TextRole::LabelLarge);
+    if theme.glass_active() { FontId::new(size, crate::fonts::semibold()) } else { FontId::proportional(size) }
+}
+
+/// Значок и подпись «таблетки» от левого края `rect`. Под нажатием их сжимает `press_content`.
 fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect) {
     let mut x = rect.left() + PILL_PAD_X;
     if let Some(icon) = icon {
         icons::paint(theme, painter, icon, pos2(x + SMALL_ICON * 0.5, rect.center().y), SMALL_ICON, fg);
         x += PILL_ICON_W;
     }
-    let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
+    let text_galley = painter.layout_no_wrap(label.to_owned(), button_font(theme), fg);
     painter.galley(pos2(x, rect.center().y - text_galley.size().y / 2.0), text_galley, fg);
 }
 
-/// Кнопка-«таблетка» внутри окна. В Liquid Glass окно само стеклянное, поэтому кнопка плоская: отдельное стекло
+/// Кнопка-«таблетка» внутри окна. В Liquid Glass окно само стеклянное, поэтому у кнопки локальный рельеф: отдельное стекло
 /// преломляло бы страницу под окном и выходило темнее него. В Material 3 это обычная `pill_button`.
 pub(crate) fn dialog_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<Icon>, kind: ButtonKind) -> Response {
     if !theme.glass_active() {
@@ -463,7 +476,7 @@ pub(crate) fn dialog_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Optio
     }
     let p = &theme.palette;
     let fg = if kind == ButtonKind::Filled { p.on_primary } else { p.on_surface };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), button_font(theme), fg);
     let icon_w = if icon.is_some() { PILL_ICON_W } else { 0.0 };
     // 44 точки: тот же размер, что был у стеклянной кнопки, раскладка окна не меняется.
     let size = vec2(galley.size().x + icon_w + 2.0 * PILL_PAD_X, 40.0).max(vec2(44.0, 44.0));
@@ -492,12 +505,12 @@ fn paint_flat_pill(ui: &Ui, theme: &Theme, resp: &Response, rect: Rect, kind: Bu
         ButtonKind::Plain => None,
     };
     if let Some(fill) = fill {
-        painter.rect_filled(rect, radius, fill);
+        crate::theme::glass::relief(ui, theme, rect, radius, fill);
     }
     let hot = resp.hovered() || resp.is_pointer_button_down_on();
     let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("glass_hover"), hot, 0.14);
     if hover_t > 0.0 {
-        painter.rect_filled(rect, radius, theme.hover_lift(hover_t));
+        painter.add(ripple::hover_light(ui.ctx(), theme, rect, radius, hover_t));
     }
     if resp.has_focus() {
         painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(1.6, with_alpha(p.primary, 220)), StrokeKind::Outside);

@@ -38,6 +38,9 @@ struct Uniforms {
     fill: [f32; 4],     // colour outside the backdrop rect
     shadow_geo: [f32; 4], // offset, spread, opacity, pixels_per_point
     interaction: [f32; 4], // pointer xy, reflection strength, signed contrast
+    track: [f32; 4], // min xy, max xy of the local control under a thumb
+    track_left: [f32; 4],
+    track_right: [f32; 4],
 }
 
 /// Smoothed corner geometry in the corner's local frame (px), following the
@@ -319,13 +322,14 @@ pub(crate) struct GlassCallback {
     pub pass_nr: u64,
     edge_direction: f32,
     pub(crate) pointer: Option<egui::Pos2>,
+    pub(crate) track: Option<(Rect, egui::Color32, egui::Color32)>,
     erase: bool,
     slot: AtomicU32,
 }
 
 impl GlassCallback {
     pub fn new(rect: Rect, backdrop_rect: Rect, fill: egui::Color32, style: GlassStyle, opacity: f32, pass_nr: u64) -> Self {
-        Self { rect, backdrop_rect, fill, style, opacity, pass_nr, edge_direction: 0.0, pointer: None, erase: false, slot: AtomicU32::new(0) }
+        Self { rect, backdrop_rect, fill, style, opacity, pass_nr, edge_direction: 0.0, pointer: None, track: None, erase: false, slot: AtomicU32::new(0) }
     }
 
     fn uniforms(&self, ppp: f32, srgb_out: bool, max_lod: f32) -> Uniforms {
@@ -341,6 +345,10 @@ impl GlassCallback {
             if a > 0.0 { [r / a, g / a, b / a, a] } else { [0.0; 4] }
         };
         let tint = unpremultiply(s.tint);
+        let (track, track_left, track_right) = self.track.map_or(([0.0; 4], [0.0; 4], [0.0; 4]), |(r, left, right)| {
+            let (a, b) = px(r);
+            ([a[0], a[1], b[0], b[1]], unpremultiply(left), unpremultiply(right))
+        });
         let light = egui::vec2(-0.45, -1.0).normalized();
         Uniforms {
             rect_min,
@@ -367,6 +375,7 @@ impl GlassCallback {
             corner_b: [corner[4], corner[5], corner[6], self.edge_direction],
             fill: unpremultiply(self.fill),
             shadow_geo: [s.shadow_offset * ppp, s.shadow_spread * ppp, self.opacity, ppp],
+            track, track_left, track_right,
             interaction: [self.pointer.map_or(0.0, |p| p.x * ppp), self.pointer.map_or(0.0, |p| p.y * ppp),
                 if self.pointer.is_some() { s.pointer_light } else { 0.0 }, s.adaptive_contrast],
         }

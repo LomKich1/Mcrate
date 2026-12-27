@@ -18,6 +18,7 @@ use egui_material_icons::icons as mi;
 use mcrate_core::{NICKNAME_MAX_CHARS, paths};
 use mcrate_providers::wallpaper;
 
+use super::apple::{GROUP_RADIUS, group_fill};
 use super::controls::{Row, Trailing, paint_avatar, paint_symbol, settings_group};
 use super::local_user_name;
 use crate::account::AccountState;
@@ -45,6 +46,12 @@ pub(in crate::ui) const PICTURE_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const ACTION_H: f32 = 76.0;
 /// Зазор между кнопками ряда.
 const ACTION_GAP: f32 = 10.0;
+/// Запас ширины под длинную подпись в ряду быстрых действий Liquid Glass.
+const GLASS_ACTION_MIN_W: f32 = 136.0;
+/// Зазор от имени до границы карточки профиля.
+const HERO_PAD: i8 = 18;
+/// Размер аватарки в компактной карточке профиля.
+const GLASS_AVATAR_SIZE: f32 = 96.0;
 /// Высота широкой кнопки («Вернуть имя по умолчанию»).
 const WIDE_ACTION_H: f32 = 56.0;
 /// Строка сведений: отступ текста от края плашки, вертикальные поля, зазор между значением и подписью, наименьшая высота.
@@ -143,8 +150,9 @@ fn format_date((year, month, day): (i32, u32, u32)) -> String {
 }
 
 impl McrateApp {
-    /// «Профиль»: аватарка и имя, кнопки действий, карточка сведений. В Liquid Glass кнопки и сведения это
-    /// обычные списки строк, в Material 3 плашки с крупными значками.
+    /// «Профиль»: аватарка и имя, кнопки действий, карточка сведений. В Liquid Glass
+    /// быстрые действия становятся списком при нехватке ширины. Обработку всех действий
+    /// оставляем в конце отрисовки, чтобы за кадр применялось не более одного выбора.
     pub(super) fn settings_profile_content(&mut self, ui: &mut Ui, theme: &Theme) {
         // Пока строка есть в памяти egui, окно ввода никнейма открыто; в ней же лежит текст поля.
         let dialog_id = egui::Id::unique("profile_nickname_dialog");
@@ -156,7 +164,16 @@ impl McrateApp {
         let busy = app.ctl.avatar_busy();
 
         let banner = ProfileBanner::cached(ui.ctx());
-        profile_hero(ui, theme, &name, app, banner.image);
+        if apple {
+            let top = if banner.image.is_some() { 0 } else { HERO_PAD };
+            let margin = egui::Margin { top, bottom: HERO_PAD, ..Default::default() };
+            egui::Frame::new().fill(group_fill(theme)).corner_radius(GROUP_RADIUS).inner_margin(margin).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                profile_hero(ui, theme, &name, app, banner.image);
+            });
+        } else {
+            profile_hero(ui, theme, &name, app, banner.image);
+        }
 
         for err in [app.ctl.avatar_error(), banner.error.as_deref()].into_iter().flatten() {
             ui.add_space(8.0);
@@ -173,7 +190,9 @@ impl McrateApp {
         ];
         let actions = [Action::PickAvatar, Action::Nickname, Action::RemoveAvatar];
         ui.add_space(20.0);
-        let pressed = if apple { action_list(ui, theme, &buttons) } else { action_row(ui, theme, &buttons) };
+        let min_width = (GLASS_ACTION_MIN_W + ACTION_GAP) * buttons.len() as f32 - ACTION_GAP;
+        let pressed =
+            if apple && ui.available_width() < min_width { action_list(ui, theme, &buttons) } else { action_row(ui, theme, &buttons) };
         let mut chosen = pressed.map(|i| actions[i]).or(banner_actions(ui, theme, banner.has_file));
 
         ui.add_space(16.0);
@@ -272,9 +291,13 @@ fn banner_actions(ui: &mut Ui, theme: &Theme, has_file: bool) -> Option<Action> 
 /// Верх экрана: большая аватарка, имя и строка о состоянии профиля, всё по центру.
 fn profile_hero(ui: &mut Ui, theme: &Theme, name: &str, app: &McrateApp, banner: Option<Arc<ColorImage>>) {
     let p = &theme.palette;
-    ui.add_space(8.0);
+    let glass = theme.glass_active();
+    let avatar_size = if glass { GLASS_AVATAR_SIZE } else { AVATAR_SIZE };
+    if !glass {
+        ui.add_space(8.0);
+    }
     ui.vertical_centered(|ui| {
-        let radius = AVATAR_SIZE / 2.0;
+        let radius = avatar_size / 2.0;
         let center = if let Some(image) = banner {
             let size = vec2(ui.available_width(), BANNER_HEIGHT + radius);
             let (area, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -283,12 +306,12 @@ fn profile_hero(ui: &mut Ui, theme: &Theme, name: &str, app: &McrateApp, banner:
             let style = BackgroundStyle { dim: 0.0, ..Default::default() };
             app_background::paint(ui.painter(), (rect, plate_radius(theme, rect)), &texture, &style);
             let center = rect.center_bottom();
-            ui.painter().circle_filled(center, radius + AVATAR_BORDER, p.surface);
+            ui.painter().circle_filled(center, radius + AVATAR_BORDER, if glass { group_fill(theme) } else { p.surface });
             center
         } else {
-            ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), Sense::hover()).0.center()
+            ui.allocate_exact_size(vec2(avatar_size, avatar_size), Sense::hover()).0.center()
         };
-        paint_avatar(ui, theme, center, radius, AVATAR_SIZE * 0.4, name, app.ctl.avatar());
+        paint_avatar(ui, theme, center, radius, avatar_size * 0.4, name, app.ctl.avatar());
         ui.add_space(14.0);
         ui.add(
             egui::Label::new(
@@ -351,7 +374,8 @@ fn wide_action(ui: &mut Ui, theme: &Theme, id: &str, button: &ActionButton) -> b
 
 /// Радиус плашки кнопки: крупный, но не больше половины высоты.
 fn plate_radius(theme: &Theme, rect: Rect) -> f32 {
-    (theme.shape_radius(ShapeRole::ExtraLarge) as f32).min(rect.height() * 0.5)
+    let radius = if theme.glass_active() { GROUP_RADIUS } else { theme.shape_radius(ShapeRole::ExtraLarge) as f32 };
+    radius.min(rect.height() * 0.5)
 }
 
 /// Заливка плашки (без контура). Нажатая кнопка сжимается целиком, вместе с плашкой (`press_button`), а содержимое
@@ -359,7 +383,8 @@ fn plate_radius(theme: &Theme, rect: Rect) -> f32 {
 fn paint_plate(ui: &Ui, theme: &Theme, base: Rect, resp: &Response, enabled: bool) -> (Rect, f32) {
     let p = &theme.palette;
     let (shown, scale) = if enabled { press_button(ui, resp.id, resp, base) } else { (base, 1.0) };
-    ui.painter().rect_filled(shown, plate_radius(theme, shown), p.surface_container_high);
+    let fill = if theme.glass_active() { group_fill(theme) } else { p.surface_container_high };
+    ui.painter().rect_filled(shown, plate_radius(theme, shown), fill);
     (shown, scale)
 }
 
@@ -375,7 +400,11 @@ fn finish_plate(ui: &Ui, theme: &Theme, shown: Rect, resp: &Response, enabled: b
 fn paint_action_content(ui: &mut Ui, theme: &Theme, (base, scale): (Rect, f32), button: &ActionButton, wide: bool) {
     let p = &theme.palette;
     let color = if button.enabled { p.on_surface } else { with_alpha(p.on_surface, 97) };
-    let font = FontId::proportional(theme.text_size(TextRole::BodyMedium));
+    let font = if theme.glass_active() {
+        FontId::new(theme.text_size(TextRole::LabelLarge), crate::fonts::bold())
+    } else {
+        FontId::proportional(theme.text_size(TextRole::BodyMedium))
+    };
     press_content(ui, PressShift::uniform(base.center(), scale), |ui| {
         let painter = ui.painter().with_clip_rect(base.shrink2(vec2(6.0, 0.0)));
         if wide {
@@ -384,7 +413,8 @@ fn paint_action_content(ui: &mut Ui, theme: &Theme, (base, scale): (Rect, f32), 
             painter.text(pos2(base.left() + 56.0, cy), Align2::LEFT_CENTER, button.label, font, color);
         } else {
             let center = base.center();
-            paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0), 24.0, color);
+            let tint = if theme.glass_active() && button.enabled { p.primary } else { color };
+            paint_symbol(&painter, button.icon, pos2(center.x, center.y - 13.0), 24.0, tint);
             painter.text(pos2(center.x, center.y + 19.0), Align2::CENTER_CENTER, button.label, font, color);
         }
     });

@@ -23,7 +23,7 @@ pub(crate) struct SearchMenu {
     pub(super) origin: Option<Rect>,
     progress: f32,
     pending_clear: bool,
-    last_time: Option<f64>,
+    transition: Option<(bool, f64, f32)>,
     focus: bool,
     query: String,
     recent: Vec<String>,
@@ -31,17 +31,22 @@ pub(crate) struct SearchMenu {
     swap: ArtistSwap,
 }
 
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+// ScheduleApp/dev, CollegeSwitcher: два сегмента fast_out_extra_slow_in,
+// нормализованные к единичному кубическому Безье каждого участка.
+fn opening(t: f32) -> f32 {
+    use super::anim::cubic_bezier;
+    if t < 1.0 / 6.0 {
+        0.4 * cubic_bezier([0.3, 0.0, 0.8, 0.15], t * 6.0)
+    } else {
+        0.4 + 0.6 * cubic_bezier([0.05, 0.7, 0.1, 1.0], (t * 6.0 - 1.0) / 5.0)
+    }
 }
 
-// Сначала поле меняет позицию и ширину, затем из него вырастает нижняя часть меню.
 fn morph(origin: Rect, target: Rect, progress: f32) -> (Rect, Rect) {
-    let travel = smooth(progress / 0.72);
-    let unfold = smooth((progress - 0.20) / 0.80);
-    let head = Rect::from_min_max(origin.min.lerp(target.min, travel), origin.max.lerp(pos2(target.right(), target.top() + 68.0), travel));
-    let surface = head.with_max_y(egui::lerp(head.bottom()..=target.bottom(), unfold));
+    let arc = 0.55 * progress * (1.0 - progress);
+    let min = pos2(egui::lerp(origin.left()..=target.left(), progress + arc), egui::lerp(origin.top()..=target.top(), progress - arc));
+    let surface = Rect::from_min_size(min, egui::lerp(origin.size()..=target.size(), progress));
+    let head = surface.with_max_y(min.y + egui::lerp(origin.height()..=68.0, progress - arc));
     (head, surface)
 }
 
@@ -52,19 +57,24 @@ impl SearchMenu {
 
     pub(crate) fn advance(&mut self, ctx: &Context, reduced: bool) -> f32 {
         let now = ctx.input(|i| i.time);
-        let dt = (now - self.last_time.replace(now).unwrap_or(now)).clamp(0.0, 0.05) as f32;
-        let goal = if self.visible { 1.0 } else { 0.0 };
-        self.progress = if reduced {
-            goal
-        } else if self.visible {
-            (self.progress + dt / 0.38).min(1.0)
-        } else {
-            (self.progress - dt / 0.28).max(0.0)
-        };
+        let goal = f32::from(self.visible);
+        if reduced || self.progress == goal {
+            self.transition = None;
+            self.progress = goal;
+            return goal;
+        }
+        if self.transition.is_none_or(|(open, ..)| open != self.visible) {
+            self.transition = Some((self.visible, now, self.progress));
+        }
+        let (_, start, from) = self.transition.unwrap();
+        let duration = ((goal - from).abs() * if self.visible { 0.72 } else { 0.44 }).max(0.16);
+        let t = ((now - start) as f32 / duration).clamp(0.0, 1.0);
+        let eased = if self.visible { opening(t) } else { super::anim::cubic_bezier(super::anim::STANDARD, t) };
+        self.progress = egui::lerp(from..=goal, eased);
         if self.progress != goal {
             ctx.request_repaint();
         }
-        smooth(self.progress)
+        self.progress
     }
 
     pub(super) fn open(&mut self) {
@@ -118,24 +128,26 @@ impl McrateApp {
         let top = super::window_layout::TOP_BAR_H;
         let height = (window.height() - top - 166.0).clamp(170.0, 840.0);
         let id = Id::unique("global_search_menu");
-        let target =
-            Rect::from_min_size(pos2(window.center().x - width * 0.5 - 15.0, window.top() + top), vec2(width + 30.0, height + 30.0));
+        let target = Rect::from_min_size(
+            pos2(window.center().x - width * 0.5 - 15.0, window.top() + ((window.height() - height - 30.0) * 0.46).max(top)),
+            vec2(width + 30.0, height + 30.0),
+        );
         let origin = self.search_menu.origin.unwrap_or(target.with_max_y(target.top() + 68.0));
         let t = if theme.settings.reduce_motion { 1.0 } else { self.search_menu.progress };
         let (head, surface) = morph(origin, target, t);
-        let reveal = smooth((t - 0.18) / 0.5);
+        let reveal = ((t - 0.60) / 0.35).clamp(0.0, 1.0);
         let area = Modal::default_area(id).anchor(Align2::LEFT_TOP, surface.min - window.min).fade_in(false).constrain(false);
         let nested = self.track_menu.is_some() || self.playlist_dialog.is_some() || self.share.is_some();
         let escape = !nested && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let dim = Color32::from_black_alpha((148.0 * smooth(t)) as u8);
+        let dim = Color32::from_black_alpha((107.0 * t) as u8);
         let modal = Modal::new(id).area(area).frame(Frame::NONE).backdrop_color(dim).show(ctx, |ui| {
             ui.set_min_size(surface.size());
             let p = &theme.palette;
             if theme.glass_active() {
-                let radius = egui::lerp(origin.height() * 0.5..=34.0, smooth(t));
+                let radius = egui::lerp(origin.height() * 0.5..=34.0, t);
                 ui.painter().add(crate::theme::glass::search_surface(ui, theme, surface, radius, reveal));
             } else {
-                let radius = egui::lerp(origin.height() * 0.5..=18.0, smooth(t));
+                let radius = egui::lerp(origin.height() * 0.5..=28.0, t);
                 ui.painter().rect_filled(surface, radius, p.surface_container_high.lerp_to_gamma(p.surface_container, reveal));
             }
             if reveal < 1.0 {
@@ -155,10 +167,10 @@ impl McrateApp {
             }
             ui.multiply_opacity(reveal);
             let close = self.search_input(ui, theme);
-            if t <= 0.25 {
+            if t <= 0.60 {
                 return close;
             }
-            ui.multiply_opacity(smooth((t - 0.25) / 0.52));
+
             ui.add_space(12.0);
             let index = self.search_menu.category.picker(ui, theme);
             ui.add_space(12.0);
@@ -329,14 +341,17 @@ fn result_button(ui: &mut Ui, label: &str, detail: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn field_reaches_header_before_menu_finishes_unfolding() {
+    fn college_switcher_curve_and_arc_preserve_endpoints() {
         let origin = Rect::from_min_size(pos2(290.0, 8.0), vec2(360.0, 56.0));
         let target = Rect::from_min_size(pos2(181.0, 72.0), vec2(638.0, 630.0));
         assert_eq!(morph(origin, target, 0.0), (origin, origin));
         let (head, full) = morph(origin, target, 1.0);
         assert_eq!(full, target);
         assert_eq!(head.center().y, target.top() + 34.0);
-        assert_eq!(morph(origin, target, 0.75).0, head);
+        assert!((opening(1.0 / 6.0) - 0.4).abs() < 1e-5);
+        assert!(opening(0.80) > 0.99);
+        let mid = morph(origin, target, 0.5).1;
+        assert!(mid.left() < origin.min.lerp(target.min, 0.5).x && mid.top() < 40.0);
         let mut last = origin;
         for step in 1..=100 {
             let (header, panel) = morph(origin, target, step as f32 / 100.0);

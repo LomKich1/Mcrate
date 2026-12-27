@@ -62,4 +62,4 @@ pub use live_quality::LiveBackdropQuality;
 pub use renderer::{fade_to_transparent, init, paint_edge_blur};
 pub use slider::GlassSlider;
 pub use style::GlassStyle;
-pub use widgets::{glass_shape, paint_glass, Glass, GlassButton, GlassToolbar};
+pub use widgets::{glass_shape, paint_glass, track_lens_shape, Glass, GlassButton, GlassToolbar};

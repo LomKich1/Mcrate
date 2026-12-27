@@ -119,7 +119,7 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
         // Текущий трек затемнён и в покое, но фото приближается только при наведении.
         let hover = if card.show_play_overlay { row_hover(ui, theme, resp.id, &resp) } else { 0.0 };
         let dim = f32::from(COVER_SCRIM_ALPHA) / 255.0 * if is_current { 1.0 } else { hover };
-        cover_hover(ui, hover, dim, |ui| match (card.cover_url, card.track) {
+        cover_hover(ui, theme, hover, dim, |ui| match (card.cover_url, card.track) {
             (Some(url), _) => remote_cover(ui, theme, cover, url, card.seed, cover_radius),
             (None, Some(track)) => track_cover(ui, theme, cover, track, cover_radius),
             (None, None) => cover_tile(ui, theme, cover, card.seed, cover_radius),

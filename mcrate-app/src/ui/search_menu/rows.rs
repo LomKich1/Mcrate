@@ -142,7 +142,7 @@ fn m3_background(ui: &Ui, theme: &Theme, (base, shown): (Rect, Rect), pos: Segme
 
 fn glass_background(ui: &Ui, theme: &Theme, rect: Rect, resp: &Response, hover: f32) {
     let corner = CornerRadius::same(theme.shape_radius(ShapeRole::Large));
-    ui.painter().rect_filled(rect, corner, theme.hover_lift(hover));
+    ui.painter().add(crate::ui::ripple::hover_light(ui.ctx(), theme, rect, corner, hover));
     ripple::state_layer(ui, theme, ui.painter(), resp, rect, corner);
 }
 

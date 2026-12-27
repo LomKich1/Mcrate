@@ -687,9 +687,13 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
 fn tonal_action(ui: &mut Ui, theme: &Theme, rect: Rect, resp: &egui::Response, icon: impl FnOnce(&mut Ui)) {
     let (_, scale) = press_button(ui, resp.id, resp, rect);
     press_content(ui, PressShift::uniform(rect.center(), scale), |ui| {
-        ui.painter().circle_filled(rect.center(), BUTTON_H * 0.5, theme.tonal_fill());
+        if theme.glass_active() {
+            crate::theme::glass::relief(ui, theme, rect, BUTTON_H * 0.5, theme.tonal_fill());
+        } else {
+            ui.painter().circle_filled(rect.center(), BUTTON_H * 0.5, theme.tonal_fill());
+        }
         if resp.hovered() {
-            ui.painter().circle_filled(rect.center(), BUTTON_H * 0.5, theme.hover_lift(1.0));
+            ui.painter().add(super::ripple::hover_light(ui.ctx(), theme, rect, BUTTON_H * 0.5, 1.0));
         }
         super::ripple::state_layer(ui, theme, ui.painter(), resp, rect, BUTTON_H * 0.5);
         icon(ui);

@@ -469,12 +469,18 @@ fn big_button(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str, kind: ButtonK
         ButtonKind::Filled => (p.primary, p.on_primary),
         _ => (theme.tonal_fill(), theme.on_tonal()),
     };
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::TitleMedium)), color);
+    let size = theme.text_size(TextRole::TitleMedium);
+    let font = if theme.glass_active() { FontId::new(size, crate::fonts::bold()) } else { FontId::proportional(size) };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 74.0, BUTTON_H), Sense::click());
     let (_, scale) = press_button(ui, resp.id, &resp, rect);
     press_content(ui, PressShift::uniform(rect.center(), scale), |ui| {
         let painter = ui.painter();
-        painter.rect_filled(rect, BUTTON_H / 2.0, fill);
+        if theme.glass_active() {
+            crate::theme::glass::relief(ui, theme, rect, BUTTON_H / 2.0, fill);
+        } else {
+            painter.rect_filled(rect, BUTTON_H / 2.0, fill);
+        }
         icons::paint(theme, painter, icon, pos2(rect.left() + 32.0, rect.center().y), 24.0, color);
         painter.galley(pos2(rect.left() + 50.0, rect.center().y - galley.size().y / 2.0), galley, color);
         super::ripple::state_layer(ui, theme, ui.painter(), &resp, rect, BUTTON_H / 2.0);

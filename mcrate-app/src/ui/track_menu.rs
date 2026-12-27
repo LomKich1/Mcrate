@@ -246,7 +246,8 @@ impl McrateApp {
                 _ => None,
             }
         };
-        let downloadable = open.track.provider != ProviderKind::Local && (self.search_menu.visible || self.view != View::CollectionDownloaded);
+        let downloadable =
+            open.track.provider != ProviderKind::Local && (self.search_menu.visible || self.view != View::CollectionDownloaded);
         let items = menu_items(downloadable, has_link(&open.track), removal);
         // В Liquid Glass рамка без заливки: под пунктами настоящее стекло.
         let glassy = theme.glass_active();
@@ -490,7 +491,11 @@ pub(super) fn menu_item_sized(ui: &mut Ui, theme: &Theme, icon: Icon, label: &st
         (rect, 0.0, with_alpha(p.on_surface, HOVER_ALPHA))
     };
     if resp.hovered() && !resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(plate, corner, hover);
+        if theme.glass_active() {
+            ui.painter().add(ripple::hover_light(ui.ctx(), theme, plate, corner, 1.0));
+        } else {
+            ui.painter().rect_filled(plate, corner, hover);
+        }
     }
     if resp.has_focus() && theme.glass_active() {
         ui.painter().rect_stroke(plate, corner, Stroke::new(1.5, p.primary), StrokeKind::Inside);

@@ -145,6 +145,40 @@ fn span(rect: Rect, corner: CornerRadius, y: f32) -> Option<(f32, f32)> {
     Some((rect.left() + left, rect.right() - right))
 }
 
+/// Мягкий локальный свет следует за указателем. Не запускает анимацию от нажатия.
+pub(crate) fn hover_light(ctx: &egui::Context, theme: &Theme, rect: Rect, corner: impl Into<CornerRadius>, strength: f32) -> Shape {
+    let corner = corner.into();
+    if !theme.glass_active() {
+        return Shape::rect_filled(rect, corner, theme.hover_lift(strength));
+    }
+    let Some(cursor) = ctx.pointer_hover_pos() else { return Shape::Noop };
+    if strength <= 0.001 || !rect.is_positive() {
+        return Shape::Noop;
+    }
+    let radius = (rect.height() * 1.95).clamp(40.0, 128.0).min(rect.width().max(36.0));
+    let mut mesh = Mesh::default();
+    let cols = 20;
+    let rows = 16;
+    for j in 0..=rows {
+        let y = egui::lerp(rect.top()..=rect.bottom(), j as f32 / rows as f32);
+        let (l, r) = span(rect, corner, y).unwrap_or((rect.center().x, rect.center().x));
+        let left = (cursor.x - radius).clamp(l, r.max(l));
+        let right = (cursor.x + radius).clamp(l, r.max(l));
+        for i in 0..=cols {
+            let pt = egui::pos2(egui::lerp(left..=right, i as f32 / cols as f32), y);
+            let falloff = (1.0 - pt.distance_sq(cursor) / (radius * radius)).max(0.0);
+            mesh.colored_vertex(pt, theme.hover_lift(strength * falloff * falloff));
+            if j > 0 && i > 0 {
+                let b = j * (cols + 1) + i;
+                let a = b - cols - 2;
+                mesh.add_triangle(a, a + 1, b);
+                mesh.add_triangle(a, b, b - 1);
+            }
+        }
+    }
+    Shape::mesh(mesh)
+}
+
 /// Строки сетки волны сверху вниз: высота и непрозрачность (0 у внешнего края сглаживания). `pixel`: размер
 /// физического пикселя. В скруглениях строки идут через пиксель, посередине реже.
 fn wave_rows(rect: Rect, corner: CornerRadius, pixel: f32) -> Vec<(f32, f32)> {
@@ -333,6 +367,9 @@ fn sparkle_mesh(rect: Rect, corner: CornerRadius, f: &Frame, color: Color32, alp
 /// Шаг анимации и фигура для одного элемента; `None`, если рисовать нечего.
 fn sparkle_shape(ui: &Ui, theme: &Theme, resp: &Response, area: LayerArea, tint: StateTint) -> Option<Shape> {
     let LayerArea { rect, corner } = area;
+    if theme.glass_active() {
+        return None;
+    }
     let id: Id = resp.id.with("press_sparkles");
     let mut press: Option<Press> = ui.ctx().data_mut(|d| d.get_temp(id));
     let started = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
@@ -358,7 +395,7 @@ fn sparkle_shape(ui: &Ui, theme: &Theme, resp: &Response, area: LayerArea, tint:
     let frame = frame_at(rect, p.origin, age);
     let mut shapes = Vec::with_capacity(2);
     shapes.extend(wave_mesh(rect, corner, ui.ctx().pixels_per_point().recip(), &frame, tint.color, WAVE_ALPHA).map(Shape::mesh));
-    if SPARKLES_ENABLED || theme.classic_press() {
+    if SPARKLES_ENABLED {
         shapes.extend(sparkle_mesh(rect, corner, &frame, tint.color, tint.alpha).map(Shape::mesh));
     }
     (!shapes.is_empty()).then(|| Shape::Vec(shapes))
@@ -370,6 +407,38 @@ mod tests {
 
     fn row() -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 60.0))
+    }
+
+    #[test]
+    fn glass_hover_is_local_and_press_has_no_material_wave() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(&crate::settings::GraphicsSettings { design: crate::settings::Design::LiquidGlass, ..Default::default() });
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(500.0, 50.0));
+        let pos = egui::pos2(50.0, 35.0);
+        for frame in 0..3 {
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::PointerMoved(pos));
+            if frame == 2 {
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                let resp = ui.interact(rect, Id::unique("no_glass_wave"), egui::Sense::click());
+                if frame == 2 {
+                    assert!(resp.is_pointer_button_down_on());
+                    let area = LayerArea { rect, corner: 12.into() };
+                    assert!(sparkle_shape(ui, &theme, &resp, area, StateTint { color: Color32::WHITE, alpha: 255 }).is_none());
+                    let Shape::Mesh(mesh) = hover_light(ui.ctx(), &theme, rect, 12.0, 1.0) else { panic!("missing light") };
+                    assert!(mesh.vertices.iter().any(|v| v.color.a() > 0));
+                    assert!(mesh.vertices.iter().all(|v| v.pos.x < rect.center().x));
+                }
+            });
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

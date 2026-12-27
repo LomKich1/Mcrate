@@ -4,6 +4,7 @@
 //! Ниже строки: обложка, название и подпись. Что показывать и как фильтровать, решает `library_entries`; здесь только
 //! данные приложения и рисование. В узкой панели остаются обложки без подписей (название в подсказке).
 
+mod lens;
 use egui::{
     Align2, CornerRadius, CursorIcon, FontId, Rect, ScrollArea, Sense, TextEdit, Ui, Vec2, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
@@ -58,6 +59,9 @@ const TILE_ICON: f32 = 24.0;
 impl McrateApp {
     /// Содержимое левой панели. `compact`: узкая панель (только обложки).
     pub(crate) fn rail_view(&mut self, ui: &mut Ui, theme: &Theme, compact: bool) {
+        if theme.glass_active() {
+            lens::reset(ui);
+        }
         // Профиль автора запоминаем, как только страница автора его загрузила: по нему в списке рисуется аватар.
         if let Some(info) = self.ctl.artist_page().and_then(|page| page.info.ready().cloned()) {
             self.ctl.remember_artist_profile(info);
@@ -166,7 +170,7 @@ impl McrateApp {
             pos2(row.left() + ROW_INSET, row.center().y),
             Align2::LEFT_CENTER,
             "Моя медиатека",
-            FontId::new(16.0, fonts::semibold()),
+            FontId::new(16.0, if theme.glass_active() { fonts::bold() } else { fonts::semibold() }),
             theme.palette.on_surface,
         );
         let button = Rect::from_center_size(pos2(row.right() - ADD_DIAMETER / 2.0, row.center().y), Vec2::splat(ADD_DIAMETER));
@@ -227,7 +231,7 @@ impl McrateApp {
         } else {
             let resp = ui.interact(search_button, ui.scope_id().with("library_search"), Sense::click());
             let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), HOVER_SECS);
-            ui.painter().circle_filled(search_button.center(), TOOLS_HEIGHT / 2.0, theme.hover_lift(hover));
+            ui.painter().add(ripple::hover_light(ui.ctx(), theme, search_button, TOOLS_HEIGHT / 2.0, hover));
             icons::paint(theme, ui.painter(), Icon::Search, search_button.center(), 20.0, p.on_surface_variant);
             if crate::ui::tooltip::tip(resp, theme, "Поиск в медиатеке").on_hover_cursor(CursorIcon::PointingHand).clicked()
             {
@@ -275,13 +279,7 @@ impl McrateApp {
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
             rail_scroll_area(ui, "library_list", area, |area, ui| {
                 area.show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
-                    for entry in &shown[range] {
-                        let resp = self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target));
-                        self.playlist_context_menu(theme, entry, &resp);
-                        if resp.clicked() {
-                            clicked = Some(entry.target);
-                        }
-                    }
+                    clicked = self.library_rows(ui, theme, &shown[range], nav_view, false);
                 })
             });
         });
@@ -301,17 +299,27 @@ impl McrateApp {
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
             rail_scroll_area(ui, "library_list_compact", area, |area, ui| {
                 area.show_rows(ui, COMPACT_ROW_HEIGHT, shown.len(), |ui, range| {
-                    for entry in &shown[range] {
-                        let resp = self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target));
-                        self.playlist_context_menu(theme, entry, &resp);
-                        if resp.clicked() {
-                            clicked = Some(entry.target);
-                        }
-                    }
+                    clicked = self.library_rows(ui, theme, &shown[range], nav_view, true);
                 })
             });
         });
         clicked
+    }
+
+    fn library_rows(&mut self, ui: &mut Ui, theme: &Theme, entries: &[&Entry], nav_view: View, compact: bool) -> Option<Target> {
+        let mut rows = Vec::new();
+        let mut clicked = None;
+        for &entry in entries {
+            let selected = self.library_target_selected(nav_view, entry.target);
+            let resp = if compact { self.compact_entry(ui, theme, entry, selected) } else { self.entry_row(ui, theme, entry, selected) };
+            self.playlist_context_menu(theme, entry, &resp);
+            if theme.glass_active() {
+                rows.push((entry, resp, selected));
+            } else if resp.clicked() {
+                clicked = Some(entry.target);
+            }
+        }
+        if theme.glass_active() { lens::select(ui, theme, compact, &rows) } else { clicked }
     }
 
     /// Меню привязано к id плейлиста, а не к позиции в прокручиваемом списке или названию.
@@ -347,11 +355,13 @@ impl McrateApp {
     }
 
     fn entry_row(&self, ui: &mut Ui, theme: &Theme, entry: &Entry, selected: bool) -> egui::Response {
-        let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-        // Вдавливание при нажатии: общий для приложения вид (`widgets/press.rs`).
-        let rect = press_rect(ui, resp.id, &resp, base);
+        let sense = if theme.glass_active() { Sense::click_and_drag() } else { Sense::click() };
+        let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), sense);
+        let rect = if theme.glass_active() { base } else { press_rect(ui, resp.id, &resp, base) };
         let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), HOVER_SECS);
-        ui.painter().rect_filled(rect, ROW_RADIUS, theme.hover_lift(hover));
+        if !theme.glass_active() || !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
+            ui.painter().add(ripple::hover_light(ui.ctx(), theme, rect, ROW_RADIUS, hover));
+        }
         ripple::state_layer(ui, theme, ui.painter(), &resp, rect, ROW_RADIUS);
 
         let (area, shift) = press_layout(theme, base, rect);
@@ -370,10 +380,10 @@ impl McrateApp {
         let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_ROW_HEIGHT), Sense::hover());
         let base = Rect::from_center_size(slot.center(), Vec2::splat(COMPACT_ITEM_DIAMETER));
         let id = ui.scope_id().with(("library_compact", entry.target));
-        let resp = ui.interact(base, id, Sense::click());
-        let rect = press_rect(ui, resp.id, &resp, base);
+        let resp = ui.interact(base, id, if theme.glass_active() { Sense::click_and_drag() } else { Sense::click() });
+        let rect = if theme.glass_active() { base } else { press_rect(ui, resp.id, &resp, base) };
         self.paint_entry_cover(ui, theme, entry, rect);
-        if selected {
+        if selected && !theme.glass_active() {
             let ring = egui::Stroke::new(2.0, theme.palette.primary);
             ui.painter().rect_stroke(rect.expand(3.0), COVER_RADIUS + 3.0, ring, egui::StrokeKind::Inside);
         }
@@ -384,7 +394,11 @@ impl McrateApp {
     fn paint_entry_cover(&self, ui: &mut Ui, theme: &Theme, entry: &Entry, rect: Rect) {
         let p = &theme.palette;
         let tile = |ui: &mut Ui, icon: Icon| {
-            ui.painter().rect_filled(rect, COVER_RADIUS, p.primary_container);
+            if theme.glass_active() {
+                crate::theme::glass::relief(ui, theme, rect, COVER_RADIUS, p.primary_container);
+            } else {
+                ui.painter().rect_filled(rect, COVER_RADIUS, p.primary_container);
+            }
             icons::paint(theme, ui.painter(), icon, rect.center(), TILE_ICON, p.on_primary_container);
         };
         match entry.target {
@@ -412,9 +426,16 @@ fn chip_button(ui: &mut Ui, theme: &Theme, label: &str, selected: bool) -> egui:
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + CHIP_PAD * 2.0, CHIP_HEIGHT), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), HOVER_SECS);
     let fill = if selected { p.on_surface } else { p.surface_container_high };
-    ui.painter().rect_filled(rect, CornerRadius::same((CHIP_HEIGHT / 2.0) as u8), fill);
+    let rect = if theme.glass_active() {
+        let shown = press_rect(ui, resp.id, &resp, rect);
+        crate::theme::glass::relief(ui, theme, shown, shown.height() * 0.5, fill);
+        shown
+    } else {
+        ui.painter().rect_filled(rect, CornerRadius::same((CHIP_HEIGHT / 2.0) as u8), fill);
+        rect
+    };
     if !selected {
-        ui.painter().rect_filled(rect, CornerRadius::same((CHIP_HEIGHT / 2.0) as u8), theme.hover_lift(hover));
+        ui.painter().add(ripple::hover_light(ui.ctx(), theme, rect, CHIP_HEIGHT / 2.0, hover));
     }
     ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -425,7 +446,13 @@ fn paint_row_text(ui: &Ui, theme: &Theme, entry: &Entry, (rect, left): (Rect, f3
     let p = &theme.palette;
     let max_w = (rect.right() - ROW_INSET - left).max(0.0);
     let title_color = if selected { p.primary } else { p.on_surface };
-    let title_font = if selected { FontId::new(TITLE_SIZE, fonts::semibold()) } else { FontId::proportional(TITLE_SIZE) };
+    let title_font = if theme.glass_active() {
+        FontId::new(TITLE_SIZE, if selected { fonts::bold() } else { fonts::semibold() })
+    } else if selected {
+        FontId::new(TITLE_SIZE, fonts::semibold())
+    } else {
+        FontId::proportional(TITLE_SIZE)
+    };
     let title = elided(ui.painter(), &entry.title, title_font, title_color, max_w);
     let pinned = entry.pinned && entry.kind == EntryKind::Playlist;
     let pin_width = if pinned { 18.0 } else { 0.0 };

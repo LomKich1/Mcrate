@@ -143,7 +143,7 @@ fn arrow_button(ui: &mut Ui, theme: &Theme, right: bool, enabled: bool) -> Respo
     if theme.glass_active() {
         // В Liquid Glass стрелки это лёгкие toolbar-контролы: без постоянной M3-заливки.
         if enabled && (resp.hovered() || pressed) {
-            painter.circle_filled(center, 19.0 * scale, theme.hover_lift(if pressed { 1.0 } else { 0.8 }));
+            painter.add(crate::ui::ripple::hover_light(ui.ctx(), theme, rect.shrink(scale), 19.0 * scale, if pressed { 1.0 } else { 0.8 }));
         }
     } else {
         let radius = 20.0 * scale;

@@ -164,6 +164,36 @@ pub fn control_style(theme: &Theme, prominent: bool, corner_radius: f32) -> Glas
     }
 }
 
+/// Рельеф локальной кнопки: не подмешиваем изображение страницы сквозь диалог или плеер.
+pub(crate) fn relief(ui: &Ui, theme: &Theme, rect: Rect, radius: f32, fill: Color32) {
+    let p = ui.painter();
+    let light = theme.settings.glass_edge_light.clamp(0.0, 2.0);
+    let depth = theme.settings.glass_shadow.clamp(0.0, 2.0);
+    let opacity = fill.a() as f32 / 255.0;
+    let shade = |a: f32| Color32::from_black_alpha((a * depth * opacity) as u8);
+    if depth > 0.0 {
+        p.add(
+            egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: shade(if theme.palette.dark { 56.0 } else { 28.0 }) }
+                .as_shape(rect, radius),
+        );
+    }
+    p.rect_filled(rect, radius, fill);
+    let rim = |a: f32| Color32::from_white_alpha((a * light * opacity) as u8);
+    p.rect_stroke(rect, radius, egui::Stroke::new(0.85, rim(47.0)), egui::StrokeKind::Inside);
+    p.with_clip_rect(rect.with_max_y(rect.top() + rect.height() * 0.36).intersect(ui.clip_rect())).rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.15, rim(86.0)),
+        egui::StrokeKind::Inside,
+    );
+    p.with_clip_rect(rect.with_min_y(rect.bottom() - rect.height() * 0.32).intersect(ui.clip_rect())).rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, shade(42.0)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Стеклянная подложка меню и окон: то же стекло с плотной плёнкой. `slot` зарезервирован в слое
 /// до содержимого (`Shape::Noop`), а `rect` известен только после него.
 pub(crate) fn paint_floating(ui: &Ui, theme: &Theme, slot: ShapeIdx, rect: Rect, corner_radius: f32) {
@@ -181,6 +211,21 @@ pub(crate) fn search_surface(ui: &Ui, theme: &Theme, rect: Rect, radius: f32, re
     style.shadow *= reveal;
     style.refraction *= 1.0 - 0.55 * reveal;
     egui_glass::glass_shape(ui, rect, &style)
+}
+
+/// У ручки ползунка два источника: живой фон окна и сама дорожка поверх него.
+pub(crate) fn track_lens(ui: &Ui, theme: &Theme, lens: Rect, track: Rect, colors: (Color32, Color32), amount: f32) {
+    if amount <= 0.001 || !lens.is_positive() || theme.settings.glass_reduce_transparency || !ui.is_rect_visible(lens) {
+        return;
+    }
+    let mut style = material(theme, lens.height() * 0.5);
+    style.edge_width = lens.height() * 0.34;
+    style.refraction = (style.refraction * 0.25).min(lens.height() * 0.32);
+    style.shadow_radius = 9.0;
+    style.shadow_offset = 3.0;
+    style.adaptive_contrast = 0.0;
+    style.tint = with_alpha(theme.palette.surface_container_high, style.tint.a().max(95));
+    ui.painter().add(egui_glass::track_lens_shape(ui, lens, &style, track, colors, amount));
 }
 
 /// Настоящее стекло без фона: преломление и блик у края, но ни плёнки, ни тени. Так выглядят поле поиска и вкладки над
