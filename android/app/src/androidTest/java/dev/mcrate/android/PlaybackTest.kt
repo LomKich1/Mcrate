@@ -36,18 +36,22 @@ class PlaybackTest {
             val future = MediaController.Builder(context, token).setApplicationLooper(context.mainLooper).buildAsync()
             val player = future.get(10, TimeUnit.SECONDS)
             try {
-                await { player.mediaItemCount == 2 }
-                screen.onActivity { player.seekToDefaultPosition(0); player.prepare(); player.play() }
-                await { player.isPlaying && player.currentMediaItemIndex == 0 }
+                // В пакете после ручной проверки могут остаться другие треки. Играем только тестовую пару.
+                val start = app.playlists.value!!.songs.indexOfFirst { it.id == tracks.first().id }
+                check(start >= 0)
+                await { player.mediaItemCount > start + 1 && player.getMediaItemAt(start + 1).mediaId == tracks.last().id }
+                screen.onActivity { player.seekToDefaultPosition(start); player.prepare(); player.play() }
+                await { player.isPlaying && player.currentMediaItemIndex == start }
                 screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
-                await { player.isPlaying && player.currentMediaItemIndex == 1 }
+                await { player.isPlaying && player.currentMediaItemIndex == start + 1 }
                 instrumentation.runOnMainSync { player.pause() }
                 await { !player.isPlaying }
                 val deadline = SystemClock.elapsedRealtime() + 3000
                 while (SystemClock.elapsedRealtime() < deadline) {
                     val persisted = MusicLibrary.open(context.filesDir.path).use {
                         val state = it.playlist()
-                        state.position == 1u && state.tracks == tracks && it.collection().history.take(2) == tracks.reversed()
+                        state.position == (start + 1).toUInt() && state.tracks.drop(start).take(2) == tracks &&
+                            it.collection().history.take(2) == tracks.reversed()
                     }
                     if (persisted) return
                     SystemClock.sleep(50)

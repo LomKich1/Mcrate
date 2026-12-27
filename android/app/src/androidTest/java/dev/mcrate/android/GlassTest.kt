@@ -26,6 +26,35 @@ import org.junit.runner.RunWith
 class GlassTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    /// Контроль между бывшими вершинами 24-угольника: допустим один пиксель сглаживания.
+    @Test
+    fun circleHasNoFlatSides() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        runOnUiThread {
+            activity.setContent {
+                LiveBackdrop(0.dp, content = {
+                    Spacer(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black) })
+                }) {
+                    Glass(Modifier.align(Alignment.Center).size(200.dp).testTag("circle"),
+                        GlassStyle(radius = 100.dp, blur = 0.dp, refraction = 0.dp, edgeLight = 0f,
+                            tint = Color.White, shadow = 0f))
+                }
+            }
+        }
+        val image = onNodeWithTag("circle").captureToImage().toPixelMap()
+        val radius = image.width / 2.0
+        for (i in 0 until 24) {
+            val angle = (i + .5) * Math.PI / 12
+            for (offset in listOf(-1.1, 1.1)) {
+                val x = (radius + (radius + offset) * kotlin.math.cos(angle)).toInt()
+                val y = (radius + (radius + offset) * kotlin.math.sin(angle)).toInt()
+                if (x in 0 until image.width && y in 0 until image.height) {
+                    check((image[x, y].red > .5f) == (offset < 0)) { "Радиус не совпал в точке $x, $y" }
+                }
+            }
+        }
+    }
+
     /// Проверяем результат GPU через PixelCopy, а не просто наличие узла Compose.
     @Test
     fun backdropMovesBlurIsLinearAndTouchLightsTheRim() = with(compose) {
