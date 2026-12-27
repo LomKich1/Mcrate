@@ -1,30 +1,29 @@
 package dev.mcrate.android
 
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Player
+import android.net.Uri
+import androidx.media3.common.*
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.launch
-import uniffi.mcrate_ffi.LocalPlaylist
 
 /** Сессия и аудиофокус принадлежат сервису, а не экрану плеера. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val app get() = application as McrateApplication
+    private val factory by lazy { DefaultMediaSourceFactory(this) }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
+    private var lastRequest = 0L
+    private var recorded = false
 
     override fun onCreate() {
         super.onCreate()
+        lastRequest = app.playlists.value?.request ?: 0L
         player = ExoPlayer.Builder(this)
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
@@ -33,9 +32,21 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player).build()
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (mediaItem == null) return
-                val index = player.currentMediaItemIndex
-                scope.launch { app.select(index) }
+                recorded = false
+                if (mediaItem != null) app.select(player.currentMediaItemIndex)
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (player.isPlaying && !recorded) {
+                    val id = player.currentMediaItem?.mediaId ?: return
+                    recorded = true
+                    app.played(id)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val known = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<StreamFailure>().firstOrNull()
+                app.report(known?.reason ?: "Не удалось воспроизвести трек. Проверьте источник или выберите другой трек.")
             }
         })
         scope.launch {
@@ -44,22 +55,30 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** В первой версии очередь только растёт: добавление файлов не прерывает играющий трек. */
-    private fun updateTimeline(playlist: LocalPlaylist) {
+    /** Добавление документов не сбрасывает текущий трек. Явный выбор запускаем после обновления списка. */
+    private fun updateTimeline(update: QueueUpdate) {
         val count = player.mediaItemCount
-        val added = playlist.tracks.drop(count).map { track ->
-            MediaItem.Builder()
-                .setUri(track.uri)
-                .setMediaId(track.uri)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).build())
-                .build()
+        val added = update.songs.drop(count).map(::source)
+        if (count == 0 && added.isNotEmpty()) {
+            player.setMediaSources(added, update.index, 0L)
+        } else if (added.isNotEmpty()) {
+            player.addMediaSources(added)
         }
-        if (added.isEmpty()) return
-        if (count == 0) {
-            player.setMediaItems(added, playlist.position.toInt(), 0L)
-        } else {
-            player.addMediaItems(added)
+        if (update.request != lastRequest && update.index in update.songs.indices) {
+            lastRequest = update.request
+            player.seekToDefaultPosition(update.index)
+            player.prepare()
+            player.play()
         }
+    }
+
+    private fun source(song: Song): MediaSource {
+        val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+            .setArtworkUri(song.cover?.let(Uri::parse)).build()
+        val local = song.source == "local"
+        val item = MediaItem.Builder().setMediaId(song.id).setMediaMetadata(metadata)
+            .setUri(if (local) song.id.substringAfter(':') else "mcrate://${song.source}/track").build()
+        return if (local) factory.createMediaSource(item) else OnlineSource(item, factory, app::resolve)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session

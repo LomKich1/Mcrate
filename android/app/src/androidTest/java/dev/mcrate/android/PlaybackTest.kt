@@ -13,8 +13,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
-import uniffi.mcrate_ffi.LocalQueue
-import uniffi.mcrate_ffi.LocalTrack
+import uniffi.mcrate_ffi.MusicLibrary
+import uniffi.mcrate_ffi.SongInfo
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -29,7 +29,7 @@ class PlaybackTest {
     fun playsDocumentsAndPersistsAutomaticTransition() {
         check(context.packageName == "dev.mcrate.android.smoke") { "Запускайте через -SmokeTest" }
         val tracks = listOf(silence(context, "one", 2), silence(context, "two", 5))
-        LocalQueue.open(context.filesDir.path).use { queue ->
+        MusicLibrary.open(context.filesDir.path).use { queue ->
             queue.append(tracks)
             queue.select(0u)
             assertEquals(tracks, queue.playlist().tracks)
@@ -48,8 +48,11 @@ class PlaybackTest {
                 await { !player.isPlaying }
                 val deadline = SystemClock.elapsedRealtime() + 3000
                 while (SystemClock.elapsedRealtime() < deadline) {
-                    val state = LocalQueue.open(context.filesDir.path).use { it.playlist() }
-                    if (state.position == 1u && state.tracks == tracks) return
+                    val persisted = MusicLibrary.open(context.filesDir.path).use {
+                        val state = it.playlist()
+                        state.position == 1u && state.tracks == tracks && it.collection().history.take(2) == tracks.reversed()
+                    }
+                    if (persisted) return
                     SystemClock.sleep(50)
                 }
                 error("Переход не сохранился в Rust-очереди")
@@ -71,7 +74,7 @@ class PlaybackTest {
     }
 
     /** WAV PCM, моно, 16 бит. Тест не трогает общую медиатеку и не требует аудиофайлов в Git. */
-    private fun silence(context: Context, name: String, seconds: Int): LocalTrack {
+    private fun silence(context: Context, name: String, seconds: Int): SongInfo {
         val rate = 16000
         val size = rate * 2 * seconds
         val data = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
@@ -82,6 +85,6 @@ class PlaybackTest {
         file.parentFile!!.mkdirs()
         file.writeBytes(data.array())
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixtures", file)
-        return LocalTrack(uri.toString(), name)
+        return SongInfo("local:$uri", name, "", null, seconds * 1000L)
     }
 }

@@ -12,7 +12,7 @@ val generated = layout.buildDirectory.dir("generated/rust")
 
 android {
     namespace = "dev.mcrate.android"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     buildToolsVersion = "37.0.0"
     ndkVersion = ndkRevision
 
@@ -76,14 +76,18 @@ val rustBindings = tasks.register<Exec>("rustBindings") {
 tasks.named("preBuild") { dependsOn(rustBindings) }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.06.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-session:1.11.2")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.2")
     implementation("net.java.dev.jna:jna:5.18.1@aar")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

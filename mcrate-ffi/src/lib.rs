@@ -1,77 +1,105 @@
-//! Мост к общей очереди. Android хранит разрешения на документы и открывает `content://`
-//! через Media3, Rust не пытается превратить эти адреса в пути файловой системы.
+//! Общее хранилище плеера. Kotlin открывает документы, но не формирует пути к файлам данных.
+//! На диск попадают идентификаторы и метаданные, а не временные адреса аудиопотоков.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mcrate_core::queue_persist::{from_saved, to_saved};
-use mcrate_core::{PlayQueue, ProviderKind, QueueStore, Track};
+use mcrate_core::{History, Likes, PlayQueue, ProviderKind, QueueStore, Track};
+use online::{SongInfo, key};
 
 mod online;
 pub use online::OnlineCatalog;
 
 uniffi::setup_scaffolding!();
 
-#[derive(uniffi::Record, Clone, Debug, PartialEq)]
-pub struct LocalTrack {
-    pub uri: String,
-    pub title: String,
-}
-
-impl From<&Track> for LocalTrack {
-    fn from(track: &Track) -> Self {
-        Self { uri: track.id.clone(), title: track.title.clone() }
-    }
-}
-
 #[derive(uniffi::Record)]
-pub struct LocalPlaylist {
-    pub tracks: Vec<LocalTrack>,
+pub struct PlaylistState {
+    pub tracks: Vec<SongInfo>,
     pub position: u32,
 }
 
-/// Media3 получает проекцию порядка Rust. Переходы (включая кнопки гарнитуры)
-/// возвращаются в ядро по индексу, поэтому совпадающие названия не путаются.
+#[derive(uniffi::Record)]
+pub struct CollectionState {
+    pub local: Vec<SongInfo>,
+    pub likes: Vec<SongInfo>,
+    pub history: Vec<SongInfo>,
+}
+
+struct Library {
+    queue: PlayQueue<Track>,
+    likes: Likes,
+    history: History,
+}
+
+/// Media3 получает проекцию порядка Rust, включая совпадающие названия из разных сервисов.
 #[derive(uniffi::Object)]
-pub struct LocalQueue {
-    queue: Mutex<PlayQueue<Track>>,
+pub struct MusicLibrary {
+    state: Mutex<Library>,
     store: QueueStore,
 }
 
-impl LocalQueue {
-    fn lock(&self) -> MutexGuard<'_, PlayQueue<Track>> {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+fn track(info: SongInfo) -> Option<Track> {
+    let (provider, id) = key(&info.id).ok()?;
+    if !matches!(provider, ProviderKind::Local | ProviderKind::SoundCloud | ProviderKind::YoutubeMusic) {
+        return None;
+    }
+    let cover_url =
+        info.cover.filter(|url| if provider == ProviderKind::Local { url.starts_with("file://") } else { url.starts_with("https://") });
+    Some(Track {
+        id: id.into(),
+        provider,
+        title: info.title,
+        artists: (!info.artist.is_empty()).then_some(info.artist).into_iter().collect(),
+        duration_secs: (info.duration_ms / 1000).clamp(0, u32::MAX as i64) as u32,
+        cover_url,
+        ..Track::default()
+    })
+}
+
+impl MusicLibrary {
+    fn lock(&self) -> MutexGuard<'_, Library> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 #[uniffi::export]
-impl LocalQueue {
+impl MusicLibrary {
     #[uniffi::constructor]
     pub fn open(files_dir: String) -> Arc<Self> {
-        let store = QueueStore::new(Some(PathBuf::from(files_dir).join("queue.txt")));
+        let dir = PathBuf::from(files_dir);
+        let store = QueueStore::new(Some(dir.join("queue.txt")));
         let mut queue = PlayQueue::new();
-        if let Some(saved) = store.load()
-            && saved.tracks.iter().all(|t| t.provider == ProviderKind::Local && t.id.starts_with("content://"))
-        {
+        if let Some(saved) = store.load() {
             queue.restore(from_saved(saved));
         }
-        Arc::new(Self { queue: Mutex::new(queue), store })
+        let likes = Likes::open(Some(dir.join("likes.txt")));
+        let history = History::open(Some(dir.join("history.txt")));
+        Arc::new(Self { state: Mutex::new(Library { queue, likes, history }), store })
     }
 
-    pub fn playlist(&self) -> LocalPlaylist {
-        let snap = self.lock().snapshot();
-        let tracks = snap.order.iter().map(|&i| LocalTrack::from(&snap.items[i])).collect();
-        LocalPlaylist { tracks, position: snap.pos as u32 }
+    pub fn playlist(&self) -> PlaylistState {
+        let snap = self.lock().queue.snapshot();
+        let tracks = snap.order.iter().map(|&i| SongInfo::from(&snap.items[i])).collect();
+        PlaylistState { tracks, position: snap.pos as u32 }
     }
 
-    /// Вызывается только для документов с долговременным разрешением на чтение.
-    pub fn append(&self, tracks: Vec<LocalTrack>) {
-        let mut queue = self.lock();
-        let mut ids: std::collections::HashSet<_> = queue.snapshot().items.into_iter().map(|t| t.id).collect();
+    pub fn collection(&self) -> CollectionState {
+        let state = self.lock();
+        let local = state.queue.snapshot().items.iter().filter(|t| t.provider == ProviderKind::Local).map(SongInfo::from).collect();
+        let likes = state.likes.items().iter().map(SongInfo::from).collect();
+        let history = state.history.items().iter().map(SongInfo::from).collect();
+        CollectionState { local, likes, history }
+    }
+
+    pub fn append(&self, tracks: Vec<SongInfo>) {
+        let mut state = self.lock();
+        let queue = &mut state.queue;
+        let mut ids: std::collections::HashSet<_> = queue.snapshot().items.into_iter().map(|t| (t.provider, t.id)).collect();
         let before = queue.revision();
-        for track in tracks {
-            if track.uri.starts_with("content://") && ids.insert(track.uri.clone()) {
-                queue.push(Track { id: track.uri, title: track.title, ..Track::default() });
+        for item in tracks.into_iter().filter_map(track) {
+            if ids.insert((item.provider, item.id.clone())) {
+                queue.push(item);
             }
         }
         if queue.revision() != before {
@@ -80,7 +108,8 @@ impl LocalQueue {
     }
 
     pub fn select(&self, position: u32) {
-        let mut queue = self.lock();
+        let mut state = self.lock();
+        let queue = &mut state.queue;
         let position = position as usize;
         if position < queue.len() && position != queue.index() {
             let mut snap = queue.snapshot();
@@ -89,27 +118,59 @@ impl LocalQueue {
             self.store.save(&to_saved(queue.snapshot()));
         }
     }
+
+    pub fn toggle_like(&self, song: SongInfo) {
+        if let Some(track) = track(song) {
+            self.lock().likes.toggle(&track);
+        }
+    }
+
+    /// Вызывается после начала звука, а не при выборе трека или восстановлении очереди.
+    pub fn played(&self, media_id: String) {
+        let mut state = self.lock();
+        if let Some(item) = state.queue.current().filter(|t| SongInfo::from(*t).id == media_id).cloned() {
+            state.history.push(item);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn song(id: &str) -> SongInfo {
+        SongInfo {
+            id: id.into(), title: "Один\tзаголовок".into(), artist: "Исполнитель".into(), cover: None, duration_ms: 123000
+        }
+    }
+
     #[test]
-    fn documents_keep_order_and_position_across_restart() {
+    fn documents_and_online_tracks_survive_restart_without_duplicates() {
         let dir = std::env::temp_dir().join(format!("mcrate-ffi-{}", std::process::id()));
-        let open = || LocalQueue::open(dir.to_string_lossy().into_owned());
-        let queue = open();
-        let track = |uri: &str| LocalTrack { uri: uri.into(), title: "Один\tи тот же заголовок".into() };
-        let a = track("content://music/1");
-        let b = track("content://music/2");
-        queue.append(vec![a.clone(), track("file:///not-a-document"), b.clone(), a.clone()]);
-        queue.select(1);
-        queue.select(99);
-        let state = open().playlist();
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let library = open();
+        let a = song("local:content://music/1");
+        let b = song("soundcloud:123");
+        let c = song("youtube-music:123");
+        library.append(vec![a.clone(), song("local:file:///not-a-document"), b.clone(), a.clone(), c.clone()]);
+        library.select(1);
+        library.select(99);
+        library.played(c.id.clone());
+        assert!(library.collection().history.is_empty());
+        library.played(b.id.clone());
+        library.toggle_like(c.clone());
+        let fresh = open();
+        let state = fresh.playlist();
         assert_eq!(state.position, 1);
-        assert_eq!(state.tracks, vec![a, b]);
-        std::fs::remove_file(dir.join("queue.txt")).unwrap();
+        assert_eq!(state.tracks, vec![a.clone(), b.clone(), c.clone()]);
+        assert_eq!(fresh.collection().local, vec![a]);
+        assert_eq!(fresh.collection().history, vec![b]);
+        assert_eq!(fresh.collection().likes, vec![c.clone()]);
+        fresh.toggle_like(c);
+        assert!(open().collection().likes.is_empty());
+        for file in ["queue.txt", "history.txt", "likes.txt"] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
         std::fs::remove_dir(dir).unwrap();
     }
 }

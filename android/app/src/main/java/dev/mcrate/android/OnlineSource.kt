@@ -17,6 +17,8 @@ import uniffi.mcrate_ffi.AudioLocation
 import uniffi.mcrate_ffi.CatalogException
 import java.io.IOException
 
+internal class StreamFailure(val reason: String) : IOException(reason)
+
 /** Media3 готовит источник перед воспроизведением, а не во время поиска. Подписанная ссылка
  * остаётся внутри дочернего источника: в сессию и сохранённую очередь передаём только стабильный id. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -43,7 +45,7 @@ internal class OnlineSource(
                 child = source
                 prepareChildSource(Unit, source)
             } catch (error: CatalogException) {
-                failure = IOException(error.userMessage())
+                failure = StreamFailure(error.userMessage())
             }
         }
     }
