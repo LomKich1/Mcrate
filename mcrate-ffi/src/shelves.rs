@@ -69,10 +69,9 @@ pub struct Shelf {
 }
 
 /// Не смешиваем одноимённые релизы разных авторов и не считаем трек дважды из-за лайка.
-pub(super) fn grouped(state: &Library, library: &[Track]) -> (Vec<Shelf>, Vec<Shelf>) {
+pub(super) fn albums(state: &Library, library: &[Track]) -> Vec<Shelf> {
     use std::collections::{BTreeMap, HashSet};
     let mut albums: BTreeMap<(String, String), Shelf> = BTreeMap::new();
-    let mut artists: BTreeMap<String, Shelf> = BTreeMap::new();
     let mut seen = HashSet::new();
     let pool = library
         .iter()
@@ -86,14 +85,11 @@ pub(super) fn grouped(state: &Library, library: &[Track]) -> (Vec<Shelf>, Vec<Sh
         }
         let song = SongInfo::from(item);
         let artist = song.artist.trim().to_lowercase();
-        if !artist.is_empty() {
-            artists.entry(artist.clone()).or_insert_with(|| Shelf { title: song.artist.clone(), tracks: vec![] }).tracks.push(song.clone());
-        }
         if let Some(title) = song.album.clone() {
             albums.entry((title.trim().to_lowercase(), artist)).or_insert_with(|| Shelf { title, tracks: vec![] }).tracks.push(song);
         }
     }
-    (albums.into_values().collect(), artists.into_values().collect())
+    albums.into_values().collect()
 }
 
 pub(super) fn build(state: &Library, library: &[Track]) -> (Vec<Shelf>, Vec<Shelf>) {

@@ -120,7 +120,7 @@ private fun RingButton(player: Player, state: Playback) {
 }
 
 @Composable
-internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, close: () -> Unit) {
+internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, artist: (Song) -> Unit = {}, close: () -> Unit) {
     Surface(Modifier.fillMaxSize().testTag("fullPlayer").semantics { dismiss { close(); true } }
         .nestedScroll(motion.scroll).pullPlayer(motion).graphicsLayer {
             val p = motion.progress
@@ -131,7 +131,7 @@ internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, c
             Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.padding(vertical = 14.dp).size(38.dp, 4.dp)
                     .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
-                PlayerBody(music, player)
+                PlayerBody(music, player) { song -> artist(song); close() }
             }
         }
     }
@@ -139,7 +139,7 @@ internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, c
 
 /// При повороте обложка и управление располагаются рядом; крупный шрифт не отрезает кнопки.
 @Composable
-private fun PlayerBody(music: Music, player: Player) {
+private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
     var lyrics by rememberSaveable { mutableStateOf(false) }
     val scale by animateFloatAsState(if (music.playback.active || LocalReduceMotion.current) 1f else .91f, label = "Винил")
     BoxWithConstraints(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().padding(horizontal = Metrics.gutter)) {
@@ -148,24 +148,44 @@ private fun PlayerBody(music: Music, player: Player) {
             else minOf(maxWidth, maxHeight * .54f, 420.dp)
         val artwork: @Composable () -> Unit = {
             val song = music.current
-            if (lyrics && song != null) LyricsPane(music.app, song, player, Modifier.size(side.coerceAtLeast(0.dp)))
-            else PlayerCover(music, Modifier.size(side.coerceAtLeast(0.dp)).graphicsLayer { scaleX = scale; scaleY = scale },
-                if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
+            ArtworkTransition(lyrics && song != null, Modifier.size(side.coerceAtLeast(0.dp)), cover = {
+                PlayerCover(music, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale },
+                    if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
+            }) {
+                if (song != null) LyricsPane(music.app, song, player, Modifier.fillMaxSize())
+            }
         }
         if (landscape) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gutter)) {
                 artwork()
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player, lyrics) { lyrics = !lyrics } }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player, lyrics, artist) { lyrics = !lyrics } }
             }
         } else {
             Column(Modifier.widthIn(max = Metrics.playerWidth).align(Alignment.Center).fillMaxSize()
                 .verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly) {
                 artwork()
-                PlayerControls(music, player, lyrics) { lyrics = !lyrics }
+                PlayerControls(music, player, lyrics, artist) { lyrics = !lyrics }
             }
         }
+    }
+}
+
+/// Обе стороны используют один ход: повторное нажатие разворачивает переход с текущего кадра.
+@Composable
+internal fun ArtworkTransition(showText: Boolean, modifier: Modifier, cover: @Composable () -> Unit, text: @Composable () -> Unit) {
+    val progress by animateFloatAsState(if (showText) 1f else 0f,
+        if (LocalReduceMotion.current) snap() else tween(440, easing = CubicBezierEasing(.3f, .05f, .25f, 1f)),
+        label = "Обложка и текст")
+    Box(modifier.clip(androidx.compose.ui.graphics.RectangleShape)) {
+        if (progress < 1f) Box(Modifier.fillMaxSize().graphicsLayer {
+            translationY = -size.height * .20f * progress
+            alpha = (1f - progress / .80f).coerceIn(0f, 1f)
+        }.testTag("playerArtwork")) { cover() }
+        if (showText || progress > 0f) Box(Modifier.fillMaxSize().graphicsLayer {
+            alpha = ((progress - .24f) / .76f).coerceIn(0f, 1f)
+        }.testTag("playerLyrics")) { text() }
     }
 }
 
@@ -175,8 +195,8 @@ private fun Modifier.playerLineHeight(style: TextStyle) =
     height(with(LocalDensity.current) { style.lineHeight.toDp() })
 
 @Composable
-private fun PlayerMetadataLine(text: String, style: TextStyle, color: Color) {
-    Box(Modifier.fillMaxWidth().playerLineHeight(style), contentAlignment = Alignment.CenterStart) {
+private fun PlayerMetadataLine(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().playerLineHeight(style), contentAlignment = Alignment.CenterStart) {
         if (text.isNotBlank()) key(text) {
             val motion = if (LocalReduceMotion.current) Modifier else Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, repeatDelayMillis = 1800, velocity = 22.dp)
             // Обрезаем только при отрисовке: TalkBack получает строку целиком.
@@ -187,7 +207,7 @@ private fun PlayerMetadataLine(text: String, style: TextStyle, color: Color) {
 }
 
 @Composable
-private fun PlayerTitle(music: Music, modifier: Modifier) {
+private fun PlayerTitle(music: Music, modifier: Modifier, openArtist: (Song) -> Unit) {
     val metadata = music.playback.item?.mediaMetadata
     val artist = when {
         music.playback.error -> "Не удалось открыть трек"
@@ -199,16 +219,20 @@ private fun PlayerTitle(music: Music, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     Column(modifier.heightIn(min = Metrics.touch)) {
         PlayerMetadataLine(title.ifBlank { "Без названия" }, type.headlineSmall.copy(fontWeight = FontWeight.Bold), colors.onSurface)
-        PlayerMetadataLine(artist, type.bodyLarge, colors.onSurfaceVariant)
+        val song = music.current
+        val action = if (song != null && song.artist.isNotBlank() && !music.playback.error && !music.playback.buffering)
+            Modifier.testTag("playerArtist").clickable(interactionSource = null, indication = null,
+                onClickLabel = "К исполнителю") { openArtist(song) } else Modifier
+        PlayerMetadataLine(artist, type.bodyLarge, colors.onSurfaceVariant, action)
     }
 }
 
 @Composable
-private fun PlayerControls(music: Music, player: Player, lyrics: Boolean, toggleText: () -> Unit) {
+private fun PlayerControls(music: Music, player: Player, lyrics: Boolean, artist: (Song) -> Unit, toggleText: () -> Unit) {
     val state = music.playback
     Column(Modifier.fillMaxWidth().padding(vertical = Metrics.gap), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PlayerTitle(music, Modifier.weight(1f))
+            PlayerTitle(music, Modifier.weight(1f), artist)
             music.current?.let { song ->
                 if (state.error && song.source != "local") OpenService(song)
                 PlayerTextToggle(lyrics, toggleText)

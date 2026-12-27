@@ -16,7 +16,7 @@ import uniffi.mcrate_ffi.CatalogException
 import uniffi.mcrate_ffi.CloudList
 import uniffi.mcrate_ffi.CloudProfile
 
-internal enum class CloudKind { Likes, Lists, Following, Playlist, Artist }
+internal enum class CloudKind { Likes, Lists, Following, Playlist }
 internal data class CloudPage(val owner: String, val kind: CloudKind, override val title: String, val id: String = "") : Destination
 
 /// Данные аккаунта не объединяем с локальными плейлистами и лайками: у них разные владельцы.
@@ -40,7 +40,6 @@ private suspend fun McrateApplication.contents(page: CloudPage) = try {
         CloudKind.Lists -> CloudContents(lists = cloudLists())
         CloudKind.Following -> CloudContents(artists = cloudFollowing())
         CloudKind.Playlist -> CloudContents(tracks = cloudPlaylist(page.id))
-        CloudKind.Artist -> CloudContents(tracks = artistTracks(page.id))
     }
 } catch (e: AccountException) {
     CloudContents(error = e.description())
@@ -80,7 +79,7 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
             CloudRow(list.cover, list.title, "Треков: ${list.count}") { open(CloudPage(page.owner, CloudKind.Playlist, list.title, list.id)) }
         }
         items(data.artists, key = { it.id }) { user ->
-            CloudRow(user.avatar, user.name, "Популярные треки") { open(CloudPage(page.owner, CloudKind.Artist, user.name, user.id)) }
+            CloudRow(user.avatar, user.name, "Исполнитель") { open(ArtistPage(user.name, "soundcloud", user.id)) }
         }
         trackList(music, data.tracks, "soundcloud:${page.kind}:${page.id}")
     }

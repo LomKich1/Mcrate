@@ -193,11 +193,6 @@ impl OnlineCatalog {
         library.lock().recommendations.apply(result)
     }
 
-    pub fn artist_tracks(&self, id: String) -> Result<Vec<SongInfo>, CatalogError> {
-        let songs = self.runtime.block_on(self.soundcloud.artist_top_tracks(&id))?;
-        Ok(songs.iter().map(SongInfo::from).collect())
-    }
-
     /// В метаданные не попадают ни подпись ссылки, ни промежуточное имя файла.
     pub fn download_original(&self, media_id: String, destination: String) -> Result<(), CatalogError> {
         let (provider, id) = key(&media_id)?;

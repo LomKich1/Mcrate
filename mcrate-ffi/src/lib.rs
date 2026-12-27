@@ -10,6 +10,7 @@ use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, Downloads, History, Likes, Pla
 use online::{SongInfo, key};
 
 mod account;
+mod artist;
 mod lyrics;
 mod online;
 mod shelves;
@@ -33,7 +34,6 @@ pub struct CollectionState {
     pub playlists: Vec<UserPlaylist>,
     pub downloads: Vec<SongInfo>,
     pub albums: Vec<shelves::Shelf>,
-    pub artists: Vec<shelves::Shelf>,
 }
 
 #[derive(uniffi::Record)]
@@ -158,8 +158,8 @@ impl MusicLibrary {
             .map(|p| UserPlaylist { id: p.id, name: p.name.clone(), songs: p.tracks.iter().map(SongInfo::from).collect() })
             .collect();
         let downloads = state.downloads.items().iter().map(SongInfo::from).collect();
-        let (albums, artists) = shelves::grouped(&state, &documents);
-        CollectionState { local, likes, history, mixes, picks, playlists, downloads, albums, artists }
+        let albums = shelves::albums(&state, &documents);
+        CollectionState { local, likes, history, mixes, picks, playlists, downloads, albums }
     }
 
     pub fn drop_tracks(&self, day: i64, weekly: bool, preview: bool) -> Vec<SongInfo> {
@@ -290,12 +290,39 @@ mod tests {
         let fresh = open();
         let data = fresh.collection();
         assert_eq!(data.albums[0].tracks, vec![item.clone()]);
-        assert_eq!(data.artists[0].tracks.len(), 1);
+        let artist = fresh.known_artist("soundcloud".into(), item.artist.clone(), item.artist_id.clone(), vec![]).unwrap();
+        assert_eq!(artist.tracks, vec![item.clone()]);
         let id = data.playlists[0].id;
         assert!(fresh.rename_playlist(id, "Микс".into()));
         assert!(fresh.change_playlist(id, item.clone(), false));
         assert!(fresh.delete_playlist(id));
         assert_eq!(open().collection().downloads, vec![item]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn artist_uses_play_counts_keeps_collections_separate_and_groups_album_tags() {
+        let dir = std::env::temp_dir().join(format!("mcrate-artist-{}", std::process::id()));
+        let library = MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let make = |id: &str, owner: &str| {
+            let mut t = song(id);
+            t.artist_id = Some(owner.into());
+            t.album = Some("Альбом".into());
+            t
+        };
+        let a = make("soundcloud:1", "12");
+        let b = make("soundcloud:2", "12");
+        library.play_list(vec![a.clone(), b.clone()], 1);
+        library.played(b.id.clone(), 1);
+        library.played(b.id.clone(), 2);
+        library.select(0);
+        library.played(a.id.clone(), 2);
+        let context = vec![a.clone(), make("soundcloud:3", "34"), make("youtube-music:4", "12")];
+        let artist = library.known_artist("soundcloud".into(), a.artist.clone(), a.artist_id.clone(), context).unwrap();
+        assert_eq!(artist.popular, [b.clone(), a.clone()]);
+        assert_eq!(artist.tracks, [a, b]);
+        assert_eq!(artist.albums.len(), 1);
+        assert_eq!(artist.albums[0].tracks, artist.tracks);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -15,7 +15,7 @@ internal data class Mix(val title: String, val songs: List<Song>, val id: ULong?
 internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
     val picks: List<Mix> = emptyList(), val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
-    val artists: List<Mix> = emptyList(), val downloaded: List<Song> = emptyList(),
+    val downloaded: List<Song> = emptyList(),
 )
 
 internal data class QueueUpdate(val songs: List<Song>, val index: Int, val request: Long)
@@ -58,7 +58,15 @@ class McrateApplication : Application() {
     internal suspend fun lyrics(song: Song) = withContext(Dispatchers.IO) { catalog.songText(song.info()) }
 
     internal fun searchTracks(query: String, source: String) = searchCoordinator.searchTracks(query, source)
-    internal suspend fun artistTracks(id: String) = withContext(searches) { catalog.artistTracks(id).map { it.song() } }
+    internal suspend fun knownArtist(artist: ArtistPage) = withContext(Dispatchers.Default) {
+        val context = listOfNotNull(artist.seed) + search.value.tracks
+        store.knownArtist(artist.source.providerKey(), artist.title, artist.id, context.map { it.info() })
+    }
+    internal suspend fun artistTracks(id: String, popular: Boolean) = withContext(Dispatchers.IO) {
+        catalog.artistTracks(id, popular).map { it.song() }
+    }
+    internal suspend fun artistReleases(id: String) = withContext(Dispatchers.IO) { catalog.artistReleases(id) }
+    internal suspend fun releaseTracks(id: String) = withContext(Dispatchers.IO) { catalog.releaseTracks(id).map { it.song() } }
 
     internal fun createPlaylist(name: String, song: Song?) = modify { createPlaylist(name, song?.info()) }
     internal fun deletePlaylist(id: ULong) = modify { deletePlaylist(id) }
@@ -78,7 +86,6 @@ class McrateApplication : Application() {
             data.mixes.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
             data.playlists.map { p -> Mix(p.name, p.songs.map { it.song() }, p.id) },
             data.albums.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
-            data.artists.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
             data.downloads.map { it.song() }.filter { offlineFile(it.id) != null })
     }
 

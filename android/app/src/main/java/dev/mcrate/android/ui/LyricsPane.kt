@@ -1,5 +1,6 @@
 package dev.mcrate.android
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyLayoutScrollScope
@@ -45,10 +46,9 @@ internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modi
             error = "Не удалось загрузить текст"
         } finally { loading = false }
     }
-    Box(modifier, contentAlignment = Alignment.Center) {
+    LyricsReveal(loading, modifier) {
         val data = result
         when {
-            loading -> CircularProgressIndicator()
             data?.instrumental == true -> Text("Инструментальная композиция")
             data == null || data.lines.isEmpty() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(error ?: "Текст не найден")
@@ -56,6 +56,16 @@ internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modi
             }
             data.lines.first().timeMs < 0 -> PlainLyrics(data)
             else -> LyricLines(data, player)
+        }
+    }
+}
+
+/// Ответ может прийти уже после ухода обложки. Тогда плавно заменяем индикатор самим текстом.
+@Composable
+internal fun LyricsReveal(loading: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    Crossfade(loading, modifier, animationSpec = if (LocalReduceMotion.current) snap() else tween(260), label = "Загрузка текста") { pending ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (pending) CircularProgressIndicator() else content()
         }
     }
 }

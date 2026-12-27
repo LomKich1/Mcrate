@@ -1,0 +1,165 @@
+package dev.mcrate.android
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.mcrate_ffi.ArtistRelease
+
+@RunWith(AndroidJUnit4::class)
+class ArtistTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private val songs = List(6) { Song("local:content://artist-test/$it", "Песня $it", "Тестовый автор", null, 5000, "Релиз $it") }
+
+    @Test
+    fun previewsOpenFullListsAndPreserveScroll() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val app = activity.application as McrateApplication
+        val music = Music(app, LibraryState(), Playback(), null, emptySet())
+        val albums = songs.map { ArtistRelease(null, it.album!!, null, false, 1u, listOf(it.info())) }
+        val top = songs.map { it.copy(title = "Топ ${it.title}") }
+        val glass = mutableStateOf(false)
+        runOnUiThread {
+            activity.setContent {
+                CompositionLocalProvider(LocalGlass provides glass.value) {
+                    BrowseStack(music, {}, {}, rememberPagerState { 3 }, 100.dp, true, remember { BrowseNavigator() }, dock = {}) { actions, padding ->
+                        LazyColumn(Modifier.fillMaxSize().testTag("preview"), contentPadding = padding) {
+                            artistSections(music, ArtistSection(top), ArtistSection(albums), ArtistSection(songs), actions.open)
+                        }
+                    }
+                }
+            }
+        }
+        for (mode in listOf(false, true)) {
+            runOnIdle { glass.value = mode }
+            val sections = listOf("Популярные треки" to "Топ Песня", "Альбомы" to "Релиз", "Все треки" to "Песня")
+            for ((title, name) in sections) {
+                val button = onNodeWithTag("all:$title")
+                onNodeWithTag("preview").performScrollToNode(hasTestTag("all:$title"))
+                onNodeWithTag("preview").performScrollToNode(hasText("$name 2"))
+                onNodeWithText("$name 3").assertDoesNotExist()
+                button.performScrollTo()
+                val position = button.fetchSemanticsNode().boundsInRoot.top
+                button.performClick()
+                onNode(hasScrollToIndexAction()).performScrollToNode(hasText("$name 5"))
+                onNodeWithText("$name 5").assertIsDisplayed()
+                if (name == "Релиз") {
+                    onNodeWithText("Релиз 5").performClick()
+                    onNodeWithText("Песня 5").assertIsDisplayed()
+                    onNodeWithContentDescription("Назад").performClick()
+                }
+                onNodeWithContentDescription("Назад").performClick()
+                check(kotlin.math.abs(button.fetchSemanticsNode().boundsInRoot.top - position) < 2f)
+            }
+        }
+    }
+
+    @Test
+    fun artistTapOpensAboveNestedPage() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val player = runOnUiThread { ExoPlayer.Builder(activity).build() }
+        val app = activity.application as McrateApplication
+        val music = Music(app, LibraryState(likes = songs), Playback(), songs.first(), emptySet())
+        val visible = mutableStateOf(false)
+        try {
+            runOnUiThread {
+                activity.setContent {
+                    val navigator = remember { BrowseNavigator() }
+                    Box {
+                        BrowseStack(music, {}, {}, rememberPagerState { 3 }, 100.dp, !visible.value, navigator, dock = {}) { actions, padding ->
+                            CollectionPage(music, androidx.compose.foundation.lazy.rememberLazyListState(), padding, actions)
+                        }
+                        if (visible.value) PlayerOverlay(rememberPlayerMotion(true) {}, music, player, navigator::artist) { visible.value = false }
+                    }
+                }
+            }
+            onNodeWithText("Исполнители").assertDoesNotExist()
+            onNodeWithText("Любимые").performClick()
+            onNodeWithText("Песня 1").assertIsDisplayed()
+            runOnIdle { visible.value = true }
+            onNodeWithTag("playerArtist").performClick()
+            onNodeWithTag("fullPlayer").assertDoesNotExist()
+            waitUntil(5000) { onAllNodesWithTag("artistPage").fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithText("Популярные треки").assertIsDisplayed()
+            onNodeWithText("Релиз 0").assertIsDisplayed()
+            onNodeWithText("Все треки").assertIsDisplayed()
+            onNodeWithContentDescription("Назад").performClick()
+            onNodeWithText("Песня 1").assertIsDisplayed()
+        } finally { runOnUiThread { activity.setContent {}; player.release() } }
+        Unit
+    }
+
+    @Test
+    fun lyricsAlsoFadeInAfterSlowResponse() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val loading = mutableStateOf(true)
+        runOnUiThread {
+            activity.setContent {
+                LyricsReveal(loading.value, Modifier.size(200.dp).background(Color.Black).testTag("late")) {
+                    Box(Modifier.fillMaxSize().background(Color.White))
+                }
+            }
+        }
+        fun brightness() = onNodeWithTag("late").captureToImage().toPixelMap()[30, 30].red
+        check(brightness() < .05f)
+        mainClock.autoAdvance = false
+        try {
+            runOnUiThread { loading.value = false }
+            mainClock.advanceTimeBy(128)
+            check(brightness() in .05f.. .95f)
+            mainClock.advanceTimeBy(320)
+            check(brightness() > .95f)
+        } finally { mainClock.autoAdvance = true }
+    }
+
+    @Test
+    fun artworkMovesUpAndFadesWhileTextAppears() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val show = mutableStateOf(false)
+        val reduce = mutableStateOf(false)
+        runOnUiThread {
+            activity.setContent {
+                CompositionLocalProvider(LocalReduceMotion provides reduce.value) {
+                    ArtworkTransition(show.value, Modifier.size(200.dp).background(Color.Black).testTag("frame"),
+                        { Box(Modifier.fillMaxSize().background(Color.Red)) }, { Box(Modifier.fillMaxSize().background(Color.Blue)) })
+                }
+            }
+        }
+        fun frame() = onNodeWithTag("frame").captureToImage().toPixelMap()
+        check(frame()[30, 30].red > .95f)
+        mainClock.autoAdvance = false
+        try {
+            runOnUiThread { show.value = true }
+            mainClock.advanceTimeBy(176)
+            val middle = frame()
+            val color = middle[30, 30]
+            check(color.red in .02f.. .92f && color.blue in .02f.. .92f) { "$color" }
+            check(middle[30, middle.height - 5].red < .02f)
+            mainClock.advanceTimeBy(500)
+            onNodeWithTag("playerArtwork").assertDoesNotExist()
+            check(frame()[30, 30].blue > .95f)
+            runOnUiThread { show.value = false }
+            mainClock.advanceTimeBy(176)
+            check(frame()[30, 30].red in .02f.. .92f)
+            mainClock.advanceTimeBy(500)
+            onNodeWithTag("playerLyrics").assertDoesNotExist()
+            runOnUiThread { reduce.value = true; show.value = true }
+            mainClock.advanceTimeBy(64)
+            check(frame()[30, 30].blue > .95f)
+        } finally { mainClock.autoAdvance = true }
+    }
+}

@@ -22,11 +22,27 @@ internal sealed interface Destination {
     }
 }
 
+/// Плеер расположен над всеми страницами. Переход из него продолжает именно верхний уровень стека.
+internal class BrowseNavigator {
+    private val levels = mutableListOf<State<(Destination) -> Unit>>()
+
+    @Composable
+    fun Register(open: (Destination) -> Unit) {
+        val latest = rememberUpdatedState(open)
+        DisposableEffect(this) {
+            levels.add(latest)
+            onDispose { levels.remove(latest) }
+        }
+    }
+
+    fun artist(song: Song) { levels.lastOrNull()?.value?.invoke(ArtistPage(song)) }
+}
+
 /// Каждый уровень оставляет на месте свою страницу и её позицию прокрутки.
 @Composable
 internal fun BrowseStack(
     music: Music, add: () -> Unit, settings: () -> Unit, pager: PagerState, bottom: Dp,
-    backEnabled: Boolean, route: Destination? = null, back: (() -> Unit)? = null,
+    backEnabled: Boolean, navigator: BrowseNavigator, route: Destination? = null, back: (() -> Unit)? = null,
     dock: @Composable BoxScope.(Boolean) -> Unit,
     root: @Composable (PageActions, PaddingValues) -> Unit,
 ) {
@@ -34,15 +50,16 @@ internal fun BrowseStack(
     SettingsPush<Destination>(parallax = false, backEnabled = backEnabled, underlay = { push ->
         val actions = PageActions(add, settings) { next ->
             focus.clearFocus()
-            if (next != route) push(next)
+            if (next != route && !(next is ArtistPage && route is ArtistPage && route.sameArtist(next))) push(next)
         }
+        navigator.Register(actions.open)
         val tab = Tab.entries[pager.currentPage]
         val brand = route == null && tab == Tab.Home
         val title = route?.title ?: if (brand) "Mcrate" else tab.title
         val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + Metrics.touch + Metrics.gap * 2
         val padding = PaddingValues(top = top, bottom = if (route == null) bottom else (bottom - navHeight).coerceAtLeast(Metrics.gutter))
         Backdrop(content = {
-            val openDetail: (Detail?) -> Unit = { if (it != null) actions.open(it) else back?.invoke() }
+            val openDetail: (Destination?) -> Unit = { if (it != null) actions.open(it) else back?.invoke() }
             CompositionLocalProvider(LocalDetail provides openDetail) {
                 Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
                     contentAlignment = Alignment.TopCenter) {
@@ -51,6 +68,8 @@ internal fun BrowseStack(
                             null -> root(actions, padding)
                             is Destination.Category -> CollectionPage(music, rememberLazyListState(), padding, actions, route.kind)
                             is Detail -> DetailPage(music, route, padding)
+                            is ArtistPage -> ArtistOverview(music, route, padding, actions.open)
+                            is ArtistAlbums -> ArtistAlbumList(route, padding, actions.open)
                             is CloudPage -> CloudLibrary(music, route, padding, actions.open, back)
                             else -> DiscoveryPage(music, route, padding)
                         }
@@ -68,5 +87,5 @@ internal fun BrowseStack(
             }
             dock(route == null)
         }
-    }) { next, close -> BrowseStack(music, add, settings, pager, bottom, backEnabled, next, close, dock, root) }
+    }) { next, close -> BrowseStack(music, add, settings, pager, bottom, backEnabled, navigator, next, close, dock, root) }
 }

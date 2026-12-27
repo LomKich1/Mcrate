@@ -57,6 +57,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
     }
     McrateTheme { openTheme ->
         val navigate = rememberNavigation(pager)
+        val navigator = remember { BrowseNavigator() }
         val connected = player != null && music.playback.item != null
         val showPlayer = expanded && connected
         val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -65,7 +66,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
         val dockVisible = !keyboard && (motion.progress < 1f || (!showPlayer && motion.dragging))
         Box(Modifier.fillMaxSize()) {
             BrowseStack(music, onAdd, openTheme, pager, if (keyboard) Metrics.gutter else dockClearance(connected),
-                backEnabled = !showPlayer,
+                backEnabled = !showPlayer, navigator = navigator,
                 dock = { root ->
                     if (dockVisible) Dock(pager, navigate, motion, root) {
                         if (connected) MiniPlayer(motion, music, player) { expanded = true }
@@ -87,7 +88,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
             // Пока он сверху, они отключены независимо от порядка регистрации.
             BackHandler(showPlayer) { expanded = false }
             if (connected && (motion.progress > 0f || showPlayer)) {
-                PlayerOverlay(motion, music, player) { expanded = false }
+                PlayerOverlay(motion, music, player, navigator::artist) { expanded = false }
             }
             val clearance = if (showPlayer || keyboard) Metrics.inset else dockClearance(connected)
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = clearance))

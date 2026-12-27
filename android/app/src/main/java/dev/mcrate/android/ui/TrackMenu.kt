@@ -71,8 +71,7 @@ private fun TrackActions(music: Music, song: Song, playlist: ULong?, close: () -
         }
     }
     if (song.artist.isNotBlank()) MenuItem(Icons.Rounded.Person, "К исполнителю") {
-        val tracks = music.library.artists.firstOrNull { it.title == song.artist }?.songs.orEmpty()
-        open(Detail(CollectionKind.Artists, Mix(song.artist, listOf(song) + tracks))); close()
+        open(ArtistPage(song)); close()
     }
     song.album?.let { album ->
         MenuItem(Icons.Rounded.Album, "К альбому · $album") {

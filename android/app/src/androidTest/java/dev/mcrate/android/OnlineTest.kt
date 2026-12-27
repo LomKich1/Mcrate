@@ -41,6 +41,33 @@ class OnlineTest {
         assertEquals(after.size, after.distinctBy { it.id }.size)
     }
 
+    /// Проверяем только публичные метаданные каталога. Потоки аудио не открываются.
+    @Test
+    fun artistCatalogMetadata() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("artist") == "true")
+        check(context.packageName == "dev.mcrate.android.smoke")
+        instrumentation.runOnMainSync { app.searchTracks("NCS", "soundcloud") }
+        waitFor("Таймаут поиска исполнителя") { !app.search.value.loading }
+        val ids = app.search.value.tracks.filter { it.source == "soundcloud" }.mapNotNull { it.artistId }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+        check(ids.isNotEmpty())
+        kotlinx.coroutines.runBlocking {
+            for (id in ids.take(4)) {
+                val releases = app.artistReleases(id)
+                println("Релизов в каталоге: ${releases.size}")
+                val release = releases.filter { it.count in 1u..50u }.maxByOrNull { it.count } ?: continue
+                val popular = app.artistTracks(id, true)
+                val tracks = app.artistTracks(id, false)
+                val album = app.releaseTracks(checkNotNull(release.id))
+                println("Популярные: ${popular.size}, релизы: ${releases.size}, все: ${tracks.size}, в релизе: ${album.size}")
+                check(popular.isNotEmpty() && tracks.isNotEmpty() && album.isNotEmpty())
+                check(tracks.distinctBy { it.id }.size == tracks.size)
+                return@runBlocking
+            }
+            error("Нет исполнителя с релизами среди первых четырёх результатов")
+        }
+    }
+
     @Test
     fun catalogToMutedPlayer() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")

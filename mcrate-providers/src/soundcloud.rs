@@ -750,11 +750,11 @@ impl MusicProvider for SoundCloudProvider {
     async fn artist_playlists(&self, artist_id: &str) -> ProviderResult<Vec<PlaylistInfo>> {
         let id = numeric_id(artist_id)?;
         // Альбомы и обычные плейлисты лежат в разных списках; если один не ответил, показываем хотя бы другой.
-        let albums = self.get_page(&self.api(&format!("/users/{id}/albums")), &[("limit", "50")]).await;
-        let sets = self.get_page(&self.api(&format!("/users/{id}/playlists_without_albums")), &[("limit", "50")]).await;
+        let albums = self.get_pages(&format!("/users/{id}/albums")).await;
+        let sets = self.get_pages(&format!("/users/{id}/playlists_without_albums")).await;
         let (albums, sets) = match (albums, sets) {
             (Err(e), Err(_)) => return Err(e),
-            (a, s) => (a.map(|p| p.0).unwrap_or_default(), s.map(|p| p.0).unwrap_or_default()),
+            (a, s) => (a.unwrap_or_default(), s.unwrap_or_default()),
         };
         let mut out: Vec<PlaylistInfo> = Vec::new();
         for (items, kind) in [(&albums, AlbumKind::Album), (&sets, AlbumKind::Playlist)] {
@@ -789,7 +789,7 @@ impl MusicProvider for SoundCloudProvider {
 
     async fn artist_top_tracks(&self, artist_id: &str) -> ProviderResult<Vec<Track>> {
         let id = numeric_id(artist_id)?;
-        let (items, _) = self.get_page(&self.api(&format!("/users/{id}/toptracks")), &[("limit", "20")]).await?;
+        let items = self.get_pages(&format!("/users/{id}/toptracks")).await?;
         Ok(self.collect_tracks(&items))
     }
 
@@ -1743,6 +1743,15 @@ mod tests {
         assert!(second.contains(&format!("client_id={}", "a".repeat(32))));
         // Треки из каталога можно воспроизводить: данные о потоках запомнены.
         assert!(p.cache.lock().unwrap().get("3").is_some());
+    }
+
+    #[tokio::test]
+    async fn top_tracks_preserve_ranking_across_pages() {
+        let song = |id| track_json(id, "2020-01-01T00:00:00Z");
+        let (next, _) = serve(vec![json!({ "collection": [song(2), song(1)] }).to_string()]);
+        let page = json!({ "collection": [song(3), song(2)], "next_href": format!("{next}/users/5/toptracks?offset=2") });
+        let (base, _) = serve(vec![page.to_string()]);
+        assert_eq!(ids(&provider_at(&base).artist_top_tracks("5").await.unwrap()), ["3", "2", "1"]);
     }
 
     #[test]
