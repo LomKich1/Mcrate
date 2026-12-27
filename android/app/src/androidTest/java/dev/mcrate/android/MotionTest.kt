@@ -26,6 +26,46 @@ class MotionTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun downloadMovesFromTrayToRingAndFollowsBusyTrack() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val busy = kotlinx.coroutines.flow.MutableStateFlow(setOf("first"))
+        val scope = kotlinx.coroutines.MainScope()
+        val visuals = runOnUiThread { DownloadVisuals(scope, busy) }
+        mainClock.autoAdvance = false
+        try {
+            runOnUiThread {
+                activity.setContent {
+                    Row(Modifier.background(Color.Black)) {
+                        for (id in listOf("first", "second")) Box(Modifier.size(96.dp)) {
+                            visuals[id]?.let { DownloadOverlay(id, it, Modifier.fillMaxSize()) }
+                        }
+                    }
+                }
+            }
+            fun frame() = onNodeWithTag("download:first").captureToImage().toPixelMap()
+            mainClock.advanceTimeBy(750)
+            onNodeWithTag("download:second").assertDoesNotExist()
+            val tray = frame()
+            check(tray[tray.width / 2, (tray.height * .677f).toInt()].red > .8f)
+            mainClock.advanceTimeBy(1000)
+            val ring = frame()
+            check(ring[ring.width / 2, (ring.height * .677f).toInt()].red < .2f)
+            mainClock.advanceTimeBy(250)
+            val rotated = frame()
+            check((0 until ring.width).any { x -> (0 until ring.height).any { y -> ring[x, y] != rotated[x, y] } })
+            runOnUiThread { busy.value = setOf("second") }
+            mainClock.advanceTimeBy(320)
+            onNodeWithTag("download:second").assertIsDisplayed()
+            waitUntil(2000) { visuals["first"] == null }
+            mainClock.advanceTimeBy(32)
+            onNodeWithTag("download:first").assertDoesNotExist()
+        } finally {
+            runOnUiThread { activity.setContent {}; scope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+            mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun recentlyPlayedExpandsTheNextCover() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val songs = List(10) { Song("local:content://fixture/$it", "Песня $it", "Автор", null, 2000L) }

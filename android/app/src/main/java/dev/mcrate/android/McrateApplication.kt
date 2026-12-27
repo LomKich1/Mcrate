@@ -50,6 +50,7 @@ class McrateApplication : Application() {
     internal val offline by lazy { OfflineTracks(this, scope, { catalog }) { song, saved ->
         withContext(io) { store.setDownloaded(song.info(), saved); refreshCollection() }
     } }
+    internal val downloadVisuals by lazy { DownloadVisuals(scope, offline.busy) }
     internal fun offlineFile(id: String) = offline.existing(id)
     private val notice = MutableStateFlow<String?>(null)
     private var request = 0L

@@ -96,7 +96,7 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
             colors = CardDefaults.cardColors(containerColor = if (current) colors.primaryContainer else colors.surfaceContainer)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
                 verticalAlignment = Alignment.CenterVertically) {
-            Cover(song.cover, Modifier.size(Metrics.artwork))
+            TrackArtwork(music.app.downloadVisuals, song)
             val subtitle = if (section == "all") listOf(sourceName(song.source), song.artist).filter { it.isNotBlank() }.joinToString(" · ")
                 else song.artist.ifBlank { sourceName(song.source) }
             SongLabel(song.title, subtitle,
@@ -107,6 +107,14 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
             TrackMenu(music, song, playlist)
             }
         }
+    }
+}
+
+@Composable
+private fun TrackArtwork(downloads: DownloadVisuals, song: Song) {
+    Box(Modifier.size(Metrics.artwork)) {
+        Cover(song.cover, Modifier.fillMaxSize())
+        downloads[song.id]?.let { DownloadOverlay(song.id, it, Modifier.matchParentSize()) }
     }
 }
 
