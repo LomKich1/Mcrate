@@ -104,6 +104,37 @@ class ArtistTest {
     }
 
     @Test
+    fun artworkSwipesAndButtonsNavigateTheSameQueue() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val app = activity.application as McrateApplication
+        val player = runOnUiThread { ExoPlayer.Builder(activity).build() }
+        try {
+            runOnUiThread {
+                player.setMediaItems(songs.take(2).map { song ->
+                    androidx.media3.common.MediaItem.Builder().setMediaId(song.id).setUri(song.id.removePrefix("local:")).build()
+                })
+                activity.setContent {
+                    val playback = rememberPlayback(player)
+                    val music = Music(app, LibraryState(), playback, songs[playback.index], emptySet())
+                    PlayerOverlay(rememberPlayerMotion(true) {}, music, player) {}
+                }
+            }
+            val cover = onNodeWithTag("playerArtwork")
+            cover.performTouchInput { swipeLeft() }
+            onNodeWithText("Песня 1").assertIsDisplayed()
+            cover.performTouchInput { swipeLeft() }
+            onNodeWithText("Песня 1").assertIsDisplayed()
+            cover.performTouchInput { swipeRight() }
+            onNodeWithText("Песня 0").assertIsDisplayed()
+            onNodeWithContentDescription("Следующий трек").performClick()
+            onNodeWithText("Песня 1").assertIsDisplayed()
+            onNodeWithContentDescription("Предыдущий трек").performClick()
+            onNodeWithText("Песня 0").assertIsDisplayed()
+        } finally { runOnUiThread { activity.setContent {}; player.release() } }
+        Unit
+    }
+
+    @Test
     fun lyricsAlsoFadeInAfterSlowResponse() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val loading = mutableStateOf(true)

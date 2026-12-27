@@ -39,6 +39,7 @@ class AppearanceTest {
             onNodeWithTag("miniPlayer").performClick()
             onNodeWithTag("fullPlayer").assertIsDisplayed()
             systemBack()
+            waitUntil(3000) { onAllNodesWithTag("fullPlayer").fetchSemanticsNodes().isEmpty() }
             onNodeWithTag("fullPlayer").assertDoesNotExist()
             onNodeWithText(title).assertIsDisplayed()
             onNodeWithContentDescription("Назад").assertIsDisplayed()
@@ -56,6 +57,35 @@ class AppearanceTest {
             onNodeWithText("Медиатека").assertIsDisplayed()
         } finally { runOnUiThread { activity.setContent {}; player.release() } }
         Unit
+    }
+
+    @Test
+    fun searchSettingsAllowOneOrBothServices() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val search = (activity.application as McrateApplication).searchCoordinator
+        val original = search.sources.value
+        try {
+            runOnIdle { (search.services - original.toSet()).forEach(search::toggle) }
+            onNode(hasContentDescription("Настройки") and SemanticsMatcher("Видимая страница") { !it.boundsInRoot.isEmpty }).performClick()
+            val youtube = onNode(hasText("YouTube Music") and isToggleable())
+            val soundcloud = onNode(hasText("SoundCloud") and isToggleable())
+            youtube.performScrollTo().assertIsOn().performClick()
+            runOnIdle {
+                check(search.sources.value == listOf("soundcloud"))
+                search.toggle("soundcloud")
+                check(search.sources.value == listOf("soundcloud"))
+            }
+            youtube.assertIsOff().performClick()
+            soundcloud.assertIsOn().performClick()
+            runOnIdle { check(search.sources.value == listOf("youtube")) }
+            soundcloud.assertIsOff().performClick()
+            runOnIdle { check(search.sources.value == search.services) }
+        } finally {
+            runOnIdle {
+                (original - search.sources.value.toSet()).forEach(search::toggle)
+                (search.sources.value - original.toSet()).forEach(search::toggle)
+            }
+        }
     }
 
     @Test

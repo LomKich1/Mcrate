@@ -10,7 +10,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateDp
+import androidx.media3.common.Player
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -202,23 +202,41 @@ internal fun Cover(url: String?, modifier: Modifier, radius: Dp = Metrics.gap) {
     }
 }
 
+/// Направление задаёт команда, а не порядок индексов: очередь может быть перемешана или зациклена.
+internal class TrackSkip(private val player: Player) {
+    private var backward: Pair<Int, Int>? = null
+
+    fun previous() {
+        if (!player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) || !player.hasPreviousMediaItem()) return
+        backward = player.currentMediaItemIndex to player.previousMediaItemIndex
+        player.seekToPreviousMediaItem()
+    }
+
+    fun next() {
+        if (!player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) || !player.hasNextMediaItem()) return
+        backward = null
+        player.seekToNextMediaItem()
+    }
+
+    fun direction(from: Int, target: Int) = if (backward == (from to target)) -1 else 1
+}
+
+private data class Artwork(val index: Int, val id: String?, val url: String?)
+
 @Composable
-internal fun PlayerCover(music: Music, modifier: Modifier, radius: Dp = Metrics.gap) {
+internal fun PlayerCover(music: Music, skip: TrackSkip, modifier: Modifier, radius: Dp = Metrics.gap) {
     val url = music.current?.cover ?: music.playback.item?.mediaMetadata?.artworkUri?.toString()
     if (LocalReduceMotion.current || !LocalAppearance.current.coverMorph) {
         Cover(url, modifier, radius)
-    } else MorphCover(url, modifier, radius)
-}
-
-/// При смене обложки края сходятся к кругу, затем раскрываются на новом изображении.
-@Composable
-private fun MorphCover(url: String?, modifier: Modifier, radius: Dp) {
-    AnimatedContent(url, modifier, transitionSpec = {
-        (fadeIn() + scaleIn(initialScale = .78f)) togetherWith (fadeOut() + scaleOut(targetScale = .78f))
-    }, label = "Обложка") { cover ->
-        val corner by transition.animateDp(label = "Угол обложки") { state ->
-            if (state == EnterExitState.Visible) radius else radius * 6
-        }
-        Cover(cover, Modifier.fillMaxSize(), corner.coerceAtLeast(0.dp))
+        return
+    }
+    val artwork = Artwork(music.playback.index, music.playback.item?.mediaId ?: music.current?.id, url)
+    AnimatedContent(artwork, modifier, contentKey = { it.index to it.id }, transitionSpec = {
+        val direction = skip.direction(initialState.index, targetState.index)
+        val enter = slideInHorizontally(tween(360)) { direction * it * 11 / 10 } + scaleIn(tween(360), initialScale = .88f)
+        val exit = slideOutHorizontally(tween(360)) { -direction * it * 11 / 10 } + scaleOut(tween(360), targetScale = .88f)
+        (enter togetherWith exit).using(SizeTransform(clip = false))
+    }, label = "Обложка") { frame ->
+        Cover(frame.url, Modifier.fillMaxSize(), radius)
     }
 }

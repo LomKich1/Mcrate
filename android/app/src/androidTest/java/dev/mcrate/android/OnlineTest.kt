@@ -29,6 +29,12 @@ class OnlineTest {
         waitFor("Таймаут первой страницы") { !app.search.value.loading }
         val before = app.search.value
         check(before.tracks.isNotEmpty() && before.suggestions.isNotEmpty())
+        val counts = before.tracks.groupingBy { it.source }.eachCount()
+        android.util.Log.i("McrateSearchTest", "Первая страница: $counts, ошибка: ${before.error}")
+        if (counts.size == 2) {
+            val pairs = counts.values.min()
+            check(before.tracks.take(pairs * 2).chunked(2).all { it[0].source != it[1].source })
+        }
         instrumentation.runOnMainSync {
             check(app.searchCoordinator.autoLoadMore && app.searchCoordinator.canLoadMore())
             app.searchCoordinator.loadMore()

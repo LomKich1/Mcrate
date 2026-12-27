@@ -4,7 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.channelFlow
+import android.content.SharedPreferences
 import uniffi.mcrate_ffi.CatalogException
 import uniffi.mcrate_ffi.OnlineCatalog
 import uniffi.mcrate_ffi.SongInfo
@@ -29,7 +29,22 @@ internal class SearchCoordinator(
     private val scope: CoroutineScope,
     private val catalog: () -> OnlineCatalog,
     private val searches: CoroutineDispatcher,
+    private val preferences: SharedPreferences,
 ) {
+    val services = listOf("soundcloud", "youtube")
+    private val selected = MutableStateFlow(services.filter { it in preferences.getStringSet("services", null).orEmpty() }.ifEmpty { services })
+    val sources = selected.asStateFlow()
+
+    fun toggle(source: String) {
+        val current = selected.value
+        val next = services.filter { if (it == source) it !in current else it in current }
+        if (next.isEmpty() || next == current) return
+        preferences.edit().putStringSet("services", next.toSet()).apply()
+        selected.value = next
+        val state = results.value
+        if (state.source == "all" && state.query.isNotEmpty()) searchTracks(state.query, "all")
+    }
+
     private val results = MutableStateFlow(SearchState(source = "all"))
     private var searching: Job? = null
     private var providers = emptyList<Provider>()
@@ -40,7 +55,7 @@ internal class SearchCoordinator(
     internal fun searchTracks(query: String, source: String, typing: Boolean = false) {
         searching?.cancel()
         autoLoadMore = false
-        providers = if (source == "all") listOf(Provider("soundcloud"), Provider("youtube")) else listOf(Provider(source))
+        providers = if (source == "all") selected.value.map(::Provider) else listOf(Provider(source))
         results.value = SearchState(query = query.trim(), source = source, loading = query.isNotBlank())
         if (query.isNotBlank()) load(providers, typing)
     }
@@ -57,27 +72,17 @@ internal class SearchCoordinator(
         results.value = base.copy(loading = true)
         searching = scope.launch {
             if (typing) delay(TYPING_DELAY_MS)
-            val replies = mutableMapOf<Provider, Reply>()
-            channelFlow {
-                for (provider in pending) launch {
-                    val cursor = provider.cursor
-                    send(withContext(searches) { fetch(provider, base.query, cursor) })
-                }
-            }.collect { reply ->
-                ensureActive()
-                replies[reply.provider] = reply
-                reply.commit()
-                val finished = replies.size == pending.size
-                // При догрузке дописываем блок целиком, чтобы второй ответ не сдвинул уже показанные строки.
-                if (base.tracks.isNotEmpty() && !finished) return@collect
-                val ordered = pending.mapNotNull { replies[it] }
-                val next = withContext(searches) { merge(base, ordered) }
-                ensureActive()
-                // Без новых строк подвал останется видимым. Не запрашиваем страницы без остановки.
-                if (finished) autoLoadMore = next.tracks.size > base.tracks.size
-                val errors = providers.mapNotNull { it.error }
-                results.value = next.copy(loading = !finished, error = errors.joinToString("\n").ifEmpty { null })
-            }
+            // Публикуем страницу и подсказки одновременно, независимо от порядка ответов.
+            val replies = pending.map { provider ->
+                val cursor = provider.cursor
+                async(searches) { fetch(provider, base.query, cursor) }
+            }.awaitAll()
+            val next = withContext(searches) { merge(base, replies) }
+            ensureActive()
+            replies.forEach { it.commit() }
+            autoLoadMore = next.tracks.size > base.tracks.size
+            val errors = providers.mapNotNull { it.error }
+            results.value = next.copy(loading = false, error = errors.joinToString("\n").ifEmpty { null })
         }
     }
 

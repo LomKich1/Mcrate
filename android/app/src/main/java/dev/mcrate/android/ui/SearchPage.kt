@@ -32,6 +32,7 @@ private const val SUGGESTION_LIMIT = 3
 internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues) {
     val coordinator = music.app.searchCoordinator
     val state by coordinator.state.collectAsState()
+    val sources by coordinator.sources.collectAsState()
     var query by rememberSaveable { mutableStateOf(state.query) }
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -59,7 +60,7 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
         SearchField(modifier.onFocusChanged { focused = it.isFocused }, query, { request(it, true) }, ::submit)
     }, suggestions = { SearchHints(hints) { request(it, false) } }) {
         if (query.isBlank() || query.trim() != state.query || state.source != "all") {
-            item { SearchHint("Найдите трек или исполнителя в SoundCloud и YouTube Music") }
+            item { SearchHint("Найдите трек или исполнителя в ${sources.joinToString(" и ", transform = ::sourceName)}") }
             return@PullSearch
         }
         trackList(music, state.tracks, state.source)

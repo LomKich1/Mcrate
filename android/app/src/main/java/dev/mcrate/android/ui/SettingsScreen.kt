@@ -83,6 +83,15 @@ private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) 
         Setting(Icons.Rounded.Palette, "Оформление", "$design · ${a.palette.title}") { open(Section.Design) },
         Setting(Icons.Rounded.Wallpaper, "Фон приложения", if (a.photo == null) "Выбрать фото" else "Настроить фото") { open(Section.Background) },
         Setting(Icons.Rounded.AutoAwesome, "Эффекты", "Анимации, обложки и главный экран") { open(Section.Effects) })
+    val search = (LocalContext.current.applicationContext as McrateApplication).searchCoordinator
+    val selected by search.sources.collectAsState()
+    SettingsGroup("Сервисы поиска", *search.services.map { source ->
+        val enabled = source in selected
+        val last = enabled && selected.size == 1
+        Setting(Icons.Rounded.Search, sourceName(source),
+            if (last) "Нужен хотя бы один сервис" else "Искать треки и исполнителей", enabled,
+            action = if (last) null else ({ search.toggle(source) }))
+    }.toTypedArray())
     SettingsGroup("Воспроизведение",
         Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
             change(a.copy(autoplay = !a.autoplay))
@@ -109,7 +118,7 @@ private fun EffectOptions(a: Appearance, change: Change) {
     SettingsGroup("Интерфейс", Setting(Icons.Rounded.AutoAwesome, "Анимации", "Плавные переходы и отклик на нажатие", a.animations) {
         change(a.copy(animations = !a.animations))
     })
-    if (a.animations) SettingsGroup("Плеер", Setting(Icons.Rounded.Album, "Морфинг обложки", "Плавная смена обложки трека", a.coverMorph) {
+    if (a.animations) SettingsGroup("Плеер", Setting(Icons.Rounded.Album, "Анимация обложки", "Листать обложки при смене трека", a.coverMorph) {
         change(a.copy(coverMorph = !a.coverMorph))
     })
     Choices("Главный экран", listOf("Волна", "Без эффектов"), if (a.wave) 0 else 1) { change(a.copy(wave = it == 0)) }

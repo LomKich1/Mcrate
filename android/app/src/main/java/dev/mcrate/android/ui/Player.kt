@@ -12,6 +12,8 @@ import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,6 +45,7 @@ import kotlinx.coroutines.delay
 /// Снимок меняется по событиям Media3. Ход времени перерисовывает только индикатор.
 internal data class Playback(
     val item: MediaItem? = null,
+    val index: Int = 0,
     val active: Boolean = false,
     val buffering: Boolean = false,
     val error: Boolean = false,
@@ -55,10 +58,11 @@ internal data class Playback(
 
 private fun Player.snapshot() = Playback(
     item = currentMediaItem,
+    index = currentMediaItemIndex,
     active = playWhenReady && playbackState != Player.STATE_ENDED && playerError == null,
     buffering = playbackState == Player.STATE_BUFFERING,
     error = playerError != null,
-    previous = isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS),
+    previous = isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) && hasPreviousMediaItem(),
     next = isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) && hasNextMediaItem(),
     repeat = repeatMode,
     shuffle = shuffleModeEnabled,
@@ -141,6 +145,7 @@ internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, a
 @Composable
 private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
     var lyrics by rememberSaveable { mutableStateOf(false) }
+    val skip = remember(player) { TrackSkip(player) }
     val scale by animateFloatAsState(if (music.playback.active || LocalReduceMotion.current) 1f else .91f, label = "Винил")
     BoxWithConstraints(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().padding(horizontal = Metrics.gutter)) {
         val landscape = maxWidth > maxHeight && maxWidth >= 520.dp
@@ -148,8 +153,17 @@ private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
             else minOf(maxWidth, maxHeight * .54f, 420.dp)
         val artwork: @Composable () -> Unit = {
             val song = music.current
-            ArtworkTransition(lyrics && song != null, Modifier.size(side.coerceAtLeast(0.dp)), cover = {
-                PlayerCover(music, Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale },
+            val frame = Modifier.size(side.coerceAtLeast(0.dp))
+            ArtworkTransition(lyrics && song != null, if (landscape) frame.clip(androidx.compose.ui.graphics.RectangleShape) else frame, cover = {
+                PlayerCover(music, skip, Modifier.fillMaxSize().pointerInput(skip, lyrics) {
+                    if (lyrics) return@pointerInput
+                    var distance = 0f
+                    detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                        val threshold = minOf(64.dp.toPx(), size.width * .22f)
+                        if (distance < -threshold) skip.next()
+                        if (distance > threshold) skip.previous()
+                    }) { _, dx -> distance += dx }
+                }.graphicsLayer { scaleX = scale; scaleY = scale },
                     if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
             }) {
                 if (song != null) LyricsPane(music.app, song, player, Modifier.fillMaxSize())
@@ -159,14 +173,14 @@ private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gutter)) {
                 artwork()
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player, lyrics, artist) { lyrics = !lyrics } }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player, skip, lyrics, artist) { lyrics = !lyrics } }
             }
         } else {
             Column(Modifier.widthIn(max = Metrics.playerWidth).align(Alignment.Center).fillMaxSize()
                 .verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly) {
                 artwork()
-                PlayerControls(music, player, lyrics, artist) { lyrics = !lyrics }
+                PlayerControls(music, player, skip, lyrics, artist) { lyrics = !lyrics }
             }
         }
     }
@@ -178,7 +192,7 @@ internal fun ArtworkTransition(showText: Boolean, modifier: Modifier, cover: @Co
     val progress by animateFloatAsState(if (showText) 1f else 0f,
         if (LocalReduceMotion.current) snap() else tween(440, easing = CubicBezierEasing(.3f, .05f, .25f, 1f)),
         label = "Обложка и текст")
-    Box(modifier.clip(androidx.compose.ui.graphics.RectangleShape)) {
+    Box(if (progress > 0f) modifier.clip(androidx.compose.ui.graphics.RectangleShape) else modifier) {
         if (progress < 1f) Box(Modifier.fillMaxSize().graphicsLayer {
             translationY = -size.height * .20f * progress
             alpha = (1f - progress / .80f).coerceIn(0f, 1f)
@@ -228,7 +242,7 @@ private fun PlayerTitle(music: Music, modifier: Modifier, openArtist: (Song) -> 
 }
 
 @Composable
-private fun PlayerControls(music: Music, player: Player, lyrics: Boolean, artist: (Song) -> Unit, toggleText: () -> Unit) {
+private fun PlayerControls(music: Music, player: Player, skip: TrackSkip, lyrics: Boolean, artist: (Song) -> Unit, toggleText: () -> Unit) {
     val state = music.playback
     Column(Modifier.fillMaxWidth().padding(vertical = Metrics.gap), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -245,9 +259,9 @@ private fun PlayerControls(music: Music, player: Player, lyrics: Boolean, artist
                 enabled = player.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE)) {
                 Icon(Icons.Rounded.Shuffle, null, tint = if (state.shuffle) MaterialTheme.colorScheme.primary else LocalContentColor.current)
             }
-            SkipButton(false, state.previous) { player.seekToPrevious() }
+            SkipButton(false, state.previous, skip::previous)
             PlayButton(player, state, large = true)
-            NextButton(player, state)
+            SkipButton(true, state.next, skip::next)
             RepeatButton(player, state.repeat)
         }
     }

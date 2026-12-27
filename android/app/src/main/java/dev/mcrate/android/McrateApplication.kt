@@ -46,7 +46,7 @@ class McrateApplication : Application() {
     internal suspend fun cloudFollowing() = withContext(Dispatchers.IO) { catalog.soundcloudFollowing() }
     internal suspend fun cloudPlaylist(id: String) = withContext(Dispatchers.IO) { catalog.soundcloudPlaylist(id).map { it.song() } }
 
-    internal val searchCoordinator by lazy { SearchCoordinator(scope, { catalog }, searches) }
+    internal val searchCoordinator by lazy { SearchCoordinator(scope, { catalog }, searches, getSharedPreferences("search", MODE_PRIVATE)) }
     internal val offline by lazy { OfflineTracks(this, scope, { catalog }) { song, saved ->
         withContext(io) { store.setDownloaded(song.info(), saved); refreshCollection() }
     } }
