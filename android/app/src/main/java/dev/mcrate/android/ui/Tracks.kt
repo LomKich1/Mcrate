@@ -79,7 +79,8 @@ internal fun timestamp(ms: Long): String {
 }
 
 /// Единый список для поиска, главной и всех видов коллекции. История может повторять mediaId.
-internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String, playlist: ULong? = null, limit: Int = tracks.size) {
+internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String, playlist: ULong? = null, limit: Int = tracks.size,
+    onSelect: ((Song) -> Unit)? = null) {
     // Превью ограничивает только строки, при запуске в очередь попадает вся секция.
     val rows = if (limit < tracks.size) tracks.take(limit) else tracks
     itemsIndexed(rows, key = { index, song -> "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
@@ -90,7 +91,7 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
         val inner = androidx.compose.ui.unit.lerp(4.dp, Metrics.gutter, progress.value.coerceIn(0f, 1f))
         val top = if (index == 0) Metrics.gutter else inner
         val bottom = if (index == rows.lastIndex) Metrics.gutter else inner
-        Card(onClick = { music.app.playList(tracks, index) }, interactionSource = source,
+        Card(onClick = { onSelect?.invoke(song); music.app.playList(tracks, index) }, interactionSource = source,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp).squish(progress),
             shape = RoundedCornerShape(top, top, bottom, bottom),
             colors = CardDefaults.cardColors(containerColor = if (current) colors.primaryContainer else colors.surfaceContainer)) {

@@ -86,6 +86,11 @@ impl OnlineCatalog {
 
 #[uniffi::export]
 impl OnlineCatalog {
+    pub fn search_soundcloud_artists(&self, query: String) -> Result<Vec<crate::account::CloudProfile>, CatalogError> {
+        let artists = self.artist_request(self.soundcloud.search_artists(query.trim()))?;
+        Ok(artists.into_iter().map(Into::into).collect())
+    }
+
     pub fn artist_tracks(&self, id: String, popular: bool) -> Result<Vec<SongInfo>, CatalogError> {
         let request = if popular { self.soundcloud.artist_top_tracks(&id) } else { self.soundcloud.artist_tracks(&id) };
         Ok(self.artist_request(request)?.iter().map(SongInfo::from).collect())

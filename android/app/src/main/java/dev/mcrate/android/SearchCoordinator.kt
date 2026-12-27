@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import android.content.SharedPreferences
 import uniffi.mcrate_ffi.CatalogException
+import uniffi.mcrate_ffi.CloudProfile
 import uniffi.mcrate_ffi.OnlineCatalog
 import uniffi.mcrate_ffi.SongInfo
 import uniffi.mcrate_ffi.suggestions
@@ -31,6 +32,11 @@ internal class SearchCoordinator(
     private val searches: CoroutineDispatcher,
     private val preferences: SharedPreferences,
 ) {
+    val history = RecentSearches(preferences)
+    private val profiles = MutableStateFlow<List<CloudProfile>?>(emptyList())
+    val artists = profiles.asStateFlow()
+    private var artistSearch: Job? = null
+    private val artistIo = Dispatchers.IO.limitedParallelism(2)
     val services = listOf("soundcloud", "youtube")
     private val selected = MutableStateFlow(services.filter { it in preferences.getStringSet("services", null).orEmpty() }.ifEmpty { services })
     val sources = selected.asStateFlow()
@@ -58,6 +64,18 @@ internal class SearchCoordinator(
         providers = if (source == "all") selected.value.map(::Provider) else listOf(Provider(source))
         results.value = SearchState(query = query.trim(), source = source, loading = query.isNotBlank())
         if (query.isNotBlank()) load(providers, typing)
+        // Профили не задерживают треки и не перезапрашиваются при пагинации.
+        artistSearch?.cancel()
+        val text = query.trim()
+        val searchArtists = text.isNotEmpty() && providers.any { it.source == "soundcloud" }
+        profiles.value = if (searchArtists) null else emptyList()
+        if (searchArtists) artistSearch = scope.launch {
+            if (typing) delay(TYPING_DELAY_MS)
+            profiles.value = withContext(artistIo) {
+                try { catalog().searchSoundcloudArtists(text) }
+                catch (_: CatalogException) { emptyList() } // Останутся авторы из треков.
+            }
+        }
     }
 
     internal fun canLoadMore() = providers.any { it.hasMore }

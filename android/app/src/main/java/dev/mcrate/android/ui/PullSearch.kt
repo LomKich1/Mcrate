@@ -32,7 +32,7 @@ private const val SETTLE_MS = 220
 /// Поле живёт вне списка: прокрутка не пересоздаёт редактор и не сбрасывает курсор.
 @Composable
 internal fun PullSearch(
-    list: LazyListState, padding: PaddingValues, field: @Composable (Modifier) -> Unit,
+    list: LazyListState, padding: PaddingValues, query: String, field: @Composable (Modifier) -> Unit,
     suggestions: @Composable () -> Unit, content: LazyListScope.() -> Unit,
 ) {
     val focus = LocalFocusManager.current
@@ -40,6 +40,7 @@ internal fun PullSearch(
     val scope = rememberCoroutineScope()
     val reduced = LocalReduceMotion.current
     val pull = remember(scope, keyboard, reduced) { SearchPullConnection(scope, reduced) { keyboard?.hide() } }
+    LaunchedEffect(query) { pull.expand() }
     BackHandler(enabled = pull.focused) { focus.clearFocus() }
     // Пока редактор открыт, выдача не должна перекрывать его и подсказки.
     // После сворачивания переносим тот же отступ внутрь списка: строки теперь
@@ -78,6 +79,10 @@ private class SearchPullConnection(
     fun focusChanged(value: Boolean) {
         if (focused == value) return
         focused = value
+        expand()
+    }
+
+    fun expand() {
         settle?.cancel()
         reveal = 1f
     }

@@ -127,6 +127,8 @@ class AppearanceTest {
         // Выдача должна заходить под шапку, иначе градиент обрезается сверху.
         val results = onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
         check(results.fetchSemanticsNode().boundsInRoot.top < header.top)
+        // Сначала возвращаем сетку жанров к началу, затем вытягиваем поле.
+        results.performScrollToIndex(0)
         onRoot().performTouchInput { swipe(percentOffset(.5f, .3f), percentOffset(.5f, .65f)) }
         onNodeWithText("Трек или исполнитель").assertIsDisplayed()
         onNodeWithTag("navbar").performTouchInput { swipe(center, centerRight - androidx.compose.ui.geometry.Offset(10f, 0f)) }
