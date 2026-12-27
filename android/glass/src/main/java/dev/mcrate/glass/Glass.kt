@@ -32,6 +32,8 @@ data class GlassStyle(
     val edgeLight: Float = .9f, val adaptiveContrast: Float = 0f, val pointerLight: Float = 0f,
     val edgeClarity: Float = .8f, val shadow: Float = .045f,
     val shadowRadius: Dp = 18.dp, val shadowOffset: Dp = 3.dp, val shadowSpread: Dp = 0.dp,
+    /// Полоса ослабления краевого размытия. Ноль оставляет переход на всю высоту или ширину.
+    val edgeFade: Dp = 0.dp,
 )
 
 /// Координаты дорожки в физических пикселях относительно линзы.
@@ -60,6 +62,7 @@ fun Glass(modifier: Modifier, style: GlassStyle, opacity: Float = 1f, track: Gla
         shader.material(style, density, size, backdrop.pointer)
         shader.setFloatUniform("opacity", opacity.coerceIn(0f, 1f))
         shader.setFloatUniform("direction", edge?.direction ?: 0f)
+        shader.setFloatUniform("edgeFade", style.edgeFade.toPx())
         shader.track(track, pos)
         layer.renderEffect = shader.effect("atlas")
         layer.record(input) { drawLayer(backdrop.atlas) }

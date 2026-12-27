@@ -27,6 +27,33 @@ pub struct Likes {
     added: AddedLog,
 }
 
+/// Отдельный снимок аккаунта не участвует в сверке и никогда не меняет likes.txt.
+pub fn encode_cloud_likes(owner: &str, tracks: &[Track]) -> Option<String> {
+    if owner.is_empty() || !owner.bytes().all(|b| b.is_ascii_digit()) || tracks.iter().any(|t| t.provider != ProviderKind::SoundCloud) {
+        return None;
+    }
+    let mut text = format!("sc1\t{owner}\t{}\n", tracks.len());
+    for track in tracks {
+        let mut item = track.clone();
+        // Сохраняем только постоянный адрес обложки без параметров запроса и подписи.
+        item.cover_url = item.cover_url.filter(|u| u.starts_with("https://") && !u.contains(['?', '#']));
+        text.push_str(&encode_track(&item));
+        text.push('\n');
+    }
+    Some(text)
+}
+
+pub fn decode_cloud_likes(text: &str) -> Option<(String, Vec<Track>)> {
+    let mut lines = text.lines();
+    let mut fields = lines.next()?.split('\t');
+    let (version, owner, count) = (fields.next()?, fields.next()?, fields.next()?.parse::<usize>().ok()?);
+    if version != "sc1" || fields.next().is_some() || owner.is_empty() || !owner.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let tracks: Vec<_> = lines.map(decode_track).collect::<Option<_>>()?;
+    (tracks.len() == count && tracks.iter().all(|t| t.provider == ProviderKind::SoundCloud)).then(|| (owner.into(), tracks))
+}
+
 impl Likes {
     /// Открывает список из файла `path` (нет файла = пусто). `None` = только в памяти.
     pub fn open(path: Option<PathBuf>) -> Self {
@@ -323,6 +350,22 @@ mod tests {
         let (items, _, _) = parse(&format!("мусор\n{good}\nlocal\tx\n"));
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "ok");
+    }
+
+    #[test]
+    fn cloud_snapshot_is_separate_and_rejects_partial_data() {
+        let mut item = crate::track_codec::tests::track("7", ProviderKind::SoundCloud);
+        item.title = "Трек\nс табуляцией\t".into();
+        item.cover_url = Some("https://example.org/cover?temporary=value".into());
+        let text = encode_cloud_likes("42", &[item.clone()]).unwrap();
+        assert!(!text.contains("temporary"));
+        let (owner, songs) = decode_cloud_likes(&text).unwrap();
+        assert_eq!(owner, "42");
+        assert_eq!(songs[0].title, item.title);
+        assert!(decode_cloud_likes(text.lines().next().unwrap()).is_none());
+        assert!(decode_cloud_likes(&encode_cloud_likes("42", &[]).unwrap()).unwrap().1.is_empty());
+        item.provider = ProviderKind::Local;
+        assert!(encode_cloud_likes("42", &[item]).is_none());
     }
 
     #[test]

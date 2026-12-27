@@ -30,6 +30,16 @@ internal class SoundCloudSession(
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val current = MutableStateFlow(CloudSessionState())
     val state = current.asStateFlow()
+    private val refresh = CloudRefresh(scope, io, store, { catalog().soundcloudLikes() }, { catalog().soundcloudLists() })
+    val collection = refresh.state
+
+    fun updateCollection() {
+        scope.launch(io) {
+            val session = current.value
+            if (session.saved && !session.busy && session.profile == null) restore()
+            else session.profile?.let { refresh.connect(it.id, session.saved) }
+        }
+    }
 
     fun restore() = authenticate(null)
     fun login(token: String) = authenticate(token.trim())
@@ -46,10 +56,12 @@ internal class SoundCloudSession(
                 current.value = CloudSessionState()
                 return@launch
             }
+            if (input == null) refresh.cached() else refresh.clear()
             val profile = try {
                 catalog().soundcloudLogin(token)
             } catch (e: AccountException) {
                 val expired = input == null && (e is AccountException.Invalid || e is AccountException.Rejected)
+                if (expired) refresh.clear()
                 val removed = expired && runCatching { store.clear() }.isSuccess
                 current.value = CloudSessionState(saved = input == null && !removed, message = e.description())
                 return@launch
@@ -58,6 +70,7 @@ internal class SoundCloudSession(
                 return@launch
             }
             val saved = input == null || runCatching { store.save(token) }.isSuccess
+            refresh.connect(profile.id, saved)
             current.value = CloudSessionState(profile = profile, saved = saved,
                 message = if (saved) null else "Не удалось сохранить токен в защищённом хранилище. Вход только до закрытия приложения.")
         }
@@ -68,6 +81,7 @@ internal class SoundCloudSession(
         val linked = current.value.profile != null
         current.value = CloudSessionState(busy = true)
         scope.launch(io) {
+            refresh.clear()
             if (linked) catalog().soundcloudLogout()
             current.value = if (runCatching { store.clear() }.isSuccess) CloudSessionState()
                 else CloudSessionState(saved = true, message = "Не удалось полностью удалить сохранённый вход. Повторите удаление.")

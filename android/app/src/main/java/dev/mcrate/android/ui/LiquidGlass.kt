@@ -8,6 +8,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalView
@@ -60,12 +62,26 @@ internal fun Backdrop(content: @Composable () -> Unit, overlay: @Composable BoxS
     } else Box(Modifier.fillMaxSize()) { page(); overlay() }
 }
 
-/// Размытие от верхнего края к содержимому, под неподвижной шапкой.
+/// Как в library.rs и top_fade.rs на ПК: последние 6 dp шапки и ещё 14 dp под ней.
+private val HeaderFade = 20.dp
+private val HeaderDrop = 14.dp
+private const val FadeSteps = 12
+
 @Composable
 internal fun BoxScope.PageEdge(height: Dp) {
+    val area = Modifier.align(androidx.compose.ui.Alignment.TopCenter).fillMaxWidth().height(height + HeaderDrop)
     if (Build.VERSION.SDK_INT >= 33 && liveGlass()) {
-        Glass(Modifier.align(androidx.compose.ui.Alignment.TopCenter).fillMaxWidth().height(height),
-            GlassStyle(blur = pageBlur), edge = GlassEdge.Top)
+        Glass(area, GlassStyle(blur = pageBlur, edgeFade = HeaderFade), edge = GlassEdge.Top)
+    } else {
+        val surface = MaterialTheme.colorScheme.surface
+        Spacer(area.drawWithCache {
+            val stops = Array(FadeSteps + 1) { i ->
+                val t = i.toFloat() / FadeSteps
+                t to surface.copy(alpha = 1f - t * t * (3f - 2f * t))
+            }
+            val mask = Brush.verticalGradient(*stops, startY = size.height - HeaderFade.toPx(), endY = size.height)
+            onDrawBehind { drawRect(mask) }
+        })
     }
 }
 
