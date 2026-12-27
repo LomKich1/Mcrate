@@ -182,6 +182,17 @@ impl OnlineCatalog {
         })
     }
 
+    /// Важно: пока идёт сеть, очередь, лайки и история не заблокированы.
+    pub fn refresh_feed(&self, library: Arc<crate::MusicLibrary>) -> bool {
+        let Some(plan) = crate::shelves::plan(&mut library.lock()) else { return false };
+        let result = self.runtime.block_on(async {
+            let collect = mcrate_providers::discovery::collect(&self.soundcloud, plan);
+            tokio::time::timeout(std::time::Duration::from_secs(25), collect).await
+        });
+        let Ok(result) = result else { return false };
+        library.lock().recommendations.apply(result)
+    }
+
     pub fn genre_tracks(&self, genre: String) -> Result<Vec<SongInfo>, CatalogError> {
         let songs = self
             .runtime

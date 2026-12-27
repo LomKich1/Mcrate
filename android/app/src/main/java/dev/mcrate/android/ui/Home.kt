@@ -59,23 +59,41 @@ private val genres = listOf("Indie", "Hip-hop", "Electronic", "Pop", "Rock", "R&
 
 @Composable
 internal fun HomePage(music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, search: () -> Unit) {
-    val mixes = music.library.mixes
-    val quick = mixes.firstOrNull()?.songs.orEmpty()
+    val groups = music.library.mixes
+    val quick = groups.firstOrNull()?.songs.orEmpty()
+    val mixes = groups.drop(1)
+    val picks = music.library.picks
+    LaunchedEffect(music.library.history.firstOrNull()?.id, music.library.likes.size) {
+        if (music.library.history.isNotEmpty() || music.library.likes.isNotEmpty()) music.app.refreshFeed()
+    }
     LazyColumn(Modifier.fillMaxSize().testTag("homeFeed"), state = list, contentPadding = padding) {
         item { Spotlight(quick.firstOrNull(), music.playback.active) {
             if (quick.isEmpty()) search() else music.app.playList(quick, 0)
         } }
         if (quick.size > 1) item { QuickGrid(quick, music) }
-        item { SectionTitleHome("Для тебя") }
-        item { DiscoveryGrid(Destination.Feed.entries, listOf(Icons.Rounded.AutoAwesome, Icons.Rounded.Shuffle,
-            Icons.Rounded.WbSunny, Icons.Rounded.CalendarMonth), actions.open) }
+        if (picks.isNotEmpty()) item(key = "picks") {
+            FeedEntry { Column {
+                SectionTitleHome("Подборки для тебя")
+                PickGrid(picks, music, actions.open)
+            } }
+        }
+        if (mixes.isNotEmpty()) item(key = "mixes") {
+            FeedEntry { Column {
+                SectionTitleHome("Миксы")
+                MixCarousel(mixes, music, actions.open)
+            } }
+        }
+        item(key = "drops") { FeedEntry { Column {
+            SectionTitleHome("Дропы")
+            DropCards(music, actions.open)
+        } } }
         item { SectionTitleHome("По жанрам") }
         item { DiscoveryGrid(genres.map { Destination.Genre(it) }, listOf(Icons.Rounded.Headphones, Icons.Rounded.Mic,
             Icons.Rounded.GraphicEq, Icons.Rounded.Album, Icons.Rounded.Bolt, Icons.Rounded.Favorite,
             Icons.Rounded.Piano, Icons.Rounded.Speaker), actions.open) }
-        music.library.picks.firstOrNull()?.let { pick ->
-            item { SectionTitleHome(pick.title) }
-            item { AlbumShelf(pick.songs, music) }
+        if (music.library.history.isNotEmpty()) {
+            item { SectionTitleHome("Недавно слушали") }
+            item { AlbumShelf(music.library.history.take(14), music) }
         }
     }
 }

@@ -2,6 +2,8 @@ package dev.mcrate.android
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -9,7 +11,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
@@ -253,12 +254,14 @@ private fun RepeatButton(player: Player, mode: Int) {
 }
 
 @Composable
-private fun PlayButton(player: Player, state: Playback, large: Boolean) {
-    val radius by animateDpAsState(if (state.active && large) 16.dp else 42.dp,
-        if (LocalReduceMotion.current) snap() else spring(), label = "Форма кнопки")
+internal fun PlayButton(player: Player, state: Playback, large: Boolean) {
+    // Начинаем точно с радиуса круга: при большем значении первые кадры обрезались до 38 dp.
+    val diameter = if (large) 76.dp else Metrics.touch
+    val radius by animateDpAsState(if (state.active && large) 16.dp else diameter / 2,
+        if (LocalReduceMotion.current) snap() else tween(460, easing = CubicBezierEasing(.4f, .05f, .25f, 1f)),
+        label = "Форма кнопки")
     val input = remember { MutableInteractionSource() }
     val motion = playerButtonMotion(input, primary = true)
-    val diameter = if (large) 76.dp else Metrics.touch
     val toggle: () -> Unit = {
         if (state.active) player.pause() else {
             if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()

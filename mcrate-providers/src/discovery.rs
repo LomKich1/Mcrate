@@ -63,7 +63,8 @@ impl Discovery {
     }
 }
 
-async fn collect(provider: &dyn MusicProvider, plan: DiscoveryPlan) -> DiscoveryResult {
+/// Android ждёт результат на рабочем потоке UniFFI, ПК запускает этот же сбор через Discovery.
+pub async fn collect(provider: &dyn MusicProvider, plan: DiscoveryPlan) -> DiscoveryResult {
     let mut found: Vec<Track> = Vec::new();
     for seed in &plan.seeds {
         found.extend(provider.similar_tracks(seed).await.unwrap_or_default());

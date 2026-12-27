@@ -27,7 +27,7 @@ class AppearanceTest {
         val home = onNodeWithTag("homeFeed")
         home.performScrollToNode(hasText("House"))
         check(onNodeWithText("Mcrate").fetchSemanticsNode().boundsInRoot == header)
-        home.performScrollToIndex(0)
+        home.performScrollToKey("drops")
         onNodeWithText("Дневной дроп").performClick()
         onNodeWithText("По тому, что вы слушали сегодня").assertIsDisplayed()
         onRoot().performTouchInput { swipeRight() }

@@ -1,0 +1,34 @@
+// Вход — только силуэты иконок и подписей. Панель с живым фоном уже нарисована под ними.
+uniform shader tabs;
+uniform float2 center;
+uniform float2 halfSize;
+uniform float lift;
+uniform float density;
+uniform float4 idle;
+uniform float4 accent;
+uniform float4 fill;
+
+half4 main(float2 p) {
+    float2 v = p - center;
+    float r = min(halfSize.x, halfSize.y);
+    float2 axis = max(halfSize - r, float2(0.0));
+    float2 delta = v - clamp(v, -axis, axis);
+    float len = length(delta);
+    float d = len - r;
+    float inside = 1.0 - smoothstep(-0.9, 0.9, d);
+    float2 n = delta / max(len, 0.001);
+    float bevel = smoothstep(-r * 0.52, 0.0, d);
+    // Центральная часть увеличивает изображение, у кромки луч изгибается сильнее.
+    float2 q = p - (v * 0.12 + n * (6.0 * density * bevel)) * lift;
+    float2 shift = n * (density * bevel * lift * 0.85);
+    float3 mask = float3(tabs.eval(q - shift).a, tabs.eval(q).a, tabs.eval(q + shift).a);
+    float a = max(mask.x, max(mask.y, mask.z)) * accent.a;
+    float body = mix(fill.a, 0.025, lift);
+    float3 color = fill.rgb * body * (1.0 - a) + accent.rgb * mask * accent.a;
+    float4 lens = float4(color, a + body * (1.0 - a));
+    float4 normal = float4(idle.rgb, 1.0) * (idle.a * tabs.eval(p).a);
+    float4 result = mix(normal, lens, inside);
+    float glint = pow(abs(dot(n, float2(0.55, -0.835))), 4.0);
+    float edge = (1.0 - smoothstep(0.0, 1.15 * density, abs(d))) * lift * (0.13 + 0.48 * glint);
+    return half4(mix(result, float4(1.0), edge));
+}

@@ -2,26 +2,13 @@ package dev.mcrate.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import uniffi.mcrate_ffi.CatalogException
 
 @Composable
-internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingValues, open: (Destination) -> Unit) {
-    val groups = when (route) {
-        Destination.Feed.Picks -> music.library.picks
-        Destination.Feed.Mixes -> music.library.mixes.drop(1)
-        else -> null
-    }
-    if (groups != null) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-            if (groups.isEmpty()) item { Text("Слушайте музыку, чтобы здесь появились рекомендации", Modifier.padding(Metrics.gutter)) }
-            itemsIndexed(groups) { i, mix -> GroupCard(mix, i, groups.size) { open(Destination.Selection(mix)) } }
-        }
-        return
-    }
+internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingValues) {
     var attempt by remember { mutableIntStateOf(0) }
     val state by produceState(SearchState(loading = true), route, attempt) {
         value = SearchState(loading = true)
@@ -52,7 +39,15 @@ internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingVal
                 }
             }
             else -> {
-                item { Button(onClick = { music.app.playList(songs, 0) }, modifier = Modifier.padding(Metrics.gutter)) { Text("Слушать") } }
+                item { FeedEntry {
+                    Row(Modifier.padding(Metrics.gutter), horizontalArrangement = Arrangement.spacedBy(Metrics.gutter)) {
+                        Cover(songs.firstNotNullOfOrNull { it.cover }, Modifier.size(Metrics.artwork * 2))
+                        Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+                            Text("Треков: ${songs.size}", style = MaterialTheme.typography.titleMedium)
+                            Button(onClick = { music.app.playList(songs, 0) }) { Text("Слушать") }
+                        }
+                    }
+                } }
                 trackList(music, songs, route.title)
             }
         }

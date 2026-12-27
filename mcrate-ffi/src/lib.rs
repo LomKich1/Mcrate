@@ -48,6 +48,7 @@ struct Library {
     likes: Likes,
     history: History,
     drops: Drops,
+    recommendations: shelves::Recommendations,
     playlists: Playlists,
     downloads: Downloads,
 }
@@ -128,8 +129,9 @@ impl MusicLibrary {
         let playlists = Playlists::open(Some(dir.join("playlists.txt")));
         let downloads = Downloads::open(Some(dir.join("downloads.txt")));
         let drops = Drops::open(Some(dir.join("drops.txt")));
+        let recommendations = shelves::Recommendations::open(dir.join("tags.txt"));
         Arc::new(Self {
-            state: Mutex::new(Library { queue, documents, likes, history, drops, playlists, downloads }),
+            state: Mutex::new(Library { queue, documents, likes, history, drops, recommendations, playlists, downloads }),
             store,
             documents: files,
         })
@@ -159,15 +161,17 @@ impl MusicLibrary {
         CollectionState { local, likes, history, mixes, picks, playlists, downloads, albums, artists }
     }
 
-    pub fn drop_tracks(&self, day: i64, weekly: bool) -> Vec<SongInfo> {
+    pub fn drop_tracks(&self, day: i64, weekly: bool, preview: bool) -> Vec<SongInfo> {
         let mut state = self.lock();
         let mut pool = state.queue.snapshot().items;
+        pool.extend_from_slice(&state.recommendations.candidates);
         pool.extend(state.documents.snapshot().items);
         pool.extend_from_slice(state.likes.items());
         pool.extend_from_slice(state.downloads.items());
         pool.extend(state.playlists.list().iter().flat_map(|p| p.tracks.iter().cloned()));
         let Library { drops, likes, .. } = &mut *state;
-        drops.selection(day, weekly, &pool, likes).iter().map(SongInfo::from).collect()
+        let tracks = if preview { drops.preview(day, weekly, &pool, likes) } else { drops.selection(day, weekly, &pool, likes) };
+        tracks.iter().map(SongInfo::from).collect()
     }
 
     pub fn create_playlist(&self, name: String, song: Option<SongInfo>) -> bool {
@@ -311,9 +315,15 @@ mod tests {
         assert_eq!(fresh.playlist().position, 1);
         fresh.select(2);
         fresh.played(list[2].id.clone(), 10);
-        assert_eq!(open().drop_tracks(10, false)[0], list[2]);
-        assert!(open().drop_tracks(11, false).is_empty());
+        assert_eq!(open().drop_tracks(10, false, false)[0], list[2]);
+        assert!(open().drop_tracks(11, false, false).is_empty());
         assert!(!fresh.collection().picks.is_empty());
+        let mut data = fresh.lock();
+        let plan = shelves::plan(&mut data).unwrap();
+        assert_eq!(plan.seeds.len(), 1);
+        assert_eq!(plan.seeds[0].id, "3");
+        assert!(shelves::plan(&mut data).is_none());
+        drop(data);
         assert_eq!(fresh.collection().mixes[0].tracks[0], list[2]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -330,7 +340,7 @@ mod tests {
         library.select(1);
         library.select(99);
         library.played(c.id.clone(), 10);
-        assert!(library.drop_tracks(10, true).is_empty());
+        assert!(library.drop_tracks(10, true, false).is_empty());
         assert!(library.collection().history.is_empty());
         library.played(b.id.clone(), 10);
         library.toggle_like(c.clone());

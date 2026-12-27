@@ -70,7 +70,7 @@ internal fun BoxScope.PageEdge(height: Dp) {
 }
 
 @Composable
-internal fun FloatingSurface(modifier: Modifier, shape: Shape, content: @Composable () -> Unit) {
+internal fun FloatingSurface(modifier: Modifier, shape: Shape, clipContent: Boolean = true, content: @Composable () -> Unit) {
     if (!LocalGlass.current) {
         Box(modifier.shadow(Metrics.inset, shape).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) { content() }
         return
@@ -80,7 +80,7 @@ internal fun FloatingSurface(modifier: Modifier, shape: Shape, content: @Composa
         // Не обрезаем саму линзу: вне контура шейдер рисует тень.
         Box(modifier) {
             Glass(Modifier.matchParentSize(), glassMaterial(playerRadius))
-            Box(Modifier.clip(capsule)) { content() }
+            Box(if (clipContent) Modifier.clip(capsule) else Modifier) { content() }
         }
     } else {
         Box(modifier.clip(capsule).background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(.94f))) { content() }

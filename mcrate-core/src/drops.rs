@@ -78,6 +78,15 @@ impl Drops {
     }
 
     pub fn selection(&mut self, day: i64, weekly: bool, candidates: &[Track], likes: &Likes) -> Vec<Track> {
+        self.build(day, weekly, candidates, likes, true)
+    }
+
+    /// Карточка главной не должна фиксировать состав до открытия или явного запуска.
+    pub fn preview(&mut self, day: i64, weekly: bool, candidates: &[Track], likes: &Likes) -> Vec<Track> {
+        self.build(day, weekly, candidates, likes, false)
+    }
+
+    fn build(&mut self, day: i64, weekly: bool, candidates: &[Track], likes: &Likes, commit: bool) -> Vec<Track> {
         // Эпоха начинается в четверг. Новый недельный снимок — в понедельник.
         let period = if weekly { day.saturating_add(3).div_euclid(7) } else { day };
         let slot = if weekly { &mut self.weekly } else { &mut self.daily };
@@ -88,7 +97,7 @@ impl Drops {
         let events = self.plays.iter().filter(|e| (0..window).contains(&day.saturating_sub(e.day)));
         let tracks = rank(events, candidates, likes, day, weekly);
         // Первые один-два трека не замораживают выдачу на целую неделю.
-        if tracks.len() >= 3 {
+        if commit && tracks.len() >= 3 {
             *slot = Some((period, tracks.clone()));
             self.save();
         }
@@ -202,6 +211,8 @@ mod tests {
         let mut d = Drops::open(Some(path.clone()));
         d.played(9, &song("1"));
         let pool = [song("2"), song("3")];
+        assert_eq!(d.preview(9, true, &pool, &likes).len(), 3);
+        assert_eq!(d.preview(9, true, &[], &likes).len(), 1);
         for week in [true, false] {
             assert_eq!(d.selection(9, week, &pool, &likes).len(), 3);
         }

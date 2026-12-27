@@ -32,7 +32,8 @@ private const val SETTLE_MS = 220
 /// Поле живёт вне списка: прокрутка не пересоздаёт редактор и не сбрасывает курсор.
 @Composable
 internal fun PullSearch(
-    list: LazyListState, padding: PaddingValues, field: @Composable (Modifier) -> Unit, content: LazyListScope.() -> Unit,
+    list: LazyListState, padding: PaddingValues, field: @Composable (Modifier) -> Unit,
+    suggestions: @Composable () -> Unit, content: LazyListScope.() -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -53,7 +54,10 @@ internal fun PullSearch(
         }) {
             field(Modifier.onFocusChanged { pull.focusChanged(it.isFocused) })
         }
-        LazyColumn(Modifier.fillMaxSize().nestedScroll(pull), state = list, contentPadding = padding, content = content)
+        // Нулевая высота скрытой подсказки внутри LazyColumn привязывала список к первому треку.
+        // Отдельный слот раскрывается над выдачей без сброса её позиции.
+        suggestions()
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(pull), state = list, contentPadding = padding, content = content)
     }
 }
 

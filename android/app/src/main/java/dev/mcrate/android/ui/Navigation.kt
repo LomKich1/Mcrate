@@ -3,6 +3,9 @@ package dev.mcrate.android
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.Color
+import dev.mcrate.glass.tabLens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -40,9 +43,13 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
     val glass = LocalGlass.current
     val reduce = LocalReduceMotion.current
     val position = (held ?: (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, tabs.lastIndex.toFloat())
-    val grabbed by animateFloatAsState(if (held != null) 1f else 0f,
+    val inputs = remember { tabs.map { MutableInteractionSource() } }
+    val pressed = inputs.map { it.collectIsPressedAsState().value }.any { it }
+    val lens = android.os.Build.VERSION.SDK_INT >= 33 && liveGlass()
+    val raised = held != null || (lens && (pressed || pager.isScrollInProgress))
+    val grabbed by animateFloatAsState(if (raised && !reduce) 1f else 0f,
         if (reduce) snap() else MaterialTheme.motionScheme.fastSpatialSpec(), label = "Захват навигации")
-    FloatingSurface(Modifier.widthIn(max = 352.dp).fillMaxWidth().height(navHeight), CircleShape) {
+    FloatingSurface(Modifier.widthIn(max = 352.dp).fillMaxWidth().height(navHeight), CircleShape, clipContent = !lens) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(6.dp).testTag("navbar").pointerInput(pager) {
             fun move(x: Float) {
                 val value = (x / size.width * tabs.size - .5f).coerceIn(0f, tabs.lastIndex.toFloat())
@@ -65,19 +72,26 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
                     .graphicsLayer { scaleY = 1f - .09f * stretch + .04f * grabbed }
                     .background(MaterialTheme.colorScheme.primary, RoundedCornerShape((28f - 8f * grabbed).dp)))
             }
-            Row(Modifier.fillMaxSize().selectableGroup()) {
+            val colors = MaterialTheme.colorScheme
+            val optics = if (android.os.Build.VERSION.SDK_INT >= 33 && lens) {
+                val light = LocalAppearance.current.palette == Palette.Light
+                val accent = if (LocalAppearance.current.palette == Palette.Mono) colors.primary
+                    else if (light) Color(0xFF0063BF) else Color(0xFF23AAFF)
+                Modifier.tabLens(position, tabs.size, grabbed.coerceIn(0f, 1f), colors.onSurface, accent,
+                    if (light) Color.White.copy(.72f) else Color.Black.copy(.60f))
+            } else Modifier
+            Row(Modifier.fillMaxSize().selectableGroup().then(optics)) {
                 tabs.forEach { tab ->
                     val active = position.roundToInt() == tab.ordinal
-                    val input = remember { MutableInteractionSource() }
+                    val input = inputs[tab.ordinal]
                     val progress = (1f - abs(position - tab.ordinal)).coerceIn(0f, 1f)
                     // rail.rs: в стекле цвет и насыщенность шрифта сменяются за 300 мс, без подложки.
                     val emphasis by animateFloatAsState(if (active) 1f else 0f,
                         if (!glass || reduce || held != null) snap() else tween(300), label = "Акцент навигации")
-                    val pressed = pressProgress(input)
                     Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
                         .selectable(active, interactionSource = input, indication = null, role = Role.Tab) { navigate(tab) },
                         contentAlignment = Alignment.Center) {
-                        NavItem(tab, if (glass) emphasis else progress, glass, pressed)
+                        NavItem(tab, if (glass && !lens) emphasis else progress, glass, lens)
                     }
                 }
             }
@@ -87,13 +101,13 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
 
 /// Подпись измеряется всегда: её прозрачность и положение иконки следуют за маркером.
 @Composable
-private fun NavItem(tab: Tab, progress: Float, glass: Boolean, pressed: State<Float>) {
+private fun NavItem(tab: Tab, progress: Float, glass: Boolean, lens: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val tint = lerp(colors.onSurfaceVariant, if (glass) colors.primary else colors.onPrimary, progress)
+    val tint = if (lens) Color.White else lerp(colors.onSurfaceVariant, if (glass) colors.primary else colors.onPrimary, progress)
     val label = if (glass) 1f else progress
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(tab.icon, tab.title, Modifier.graphicsLayer {
-            scaleX = .92f + .08f * progress - (if (glass) .12f * pressed.value else 0f)
+            scaleX = if (lens) 1f else .92f + .08f * progress
             scaleY = scaleX
         }, tint = tint)
         Text(tab.title, modifier = Modifier.clearAndSetSemantics {}.layout { measurable, constraints ->

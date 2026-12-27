@@ -107,8 +107,16 @@ class McrateApplication : Application() {
         scope.launch(io) { if (generation == request) store.select(index.toUInt()) }
     }
 
-    internal suspend fun dropTracks(weekly: Boolean) = withContext(io) {
-        store.dropTracks(LocalDate.now().toEpochDay(), weekly).map { it.song() }
+    internal suspend fun dropTracks(weekly: Boolean, preview: Boolean = false) = withContext(io) {
+        store.dropTracks(LocalDate.now().toEpochDay(), weekly, preview).map { it.song() }
+    }
+
+    /// Запросы рекомендаций не занимают очередь диска и не задерживают поиск.
+    internal fun refreshFeed() {
+        scope.launch(Dispatchers.IO) {
+            val changed = try { catalog.refreshFeed(store) } catch (_: uniffi.mcrate_ffi.CatalogException) { false }
+            if (changed) withContext(io) { refreshCollection() }
+        }
     }
 
     internal fun played(id: String) {

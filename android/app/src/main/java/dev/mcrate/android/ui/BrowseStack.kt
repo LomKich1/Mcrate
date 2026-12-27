@@ -19,7 +19,7 @@ internal sealed interface Destination {
     data class Genre(override val title: String) : Destination
     data class Selection(val mix: Mix) : Destination { override val title = mix.title }
     enum class Feed(override val title: String) : Destination {
-        Picks("Подборки для тебя"), Mixes("Миксы"), Daily("Дневной дроп"), Weekly("Недельный дроп"),
+        Daily("Дневной дроп"), Weekly("Недельный дроп"),
     }
 }
 
@@ -52,15 +52,15 @@ internal fun BrowseStack(
                             null -> root(actions, padding)
                             is Destination.Category -> CollectionPage(music, rememberLazyListState(), padding, actions, route.kind)
                             is Detail -> DetailPage(music, route, padding)
-                            else -> DiscoveryPage(music, route, padding, actions.open)
+                            else -> DiscoveryPage(music, route, padding)
                         }
                     }
                 }
             }
         }) {
             PageEdge(top + 24.dp)
-            val opacity = if (liveGlass() && !LocalAppearance.current.quiet) .42f else 1f
-            Box(Modifier.fillMaxWidth().height(top).background(MaterialTheme.colorScheme.surface.copy(alpha = opacity))
+            val background = if (LocalGlass.current) Modifier else Modifier.background(MaterialTheme.colorScheme.surface)
+            Box(Modifier.fillMaxWidth().height(top).then(background)
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                 contentAlignment = Alignment.Center) {
