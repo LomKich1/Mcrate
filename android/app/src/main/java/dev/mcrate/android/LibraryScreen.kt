@@ -153,9 +153,8 @@ private fun Browse(
             val semantics = if (index == pager.currentPage) Modifier else Modifier.clearAndSetSemantics {}
             val tab = Tab.entries[index]
             val top = if (failed) 0.dp else padding.calculateTopPadding()
-            val inset = if (tab == Tab.Search) top else 0.dp
-            Box(Modifier.fillMaxSize().then(semantics).padding(top = inset)) {
-                content(tab, PaddingValues(top = top - inset, bottom = padding.calculateBottomPadding()))
+            Box(Modifier.fillMaxSize().then(semantics)) {
+                content(tab, PaddingValues(top = top, bottom = padding.calculateBottomPadding()))
             }
         }
     }

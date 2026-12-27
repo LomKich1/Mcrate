@@ -5,6 +5,7 @@ import androidx.activity.compose.setContent
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -123,6 +124,9 @@ class AppearanceTest {
         onNodeWithText("YouTube Music").assertDoesNotExist()
         onRoot().performTouchInput { swipe(percentOffset(.5f, .65f), percentOffset(.5f, .3f)) }
         onNodeWithText("Трек или исполнитель").assertIsNotDisplayed()
+        // Выдача должна заходить под шапку, иначе градиент обрезается сверху.
+        val results = onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        check(results.fetchSemanticsNode().boundsInRoot.top < header.top)
         onRoot().performTouchInput { swipe(percentOffset(.5f, .3f), percentOffset(.5f, .65f)) }
         onNodeWithText("Трек или исполнитель").assertIsDisplayed()
         onNodeWithTag("navbar").performTouchInput { swipe(center, centerRight - androidx.compose.ui.geometry.Offset(10f, 0f)) }

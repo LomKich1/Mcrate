@@ -41,9 +41,13 @@ internal fun PullSearch(
     val reduced = LocalReduceMotion.current
     val pull = remember(scope, keyboard, reduced) { SearchPullConnection(scope, reduced) { keyboard?.hide() } }
     BackHandler(enabled = pull.focused) { focus.clearFocus() }
-    Column(Modifier.fillMaxSize()) {
-        // Измеряем полную высоту с отступом и масштабом шрифта. Список получает остаток
-        // в том же кадре, без дополнительного верхнего отступа и пересборки на каждом шаге.
+    // Пока редактор открыт, выдача не должна перекрывать его и подсказки.
+    // После сворачивания переносим тот же отступ внутрь списка: строки теперь
+    // проходят через рассеивание шапки, не меняя начальную позицию первой строки.
+    val collapsed by remember(pull) { derivedStateOf { pull.reveal == 0f } }
+    val listPadding = if (collapsed) padding else PaddingValues(bottom = padding.calculateBottomPadding())
+    val fieldInset = if (collapsed) Modifier else Modifier.padding(top = padding.calculateTopPadding())
+    Column(Modifier.fillMaxSize().then(fieldInset)) {
         Box(Modifier.clipToBounds().layout { measurable, constraints ->
             val placeable = measurable.measure(constraints)
             pull.heightPx = placeable.height.toFloat()
@@ -57,7 +61,7 @@ internal fun PullSearch(
         // Нулевая высота скрытой подсказки внутри LazyColumn привязывала список к первому треку.
         // Отдельный слот раскрывается над выдачей без сброса её позиции.
         suggestions()
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(pull), state = list, contentPadding = padding, content = content)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().nestedScroll(pull), state = list, contentPadding = listPadding, content = content)
     }
 }
 
