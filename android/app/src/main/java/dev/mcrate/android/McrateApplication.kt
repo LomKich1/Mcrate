@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import uniffi.mcrate_ffi.CatalogException
 import uniffi.mcrate_ffi.MusicLibrary
 import uniffi.mcrate_ffi.OnlineCatalog
+import uniffi.mcrate_ffi.SongInfo
 
 internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
@@ -100,11 +101,13 @@ class McrateApplication : Application() {
 
     internal suspend fun importDocuments(uris: List<Uri>): Int {
         val tracks = withContext(Dispatchers.IO) { uris.mapNotNull { readDocument(it) } }
-        withContext(io) {
-            store.append(tracks)
-            refreshCollection()
-            publish()
-        }
+        addDocuments(tracks)
         return uris.size - tracks.size
+    }
+
+    internal suspend fun addDocuments(tracks: List<SongInfo>) = withContext(io) {
+        store.append(tracks)
+        refreshCollection()
+        publish()
     }
 }

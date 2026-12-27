@@ -10,7 +10,7 @@ import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.assertEquals
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.mcrate_ffi.MusicLibrary
@@ -29,18 +29,15 @@ class PlaybackTest {
     fun playsDocumentsAndPersistsAutomaticTransition() {
         check(context.packageName == "dev.mcrate.android.smoke") { "Запускайте через -SmokeTest" }
         val tracks = listOf(silence(context, "one", 2), silence(context, "two", 5))
-        MusicLibrary.open(context.filesDir.path).use { queue ->
-            queue.append(tracks)
-            queue.select(0u)
-            assertEquals(tracks, queue.playlist().tracks)
-        }
+        val app = context.applicationContext as McrateApplication
+        runBlocking { app.addDocuments(tracks) }
         ActivityScenario.launch(MainActivity::class.java).use { screen ->
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
             val future = MediaController.Builder(context, token).setApplicationLooper(context.mainLooper).buildAsync()
             val player = future.get(10, TimeUnit.SECONDS)
             try {
                 await { player.mediaItemCount == 2 }
-                screen.onActivity { player.prepare(); player.play() }
+                screen.onActivity { player.seekToDefaultPosition(0); player.prepare(); player.play() }
                 await { player.isPlaying && player.currentMediaItemIndex == 0 }
                 screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
                 await { player.isPlaying && player.currentMediaItemIndex == 1 }
