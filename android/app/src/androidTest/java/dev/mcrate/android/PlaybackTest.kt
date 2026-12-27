@@ -1,0 +1,87 @@
+package dev.mcrate.android
+
+import android.content.ComponentName
+import android.content.Context
+import android.os.SystemClock
+import androidx.core.content.FileProvider
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import uniffi.mcrate_ffi.LocalQueue
+import uniffi.mcrate_ffi.LocalTrack
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+
+@RunWith(AndroidJUnit4::class)
+class PlaybackTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+
+    @Test
+    fun playsDocumentsAndPersistsAutomaticTransition() {
+        check(context.packageName == "dev.mcrate.android.smoke") { "Запускайте через -SmokeTest" }
+        val tracks = listOf(silence(context, "one", 2), silence(context, "two", 5))
+        LocalQueue.open(context.filesDir.path).use { queue ->
+            queue.append(tracks)
+            queue.select(0u)
+            assertEquals(tracks, queue.playlist().tracks)
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { screen ->
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            val future = MediaController.Builder(context, token).setApplicationLooper(context.mainLooper).buildAsync()
+            val player = future.get(10, TimeUnit.SECONDS)
+            try {
+                await { player.mediaItemCount == 2 }
+                screen.onActivity { player.prepare(); player.play() }
+                await { player.isPlaying && player.currentMediaItemIndex == 0 }
+                screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+                await { player.isPlaying && player.currentMediaItemIndex == 1 }
+                instrumentation.runOnMainSync { player.pause() }
+                await { !player.isPlaying }
+                val deadline = SystemClock.elapsedRealtime() + 3000
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val state = LocalQueue.open(context.filesDir.path).use { it.playlist() }
+                    if (state.position == 1u && state.tracks == tracks) return
+                    SystemClock.sleep(50)
+                }
+                error("Переход не сохранился в Rust-очереди")
+            } finally {
+                instrumentation.runOnMainSync { player.stop(); player.release() }
+            }
+        }
+    }
+
+    private fun await(condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 10000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            var ready = false
+            instrumentation.runOnMainSync { ready = condition() }
+            if (ready) return
+            SystemClock.sleep(50)
+        }
+        error("Media3 не перешёл в ожидаемое состояние")
+    }
+
+    /** WAV PCM, моно, 16 бит. Тест не трогает общую медиатеку и не требует аудиофайлов в Git. */
+    private fun silence(context: Context, name: String, seconds: Int): LocalTrack {
+        val rate = 16000
+        val size = rate * 2 * seconds
+        val data = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
+        data.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray())
+        data.putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
+        data.put("data".toByteArray()).putInt(size)
+        val file = File(context.cacheDir, "fixtures/$name.wav")
+        file.parentFile!!.mkdirs()
+        file.writeBytes(data.array())
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixtures", file)
+        return LocalTrack(uri.toString(), name)
+    }
+}

@@ -4,8 +4,11 @@ plugins {
 }
 
 val ndkRevision = "28.2.13676358"
-val generated = layout.buildDirectory.dir("generated/rust")
 val workspace = rootDir.parentFile
+val smokeTest = providers.gradleProperty("smokeTest").isPresent
+// Тестовый APK не должен перезаписывать обычную сборку, даже если тест прерван.
+if (smokeTest) layout.buildDirectory.set(layout.projectDirectory.dir("build/smoke"))
+val generated = layout.buildDirectory.dir("generated/rust")
 
 android {
     namespace = "dev.mcrate.android"
@@ -14,7 +17,8 @@ android {
     ndkVersion = ndkRevision
 
     defaultConfig {
-        applicationId = "dev.mcrate.android"
+        applicationId = if (smokeTest) "dev.mcrate.android.smoke" else "dev.mcrate.android"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 37
         versionCode = 1
@@ -22,6 +26,12 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    if (smokeTest) {
+        sourceSets.getByName("debug").apply {
+            manifest.srcFile("src/smoke/AndroidManifest.xml")
+            res.directories.add("src/smoke/res")
+        }
+    }
     buildFeatures { compose = true }
     sourceSets.getByName("main").jniLibs.directories.add(generated.get().dir("jniLibs").asFile.path)
     compileOptions {
@@ -71,4 +81,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-session:1.11.2")
     implementation("net.java.dev.jna:jna:5.18.1@aar")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
