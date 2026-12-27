@@ -78,7 +78,7 @@ internal fun BrowseStack(
             }
         }) {
             // Сдвигаем только шапку и край размытия, оставляя поле поиска на месте.
-            val lift = with(LocalDensity.current) { 3.toDp() }
+            val lift = with(LocalDensity.current) { 14.toDp() }
             PageEdge(top - lift)
             Box(Modifier.fillMaxWidth().offset(y = -lift).height(top)
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
