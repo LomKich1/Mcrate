@@ -1,13 +1,13 @@
 //! Дизайн Liquid Glass. Стекло рисует крейт egui_glass (шейдер на wgpu: блюр + преломление
 //! краёв + блик). LiveBackdrop рисует страницу (обои и содержимое без подложки) за кадром.
-//! Рейка плавает над обоями; плеер — над содержимым страницы. Раскладка собрана в
+//! Боковые колонки плоские; плеер плавает над содержимым страницы. Раскладка собрана в
 //! `app.rs` (glass_layout), здесь только материал и кирпичики фоновых поверхностей.
 
 use egui::{Color32, ColorImage, Margin, Painter, Rect, Shape, TextureId, Ui, layers::ShapeIdx, pos2, vec2};
 use egui_glass::{Glass, GlassStyle, LiveBackdropQuality};
 
 use super::{Palette, Surface, Theme, material3, with_alpha};
-use crate::settings::GlassQuality;
+use crate::settings::{GlassQuality, GraphicsSettings};
 
 /// Боковой внутренний отступ мини-плеера: на нём стоит обложка.
 const PLAYER_PAD_X: i8 = 24;
@@ -16,9 +16,6 @@ pub(crate) const PLAYER_COVER_RADIUS: f32 = 14.0;
 /// Скругление мини-плеера. Концентрично обложке: внешний радиус = внутренний + отступ между краями.
 const PLAYER_RADIUS: f32 = PLAYER_COVER_RADIUS + PLAYER_PAD_X as f32;
 
-/// Скругление больших поверхностей: рейки и панелей.
-/// Концентрично содержимому рейки: пункт меню (радиус 24) стоит в 12 точках от края.
-pub(crate) const PANE_RADIUS: f32 = 36.0;
 /// Скругление меню Liquid Glass.
 pub(crate) const MENU_RADIUS: f32 = 20.0;
 /// Скругление окон Liquid Glass: кнопка-таблетка (радиус 22) стоит в 24 точках от края.
@@ -26,7 +23,7 @@ pub(crate) const DIALOG_RADIUS: f32 = 46.0;
 /// Непрозрачность плёнки у меню и окон: под ними чужой текст, он не должен спорить с их текстом.
 const FLOATING_ALPHA: u8 = 224;
 
-/// Размытие середины стекла относительно настройки «Радиус блюра».
+/// Размытие середины стекла относительно настройки «Размытие».
 const BLUR_SCALE: f32 = 0.8;
 /// Смещение фона у самого края на единицу настройки «Преломление», точки.
 const BEND_SCALE: f32 = 4.4;
@@ -38,28 +35,115 @@ const EDGE_CLARITY: f32 = 0.8;
 const SHADOW_RADIUS: f32 = 36.0;
 const SHADOW_OFFSET: f32 = 12.0;
 
+/// Ограничиваем и значения из файла: ползунки могут ни разу не открыться.
+fn bounded(value: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
+    value.max(*range.start()).min(*range.end())
+}
+
 /// Общий материал всех стеклянных поверхностей: кромка из преломлённого фона и мягкая широкая тень,
 /// без обводки. Размеры фаски и тени у мелких элементов уменьшает сам шейдер.
 fn material(theme: &Theme, corner_radius: f32) -> GlassStyle {
     let s = &theme.settings;
     let p = &theme.palette;
-    GlassStyle {
+    let quiet = s.glass_reduce_transparency;
+    let mut style = GlassStyle {
         corner_radius,
-        blur: s.blur_radius * BLUR_SCALE,
-        refraction: s.refraction * BEND_SCALE,
+        blur: bounded(s.blur_radius, GraphicsSettings::GLASS_BLUR) * BLUR_SCALE,
+        refraction: bounded(s.refraction, GraphicsSettings::GLASS_REFRACTION) * BEND_SCALE,
         edge_width: BEVEL_WIDTH,
-        chromatic: 0.12,
+        chromatic: bounded(s.glass_chromatic, GraphicsSettings::GLASS_FRACTION),
         // Настройка «Плотность стекла»: при нуле остаётся чистый блюр, при единице стекло почти глухое.
-        tint: with_alpha(p.surface_container_high, (s.glass_opacity.clamp(0.0, 1.0) * 255.0) as u8),
+        tint: with_alpha(p.surface_container_high, (bounded(s.glass_opacity, GraphicsSettings::GLASS_FRACTION) * 255.0) as u8),
         // На тёмной странице стекло чуть светлее фона, иначе оно с ним сливается.
         brightness: if p.dark { 1.10 } else { 1.04 },
-        saturation: 1.35,
-        edge_light: if p.dark { 1.15 } else { 0.9 },
+        saturation: bounded(s.glass_saturation, GraphicsSettings::GLASS_FACTOR),
+        edge_light: bounded(s.glass_edge_light, GraphicsSettings::GLASS_FACTOR) * if p.dark { 1.15 } else { 0.9 },
         edge_clarity: EDGE_CLARITY,
-        shadow: if p.dark { 0.40 } else { 0.16 },
+        adaptive_contrast: bounded(s.glass_contrast, GraphicsSettings::GLASS_FRACTION) * if p.dark { -1.0 } else { 1.0 },
+        pointer_light: if s.reduce_motion { 0.0 } else { bounded(s.glass_pointer_light, GraphicsSettings::GLASS_FRACTION) },
+        shadow: bounded(s.glass_shadow, GraphicsSettings::GLASS_FACTOR) * if p.dark { 0.40 } else { 0.16 },
         shadow_radius: SHADOW_RADIUS,
         shadow_offset: SHADOW_OFFSET,
         ..GlassStyle::regular()
+    };
+    if quiet {
+        style.tint = with_alpha(p.surface_container_high, style.tint.a().max(236));
+        style.refraction = 0.0;
+        style.chromatic = 0.0;
+        style.pointer_light = 0.0;
+        style.edge_light *= 0.3;
+    }
+    style
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    use crate::settings::ThemePreset;
+
+    #[test]
+    fn glass_shader_validates_with_interaction_uniforms() {
+        use wgpu::naga::{
+            front::wgsl,
+            valid::{Capabilities, ValidationFlags, Validator},
+        };
+        let source = include_str!("../../../vendor/egui_glass/src/glass.wgsl");
+        let module = wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+    }
+
+    #[test]
+    fn lower_transparency_overrides_optics_without_changing_the_saved_values() {
+        let mut theme = Theme::new(&GraphicsSettings { glass_reduce_transparency: true, ..Default::default() });
+        let plain = material(&theme, 22.0);
+        assert!(plain.tint.a() >= 236);
+        assert_eq!((plain.refraction, plain.chromatic, plain.pointer_light), (0.0, 0.0, 0.0));
+        theme.settings.glass_reduce_transparency = false;
+        assert!(material(&theme, 22.0).refraction > 0.0);
+    }
+
+    #[test]
+    fn reduced_motion_keeps_static_light_and_contrast() {
+        let theme = Theme::new(&GraphicsSettings { reduce_motion: true, ..Default::default() });
+        let s = material(&theme, 22.0);
+        assert_eq!(s.pointer_light, 0.0);
+        assert!(s.edge_light > 0.0 && s.adaptive_contrast.abs() > 0.0);
+    }
+
+    #[test]
+    fn glass_material_scales_light_and_shadow_for_each_palette() {
+        for (preset, light, shadow) in [(ThemePreset::Dark, 1.15, 0.40), (ThemePreset::Light, 0.9, 0.16)] {
+            let mut theme = Theme::new(&GraphicsSettings { theme: preset, ..Default::default() });
+            let base = material(&theme, MENU_RADIUS);
+            assert_eq!((base.chromatic, base.saturation), (0.04, 1.35));
+            assert_eq!((base.edge_light, base.shadow), (light, shadow));
+            theme.settings.glass_edge_light = 0.5;
+            theme.settings.glass_shadow = 1.5;
+            theme.settings.glass_chromatic = 0.0;
+            theme.settings.glass_saturation = 0.75;
+            let custom = material(&theme, MENU_RADIUS);
+            assert_eq!((custom.edge_light, custom.shadow), (light * 0.5, shadow * 1.5));
+            assert_eq!((custom.chromatic, custom.saturation), (0.0, 0.75));
+        }
+    }
+
+    #[test]
+    fn glass_material_bounds_invalid_values_before_rendering() {
+        let settings = GraphicsSettings {
+            blur_radius: f32::INFINITY,
+            refraction: -1.0,
+            glass_opacity: 3.0,
+            glass_chromatic: f32::NAN,
+            glass_edge_light: f32::NEG_INFINITY,
+            glass_shadow: 10.0,
+            glass_saturation: 4.0,
+            ..Default::default()
+        };
+        let style = material(&Theme::new(&settings), MENU_RADIUS);
+        assert_eq!((style.blur, style.refraction), (48.0 * BLUR_SCALE, 0.0));
+        assert_eq!(style.tint.a(), 255);
+        assert_eq!((style.chromatic, style.edge_light), (0.0, 0.0));
+        assert_eq!((style.shadow, style.saturation), (0.8, 2.0));
     }
 }
 
@@ -68,21 +152,45 @@ fn material(theme: &Theme, corner_radius: f32) -> GlassStyle {
 pub fn control_style(theme: &Theme, prominent: bool, corner_radius: f32) -> GlassStyle {
     let p = &theme.palette;
     let base = material(theme, corner_radius);
-    if prominent { GlassStyle { tint: with_alpha(p.primary, if p.dark { 136 } else { 120 }), ..base } } else { base }
+    if prominent {
+        // У акцентной кнопки цвет надписи — on_primary, а не on_surface.
+        GlassStyle {
+            tint: with_alpha(p.primary, if theme.settings.glass_reduce_transparency { 255 } else { 206 }),
+            adaptive_contrast: -base.adaptive_contrast,
+            ..base
+        }
+    } else {
+        base
+    }
 }
 
 /// Стеклянная подложка меню и окон: то же стекло с плотной плёнкой. `slot` зарезервирован в слое
 /// до содержимого (`Shape::Noop`), а `rect` известен только после него.
 pub(crate) fn paint_floating(ui: &Ui, theme: &Theme, slot: ShapeIdx, rect: Rect, corner_radius: f32) {
     let base = material(theme, corner_radius);
-    let style = GlassStyle { tint: with_alpha(theme.palette.surface_container_high, FLOATING_ALPHA), ..base };
+    let style = GlassStyle { tint: with_alpha(theme.palette.surface_container_high, FLOATING_ALPHA.max(base.tint.a())), ..base };
     ui.painter().set(slot, egui_glass::glass_shape(ui, rect, &style));
+}
+
+/// Одна линза на весь переход: лёгкая в строке, более плотная под результатами.
+pub(crate) fn search_surface(ui: &Ui, theme: &Theme, rect: Rect, radius: f32, reveal: f32) -> Shape {
+    let mut style = material(theme, radius);
+    let from = if theme.settings.glass_reduce_transparency { style.tint.a() } else { 0 };
+    style.tint =
+        with_alpha(theme.palette.surface_container, egui::lerp(from as f32..=FLOATING_ALPHA.max(style.tint.a()) as f32, reveal) as u8);
+    style.shadow *= reveal;
+    style.refraction *= 1.0 - 0.55 * reveal;
+    egui_glass::glass_shape(ui, rect, &style)
 }
 
 /// Настоящее стекло без фона: преломление и блик у края, но ни плёнки, ни тени. Так выглядят поле поиска и вкладки над
 /// колонкой треков: они стоят прямо на странице и не должны выглядеть отдельной карточкой.
 pub(crate) fn clear_glass(ui: &Ui, theme: &Theme, rect: Rect, corner_radius: f32) -> Shape {
-    let style = GlassStyle { tint: Color32::TRANSPARENT, shadow: 0.0, ..material(theme, corner_radius) };
+    let mut style = material(theme, corner_radius);
+    style.shadow = 0.0;
+    if !theme.settings.glass_reduce_transparency {
+        style.tint = Color32::TRANSPARENT;
+    }
     egui_glass::glass_shape(ui, rect, &style)
 }
 
@@ -174,40 +282,21 @@ pub fn paint_background(theme: &Theme, ui: &mut Ui, rect: egui::Rect) {
 }
 
 pub fn surface<R>(theme: &Theme, ui: &mut Ui, role: Surface, add: impl FnOnce(&mut Ui) -> R) -> R {
-    // Контентный слой никогда не становится стеклянным: это сохраняет читаемость
-    // больших списков и экранов настроек. Остальные поверхности используют материал.
-    if !theme.glass_active() || role == Surface::Content {
+    // Медиатека и сведения — обычные колонки с теми же полями, что в Material 3.
+    // Только плеер находится над основным слоем и преломляет его содержимое.
+    if !theme.glass_active() || role != Surface::PlayerBar {
         return material3::surface(theme, ui, role, add);
     }
 
-    let radius = match role {
-        Surface::PlayerBar => PLAYER_RADIUS,
-        // Правая панель стоит рядом с контентной (она рисуется как M3 с `pane_radius`), поэтому углы у них одни.
-        Surface::SidePanel => f32::from(theme.pane_radius()),
-        _ => PANE_RADIUS,
-    };
-    let style = material(theme, radius);
-    let margin = glass_margin(role);
+    let style = material(theme, PLAYER_RADIUS);
 
     // Не даём контейнеру стекла перезаписать палитру дочерних контролов приложения.
     Glass::new(style)
-        .inner_margin(margin)
+        .inner_margin(Margin::symmetric(PLAYER_PAD_X, 12))
         .preserve_theme(true)
         .show(ui, |ui| {
-            match role {
-                Surface::Rail | Surface::SidePanel | Surface::Content => ui.set_min_size(ui.available_size()),
-                Surface::PlayerBar => ui.set_min_width(ui.available_width()),
-            }
+            ui.set_min_width(ui.available_width());
             add(ui)
         })
         .inner
-}
-
-/// Внутренние отступы стеклянной поверхности `role`.
-fn glass_margin(role: Surface) -> Margin {
-    match role {
-        Surface::Rail | Surface::SidePanel => Margin::symmetric(12, 14),
-        Surface::Content => Margin::same(20),
-        Surface::PlayerBar => Margin::symmetric(PLAYER_PAD_X, 12),
-    }
 }

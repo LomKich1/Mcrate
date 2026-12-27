@@ -52,28 +52,13 @@ impl McrateApp {
         }
     }
 
-    /// Обычное содержимое главной: в Material 3 лента рекомендаций, в Liquid Glass прежние волна и полки.
+    /// У обеих тем одна лента. В Glass остаются визуализация и локальная подборка.
     fn home_content(&mut self, ui: &mut Ui, theme: &Theme) {
-        if !theme.glass_active() {
-            self.home_feed_view(ui, theme);
-            return;
-        }
-        // При «звуковой топографии» волны нет: линии уже нарисованы фоном в `home_view`.
-        if theme.settings.home_visual == HomeVisual::Wave {
+        if theme.glass_active() && theme.settings.home_visual == HomeVisual::Wave {
             self.home_wave(ui, theme);
-        }
-
-        if self.ctl.library.is_empty() {
             ui.add_space(24.0);
-            self.home_empty(ui, theme);
-        } else {
-            ui.add_space(28.0);
-            self.home_quick(ui, theme);
-            ui.add_space(28.0);
-            self.home_artists(ui, theme);
-            ui.add_space(28.0);
-            self.home_chart(ui, theme);
         }
+        self.home_feed_view(ui, theme);
     }
 
     /// Пустая библиотека: заголовок и кнопка вместо полок.

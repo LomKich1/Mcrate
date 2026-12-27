@@ -30,7 +30,7 @@ const CHOICE_GAP: f32 = 10.0;
 /// Высота сегментированного выбора, px.
 const SEGMENT_H: f32 = 32.0;
 /// Радиус дорожки и бегунка сегментированного выбора, px.
-const SEGMENT_RADIUS: f32 = 9.0;
+const SEGMENT_RADIUS: f32 = SEGMENT_H * 0.5;
 /// Размеры переключателя iOS, px.
 const SWITCH_SIZE: (f32, f32) = (51.0, 31.0);
 /// Радиус круглого бегунка переключателя, px.
@@ -279,8 +279,12 @@ fn paint_switch(ui: &Ui, theme: &Theme, id: Id, center: egui::Pos2, on: bool) {
     ui.painter().rect_filled(track, SWITCH_SIZE.1 * 0.5, off.lerp_to_gamma(p.primary, t));
     let travel = SWITCH_SIZE.0 - SWITCH_SIZE.1;
     let knob = pos2(track.left() + SWITCH_SIZE.1 * 0.5 + travel * t, center.y);
-    ui.painter().circle_filled(knob + vec2(0.0, 1.5), SWITCH_KNOB_RADIUS, Color32::from_black_alpha(46));
-    ui.painter().circle_filled(knob, SWITCH_KNOB_RADIUS, Color32::WHITE);
+    let stretch = 4.0 * t * (1.0 - t);
+    let h = SWITCH_KNOB_RADIUS * 2.0 + stretch * 2.0;
+    let lens = Rect::from_center_size(knob, vec2(h + 7.0 * stretch, h));
+    ui.painter().rect_filled(lens.translate(vec2(0.0, 1.5)), h * 0.5, Color32::from_black_alpha(40));
+    ui.painter().rect_filled(lens, h * 0.5, Color32::from_white_alpha((255.0 - stretch * 105.0) as u8));
+    ui.painter().rect_stroke(lens, h * 0.5, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
 }
 
 /// Сегментированный выбор iOS: общая дорожка, выбранный сегмент приподнят. Недоступный сегмент с замком.
@@ -290,24 +294,18 @@ fn paint_segments(ui: &Ui, theme: &Theme, row_id: Id, area: Rect, choice: &mut C
     let seg_w = area.width() / count as f32;
     ui.painter().rect_filled(area, SEGMENT_RADIUS, with_alpha(p.on_surface, 26));
     let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
-    for (i, chip) in choice.chips.iter().enumerate() {
-        let seg = Rect::from_min_size(pos2(area.left() + seg_w * i as f32, area.top()), vec2(seg_w, SEGMENT_H));
-        let sense = if chip.locked { Sense::hover() } else { Sense::click() };
-        let resp = ui.interact(seg, row_id.with(("segment", i)), sense);
-        let selected = *choice.selected == i;
-        if selected {
-            let knob = seg.shrink(2.0);
-            let fill = if p.dark { with_alpha(p.on_surface, 52) } else { Color32::WHITE };
-            ui.painter().rect_filled(knob, SEGMENT_RADIUS - 2.0, fill);
-            if !p.dark {
-                ui.painter().rect_stroke(
-                    knob,
-                    SEGMENT_RADIUS - 2.0,
-                    Stroke::new(1.0, with_alpha(p.on_surface, 22)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
+    let segments: Vec<_> =
+        (0..count).map(|i| Rect::from_min_size(pos2(area.left() + seg_w * i as f32, area.top()), vec2(seg_w, SEGMENT_H))).collect();
+    if choice.chips.is_empty() {
+        return;
+    }
+    if let Some(index) = crate::ui::liquid_selector::selector(ui, theme, row_id.with("choice"), &segments, *choice.selected, |i| {
+        let chip = &choice.chips[i];
+        (!chip.locked).then_some(chip.label)
+    }) {
+        *choice.selected = index;
+    }
+    for (chip, seg) in choice.chips.iter().zip(segments) {
         let color = if chip.locked { with_alpha(p.on_surface_variant, 120) } else { p.on_surface };
         let clip = ui.painter().with_clip_rect(seg.shrink2(vec2(4.0, 0.0)));
         if chip.locked {
@@ -318,11 +316,8 @@ fn paint_segments(ui: &Ui, theme: &Theme, row_id: Id, area: Rect, choice: &mut C
         } else {
             clip.text(seg.center(), Align2::CENTER_CENTER, chip.label, font.clone(), color);
         }
-        let (label, locked) = (chip.label.to_string(), chip.locked);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !locked, selected, label.clone()));
-        let cursor = if chip.locked { CursorIcon::NotAllowed } else { CursorIcon::PointingHand };
-        if resp.on_hover_cursor(cursor).clicked() && !chip.locked {
-            *choice.selected = i;
+        if chip.locked && ui.rect_contains_pointer(seg) {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
     }
 }

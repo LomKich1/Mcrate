@@ -130,10 +130,14 @@ impl McrateApp {
         let dim = Color32::from_black_alpha((148.0 * smooth(t)) as u8);
         let modal = Modal::new(id).area(area).frame(Frame::NONE).backdrop_color(dim).show(ctx, |ui| {
             ui.set_min_size(surface.size());
-            let radius = egui::lerp(origin.height() * 0.5..=18.0, smooth(t));
             let p = &theme.palette;
-            let start = if theme.glass_active() { p.surface_container.gamma_multiply(0.65) } else { p.surface_container_high };
-            ui.painter().rect_filled(surface, radius, start.lerp_to_gamma(p.surface_container, reveal));
+            if theme.glass_active() {
+                let radius = egui::lerp(origin.height() * 0.5..=34.0, smooth(t));
+                ui.painter().add(crate::theme::glass::search_surface(ui, theme, surface, radius, reveal));
+            } else {
+                let radius = egui::lerp(origin.height() * 0.5..=18.0, smooth(t));
+                ui.painter().rect_filled(surface, radius, p.surface_container_high.lerp_to_gamma(p.surface_container, reveal));
+            }
             if reveal < 1.0 {
                 let mut hint = ui.new_child(UiBuilder::new().max_rect(head));
                 hint.multiply_opacity(1.0 - reveal);

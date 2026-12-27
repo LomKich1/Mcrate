@@ -404,7 +404,25 @@ impl McrateApp {
 /// Картинка за шапкой: своя у плейлиста на сервисе, иначе обложка первого трека. Уходит в цвет страницы снизу и слева.
 pub(super) fn paint_backdrop(ui: &mut Ui, theme: &Theme, rect: Rect, artwork: Option<&str>, first: Option<&Track>, offset: f32) {
     // Свой фон приложения заменяет картинку шапки: её растворение в сплошной цвет легло бы поверх него плашкой.
-    if theme.settings.background.is_some() || theme.glass_active() {
+    if theme.settings.background.is_some() {
+        return;
+    }
+    if theme.glass_active() {
+        // На общих обоях не вставляем прямоугольник с собственным непрозрачным фоном.
+        // Из обложки берём рассеянный цвет, сводя его к нулю по всем четырём краям.
+        if let Some(colors) = first.and_then(super::widgets::edge_colors)
+            && rect.is_positive()
+            && ui.is_rect_visible(rect)
+        {
+            let stops = [0.12, 0.30, 0.55, 0.80].map(|t| rect.left() + rect.width() * t);
+            shade::fill(ui, rect, 0.0, &stops, |x, y| {
+                let u = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                let v = ((y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                let hue = colors[0].lerp_to_gamma(colors[1], u).lerp_to_gamma(colors[2].lerp_to_gamma(colors[3], u), v);
+                let weight = (u / 0.30).min((1.0 - u) / 0.70) * 4.0 * v * (1.0 - v);
+                with_alpha(hue, (weight * 58.0) as u8)
+            });
+        }
         return;
     }
     let color = edge_fade_color(theme).unwrap_or(theme.palette.surface);

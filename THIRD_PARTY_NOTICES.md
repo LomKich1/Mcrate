@@ -4,18 +4,12 @@
 - Автор: Google. Лицензия: Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0
 - Источник шрифта: https://github.com/google/material-design-icons
 - Подключён через крейт `egui_material_icons` (лицензия MIT) — https://github.com/lucasmerlin/hello_egui
-- Шрифт вшит в исполняемый файл Mcrate без изменений; используется в теме Material 3.
+- Шрифт вшит в исполняемый файл Mcrate без изменений; используется в темах Material 3 и Liquid Glass.
 
 ## Open Sans (шрифт текста Material 3)
 - Автор: The Open Sans Project Authors (Google). Лицензия: Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0
 - Источник: https://github.com/googlefonts/opensans
 - Файлы `mcrate-app/assets/fonts/OpenSans-Regular.ttf` и `OpenSans-Medium.ttf` вшиты в исполняемый файл без изменений; используются в теме Material 3.
-
-## Fluent UI System Icons (Liquid Glass)
-- Автор: Microsoft. Лицензия: MIT — https://github.com/microsoft/fluentui-system-icons/blob/main/LICENSE.
-- Репозиторий: https://github.com/microsoft/fluentui-system-icons (глифы Filled и Regular).
-- Подключены через `iconflow` (MIT — https://github.com/FerrisMind/iconflow/blob/main/LICENSE), пакет `pack-fluentui`; в egui регистрируется только масштабируемое семейство `Fluent UI Regular Resizable`.
-- В Liquid Glass всё залито, кроме «Повтор» и пустого сердца (контур); в Material 3 остаются Material Symbols.
 
 ## Цветовые темы
 Цвета готовых тем (Тёмная, Светлая, Монохром, Эмбермайр и другие) перенесены из проекта

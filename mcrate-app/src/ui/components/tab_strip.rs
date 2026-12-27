@@ -319,16 +319,15 @@ pub(in crate::ui) fn paint_glass_tab_strip(ui: &mut Ui, theme: &Theme, slot: &Gl
         rects.push(Rect::from_min_size(pos2(x, rect.top()), vec2(*width, TAB_HEIGHT)));
         x += width + slot.gap;
     }
-    let mut clicked = None;
+    let clicked =
+        crate::ui::liquid_selector::selector(ui, theme, ui.scope_id().with(salt), &rects, slot.selected, |i| Some(slot.tabs[i].0.as_str()));
     for (index, ((label, _), tab_rect)) in slot.tabs.iter().zip(&rects).enumerate() {
-        let response = ui.interact(*tab_rect, ui.scope_id().with(("tab", index)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let active = index == slot.selected;
-        paint_tab_glass(ui, theme, &response, *tab_rect, label, active);
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
-        if response.clicked() && !active {
-            clicked = Some(index);
-        }
+        let active = index == clicked.unwrap_or(slot.selected);
+        let fg = if active || ui.rect_contains_pointer(*tab_rect) { theme.palette.on_surface } else { theme.palette.on_surface_variant };
+        let size = theme.text_size(TextRole::TitleMedium);
+        let font = if active { FontId::new(size, crate::fonts::semibold()) } else { FontId::proportional(size) };
+        let text = crate::ui::widgets::elided(ui.painter(), label, font, fg, (tab_rect.width() - 4.0).max(1.0));
+        ui.painter().galley(tab_rect.center() - text.size() * 0.5, text, fg);
     }
-    paint_indicator(ui, theme, (salt, TabLook::ClearCapsule), &rects, (slot.selected, clicked));
     clicked
 }

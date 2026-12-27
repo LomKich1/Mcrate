@@ -17,7 +17,10 @@ pub fn glass_shape(ui: &Ui, rect: Rect, style: &GlassStyle) -> Shape {
         None => backdrop_state(ui.ctx()).map(|s| (s.rect, s.fill)).unwrap_or((rect, Color32::TRANSPARENT)),
     };
     let margin = style.shadow_radius * 1.5;
-    let callback = GlassCallback::new(rect, backdrop_rect, fill, *style, ui.painter().opacity(), ui.ctx().cumulative_pass_nr());
+    let mut callback = GlassCallback::new(rect, backdrop_rect, fill, *style, ui.painter().opacity(), ui.ctx().cumulative_pass_nr());
+    if style.pointer_light > 0.0 && ui.is_enabled() {
+        callback.pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.expand(96.0).contains(*p));
+    }
     Shape::Callback(egui_wgpu::Callback::new_paint_callback(rect.expand(margin), callback))
 }
 

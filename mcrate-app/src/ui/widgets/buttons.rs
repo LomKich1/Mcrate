@@ -96,7 +96,7 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
         p.on_surface
     };
     let scale = visual_rect.width() / response.rect.width().max(1.0);
-    icons::paint_scaled(theme, ui.painter(), icon, visual_rect.center(), (diameter * 0.58, scale), foreground);
+    paint_button_glyph(ui, theme, &response, (icon, diameter), (visual_rect.center(), scale), foreground);
     crate::ui::tooltip::tip(response, theme, tip).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -123,19 +123,11 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
         .show_with(ui, |ui, resp, rect| press_button(ui, resp.id, resp, rect).0);
     let foreground = if kind == ButtonKind::Filled { p.on_primary } else { p.on_surface };
     let scale = visual_rect.width() / response.rect.width().max(1.0);
-    let icon_width = if icon.is_some() { 28.0 } else { 0.0 };
-    let content_width = galley.size().x + icon_width;
-    let original_left = response.rect.center().x - content_width * 0.5;
-    let middle = response.rect.center();
-    press_content(ui, PressShift::uniform(middle, scale), |ui| {
-        let mut x = original_left;
-        if let Some(icon) = icon {
-            icons::paint_scaled(theme, ui.painter(), icon, pos2(original_left + 10.0, middle.y), (18.0, 1.0), foreground);
-            x += icon_width;
-        }
-        let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
-        let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font, foreground);
-        ui.painter().galley(pos2(x, middle.y - text_galley.size().y * 0.5), text_galley, foreground);
+    let icon_width = if icon.is_some() { PILL_ICON_W } else { 0.0 };
+    let width = galley.size().x + icon_width + 2.0 * PILL_PAD_X;
+    let content = Rect::from_center_size(response.rect.center(), vec2(width, PILL_H));
+    press_content(ui, PressShift::uniform(response.rect.center(), scale), |ui| {
+        paint_pill_content(ui.painter(), theme, (label, icon, foreground), content);
     });
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -173,44 +165,44 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
         icon_button_m3(ui, theme, &resp, visual_rect, (kind, active, idle_fill));
     }
 
-    let mut glyph_center = visual_rect.center();
-    if icon == Icon::Play && theme.glass_active() {
-        glyph_center.x += 1.2;
-    }
-    // Material 3: значок 20 или 24 px по размеру кнопки. Liquid Glass считает от диаметра, как раньше.
-    let glyph = if glass {
-        diameter * 0.6
-    } else if diameter >= HIT_MIN {
-        24.0
-    } else {
-        20.0
-    };
-    // Значок рисуется как в покое и сжимается готовой картинкой: если каждый кадр раскладывать его под новый масштаб,
-    // положение шрифта округляется до пикселя то так, то так, и значок дрожит.
-    press_content(ui, PressShift::uniform(visual_rect.center(), scale), |ui| {
-        paint_button_glyph(ui, theme, &resp, (icon, glyph_center, glyph), fg);
-    });
+    paint_button_glyph(ui, theme, &resp, (icon, diameter), (visual_rect.center(), scale), fg);
     let resp = crate::ui::tooltip::tip(resp, theme, tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
 }
 
-/// Значок круглой кнопки в покое, `size` px. В Material 3 пауза и перемотка рисуются своими фигурами ради анимации.
-fn paint_button_glyph(ui: &Ui, theme: &Theme, resp: &Response, (icon, center, size): (Icon, Pos2, f32), color: Color32) {
-    let glass = theme.glass_active();
+/// Размер значка обычной круглой кнопки и эталонная сторона для пропорций фигур, px.
+const BUTTON_ICON: f32 = 24.0;
+/// В маленьких круглых кнопках и рядом с подписью значок компактнее, px.
+const SMALL_ICON: f32 = 20.0;
+/// Высота паузы в эталонном значке, px.
+const PAUSE_HEIGHT: f32 = 14.0;
+/// Высота полоски перемотки в эталонном значке, px.
+const SKIP_HEIGHT: f32 = 12.0;
+
+/// В обеих темах фигуры и глифы рисуются в размере покоя. Масштабируем готовый рисунок, чтобы при нажатии
+/// и наведении шрифт не округлялся каждый кадр до другого пикселя.
+fn paint_button_glyph(
+    ui: &mut Ui,
+    theme: &Theme,
+    resp: &Response,
+    (icon, diameter): (Icon, f32),
+    (center, scale): (Pos2, f32),
+    color: Color32,
+) {
+    let size = if diameter >= HIT_MIN { BUTTON_ICON } else { SMALL_ICON };
     let still = theme.settings.reduce_motion;
-    if !glass && matches!(icon, Icon::Play | Icon::Pause) {
-        // Пауза в значке 24 px высотой 14: рисуем сами, чтобы она превращалась в треугольник.
-        play_pause::paint(ui, resp.id, (center, size * 14.0 / 24.0), (icon == Icon::Play, still), color);
-    } else if !glass && matches!(icon, Icon::Heart | Icon::HeartOutline) {
-        paint_heart(ui.painter(), center, size, color, icon == Icon::Heart);
-    } else if !glass && matches!(icon, Icon::Next | Icon::Prev) {
-        // Значок перемотки 24 px высотой 12: рисуем сами ради анимации по нажатию.
-        let state = (icon == Icon::Next, resp.clicked(), still);
-        skip::paint(ui, resp.id, (center, size * 12.0 / 24.0), state, color);
-    } else {
-        icons::paint_scaled(theme, ui.painter(), icon, center, (size, 1.0), color);
-    }
+    press_content(ui, PressShift::uniform(center, scale), |ui| match icon {
+        Icon::Play | Icon::Pause => {
+            play_pause::paint(ui, resp.id, (center, size * PAUSE_HEIGHT / BUTTON_ICON), (icon == Icon::Play, still), color);
+        }
+        Icon::Heart | Icon::HeartOutline => paint_heart(ui.painter(), center, size, color, icon == Icon::Heart),
+        Icon::Next | Icon::Prev => {
+            let state = (icon == Icon::Next, resp.clicked(), still);
+            skip::paint(ui, resp.id, (center, size * SKIP_HEIGHT / BUTTON_ICON), state, color);
+        }
+        _ => icons::paint(theme, ui.painter(), icon, center, size, color),
+    });
 }
 
 /// Один симметричный контур для обоих состояний лайка, без обрезки по границам глифа.
@@ -370,8 +362,7 @@ pub(crate) fn place_at<R>(ui: &mut Ui, center: Pos2, size: f32, add: impl FnOnce
 }
 
 /// Кнопка-сердечко «Нравится»: пустое сердце, если лайка нет, и залитое, если он стоит. Одна и та же в плеере
-/// и в «Сейчас играет». В Liquid Glass сердце у Fluent есть и залитое, и контурное: залитое уже само показывает лайк,
-/// поэтому подложки за ним нет, включённое состояние только красит значок.
+/// и в «Сейчас играет». В Liquid Glass лайк дополнительно выделяется цветом, без подложки.
 pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32) -> Response {
     icon_button(ui, theme, IconButton::like(theme, liked, diameter))
 }
@@ -394,7 +385,7 @@ const PILL_H: f32 = 40.0;
 const GLASS_PILL_MIN_H: f32 = 44.0;
 
 /// Место под значок в «таблетке»: сам значок (20) и просвет до подписи (8).
-const PILL_ICON_W: f32 = 20.0 + 8.0;
+const PILL_ICON_W: f32 = SMALL_ICON + 8.0;
 
 /// Кнопка-«таблетка» с текстом и необязательной иконкой.
 pub(crate) fn pill_button(ui: &mut Ui, theme: &Theme, label: &str, icon: Option<Icon>, kind: ButtonKind) -> Response {
@@ -457,7 +448,7 @@ pub(crate) fn pill_button_width(ui: &mut Ui, theme: &Theme, label: &str, icon: O
 fn paint_pill_content(painter: &Painter, theme: &Theme, (label, icon, fg): (&str, Option<Icon>, Color32), rect: Rect) {
     let mut x = rect.left() + PILL_PAD_X;
     if let Some(icon) = icon {
-        icons::paint_scaled(theme, painter, icon, pos2(x + 10.0, rect.center().y), (20.0, 1.0), fg);
+        icons::paint(theme, painter, icon, pos2(x + SMALL_ICON * 0.5, rect.center().y), SMALL_ICON, fg);
         x += PILL_ICON_W;
     }
     let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(theme.text_size(TextRole::LabelLarge)), fg);

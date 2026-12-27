@@ -28,6 +28,10 @@ pub struct GlassStyle {
     /// Mcrate: strength of the light caught by the bevel. Its colour comes from the
     /// backdrop under the edge; there is no painted outline.
     pub edge_light: f32,
+    /// Signed legibility correction: negative for light text, positive for dark text.
+    pub adaptive_contrast: f32,
+    /// Extra reflection near the cursor; zero leaves the lighting static.
+    pub pointer_light: f32,
     /// Mcrate: how much the blur is reduced towards the outline, 0..=1, so the bend
     /// of the backdrop stays visible.
     pub edge_clarity: f32,
@@ -61,6 +65,8 @@ impl GlassStyle {
             brightness: 1.06,
             saturation: 1.2,
             edge_light: 0.9,
+            adaptive_contrast: 0.0,
+            pointer_light: 0.0,
             edge_clarity: 0.8,
             // iOS on a white page: no drop shadow, just a faint wide halo (Photos toolbar).
             shadow: 0.045,

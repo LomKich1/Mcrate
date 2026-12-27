@@ -161,6 +161,20 @@ pub struct GraphicsSettings {
     pub refraction: f32,
     /// Непрозрачность «плёнки» стекла: 0 = чистый блюр, 1 = плотная заливка.
     pub glass_opacity: f32,
+    /// Дисперсия: насколько расходятся цветовые каналы при преломлении.
+    pub(crate) glass_chromatic: f32,
+    /// Множитель блика на кромке относительно выбранной темы.
+    pub(crate) glass_edge_light: f32,
+    /// Множитель интенсивности тени относительно выбранной темы.
+    pub(crate) glass_shadow: f32,
+    /// Насыщенность фона под стеклом: единица сохраняет цвета, ноль убирает их.
+    pub(crate) glass_saturation: f32,
+    /// Насколько стекло компенсирует слишком яркие или тёмные участки за текстом.
+    pub(crate) glass_contrast: f32,
+    /// Подсветка кромки при приближении указателя.
+    pub(crate) glass_pointer_light: f32,
+    /// Повышает непрозрачность, не сбрасывая индивидуальные настройки оптики.
+    pub(crate) glass_reduce_transparency: bool,
     /// Качество живого фона стекла (см. `GlassQuality`).
     pub glass_quality: GlassQuality,
     /// Отключает непрерывное движение декоративной волны и визуализатора.
@@ -187,6 +201,13 @@ impl Default for GraphicsSettings {
             blur_radius: 22.0,
             refraction: 5.0,
             glass_opacity: 0.28,
+            glass_chromatic: 0.04,
+            glass_edge_light: 1.0,
+            glass_shadow: 1.0,
+            glass_saturation: 1.35,
+            glass_contrast: 0.88,
+            glass_pointer_light: 0.55,
+            glass_reduce_transparency: false,
             glass_quality: GlassQuality::Balanced,
             reduce_motion: false,
             home_visual: HomeVisual::Wave,
@@ -199,6 +220,29 @@ impl Default for GraphicsSettings {
 }
 
 impl GraphicsSettings {
+    /// Пределы размытия в настройках и при чтении значения из старого файла.
+    pub(crate) const GLASS_BLUR: std::ops::RangeInclusive<f32> = 2.0..=48.0;
+    /// Сила преломления до пересчёта в смещение фона.
+    pub(crate) const GLASS_REFRACTION: std::ops::RangeInclusive<f32> = 0.0..=14.0;
+    /// Доли от нуля до единицы: плотность и дисперсия.
+    pub(crate) const GLASS_FRACTION: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+    /// Множители блика, тени и насыщенности. Даже удвоенная тень слабее непрозрачной.
+    pub(crate) const GLASS_FACTOR: std::ops::RangeInclusive<f32> = 0.0..=2.0;
+
+    /// Качество фона зависит от видеокарты, а не от материала, поэтому его не сбрасываем.
+    pub(crate) fn reset_glass_material(&mut self) {
+        let defaults = Self::default();
+        self.blur_radius = defaults.blur_radius;
+        self.refraction = defaults.refraction;
+        self.glass_opacity = defaults.glass_opacity;
+        self.glass_chromatic = defaults.glass_chromatic;
+        self.glass_edge_light = defaults.glass_edge_light;
+        self.glass_shadow = defaults.glass_shadow;
+        self.glass_saturation = defaults.glass_saturation;
+        self.glass_contrast = defaults.glass_contrast;
+        self.glass_pointer_light = defaults.glass_pointer_light;
+    }
+
     /// Тёмная ли итоговая схема: у готовых тем это зашито в тему, у «Свой цвет» решает `dark`.
     pub fn is_dark(&self) -> bool {
         match self.theme {
@@ -337,6 +381,60 @@ pub const PREFS_KEY: &str = "mcrate.prefs.v1";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct GraphicsStorage(Option<String>);
+
+    impl eframe::Storage for GraphicsStorage {
+        fn get_string(&self, _: &str) -> Option<String> {
+            self.0.clone()
+        }
+        fn set_string(&mut self, _: &str, value: String) {
+            self.0 = Some(value);
+        }
+        fn remove_string(&mut self, _: &str) {
+            self.0 = None;
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn glass_material_defaults_preserve_legacy_settings() {
+        let store = GraphicsStorage(Some("(blur_radius:9.0,refraction:2.0,glass_opacity:0.5,glass_quality:Full)".into()));
+        let restored: GraphicsSettings = eframe::get_value(&store, STORAGE_KEY).unwrap();
+        assert_eq!(
+            restored,
+            GraphicsSettings {
+                blur_radius: 9.0,
+                refraction: 2.0,
+                glass_opacity: 0.5,
+                glass_quality: GlassQuality::Full,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn glass_material_round_trips_and_resets_without_changing_quality_or_theme() {
+        let mut store = GraphicsStorage(None);
+        let original = GraphicsSettings { theme: ThemePreset::Light, glass_quality: GlassQuality::Performance, ..Default::default() };
+        let custom = GraphicsSettings {
+            blur_radius: 14.5,
+            refraction: 3.5,
+            glass_opacity: 0.6,
+            glass_chromatic: 0.17,
+            glass_edge_light: 0.65,
+            glass_shadow: 1.5,
+            glass_saturation: 0.9,
+            glass_contrast: 0.3,
+            glass_pointer_light: 0.8,
+            ..original.clone()
+        };
+        eframe::set_value(&mut store, STORAGE_KEY, &custom);
+        let mut restored: GraphicsSettings = eframe::get_value(&store, STORAGE_KEY).unwrap();
+        assert_eq!(restored, custom);
+        restored.reset_glass_material();
+        assert_eq!(restored, original);
+    }
 
     #[test]
     fn playback_settings_follow_normalize_switch() {

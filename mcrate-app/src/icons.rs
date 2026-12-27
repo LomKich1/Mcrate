@@ -1,23 +1,13 @@
-//! Иконки приложения.
-//!
-//! Material 3 использует Material Symbols Rounded (Google, Apache-2.0), а Liquid Glass —
-//! Fluent UI System Icons (Microsoft, MIT) через `iconflow`.
+//! В обеих темах используются Material Symbols Rounded (Google, Apache-2.0).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::emath::TSTransform;
 use egui::epaint::{Mesh, Vertex};
-use egui::{Color32, ColorImage, FontFamily, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
+use egui::{Color32, ColorImage, FontId, Galley, Painter, Pos2, Rect, Shape, TextureId, Vec2, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
-use iconflow::{IconRef, Pack, Size, Style, try_icon};
-
-/// Семейство шрифта Fluent с масштабируемыми глифами: в нём лежат и Regular, и Filled при `Size::Regular`.
-/// Остальные семейства (фиксированные 16/20/24/28/32/48 px, Light) нам не нужны и весят около 5 МБ.
-const FLUENT_FAMILY: &str = "Fluent UI Regular Resizable";
 
 use crate::theme::Theme;
 
@@ -43,11 +33,8 @@ pub enum Icon {
     /// Контурный дом: кнопка «Главная», когда открыт другой экран.
     HomeOutline,
     Search,
-    Library,
     ChevronBack,
     ChevronForward,
-    ChevronDown,
-    ChevronUp,
     Checkmark,
     Close,
     /// Залитое сердце: лайк стоит.
@@ -77,9 +64,8 @@ pub enum Icon {
 }
 
 impl Icon {
-    const COUNT: usize = 38;
-
-    const ALL: [Self; Self::COUNT] = [
+    #[cfg(test)]
+    const ALL: [Self; 35] = [
         Self::Play,
         Self::Pause,
         Self::Next,
@@ -98,11 +84,8 @@ impl Icon {
         Self::Home,
         Self::HomeOutline,
         Self::Search,
-        Self::Library,
         Self::ChevronBack,
         Self::ChevronForward,
-        Self::ChevronDown,
-        Self::ChevronUp,
         Self::Checkmark,
         Self::Close,
         Self::Heart,
@@ -140,11 +123,8 @@ impl Icon {
             Self::Home => mi::ICON_HOME.filled(),
             Self::HomeOutline => mi::ICON_HOME.outlined(),
             Self::Search => mi::ICON_SEARCH,
-            Self::Library => mi::ICON_LIBRARY_MUSIC,
             Self::ChevronBack => mi::ICON_ARROW_BACK,
             Self::ChevronForward => mi::ICON_CHEVRON_RIGHT,
-            Self::ChevronDown => mi::ICON_EXPAND_MORE,
-            Self::ChevronUp => mi::ICON_EXPAND_LESS,
             Self::Checkmark => mi::ICON_CHECK,
             Self::Close => mi::ICON_CLOSE,
             Self::Heart => mi::ICON_FAVORITE.filled(),
@@ -163,51 +143,6 @@ impl Icon {
         }
     }
 
-    /// Имя глифа Fluent и его стиль. Всё залито: на стекле заливка читается лучше тонкого контура.
-    /// Исключения: «повтор» (его состояние показывает цвет), пустое сердце (нет лайка) и контурный дом (не на главной).
-    fn fluent_spec(self) -> (&'static str, Style) {
-        match self {
-            Self::Play => ("play", Style::Filled),
-            Self::Pause => ("pause", Style::Filled),
-            Self::Next => ("next", Style::Filled),
-            Self::Prev => ("previous", Style::Filled),
-            Self::Shuffle => ("arrow-shuffle", Style::Filled),
-            Self::Repeat => ("arrow-repeat-all", Style::Regular),
-            Self::RepeatOne => ("arrow-repeat-1", Style::Regular),
-            Self::Volume => ("speaker-2", Style::Filled),
-            Self::VolumeMute => ("speaker-mute", Style::Filled),
-            Self::Note => ("music-note-2", Style::Filled),
-            Self::Lyrics => ("comment-quote", Style::Filled),
-            Self::Queue => ("text-bullet-list", Style::Filled),
-            Self::Settings => ("settings", Style::Filled),
-            Self::Plus => ("add", Style::Filled),
-            Self::Folder => ("folder", Style::Filled),
-            Self::Home => ("home", Style::Filled),
-            Self::HomeOutline => ("home", Style::Regular),
-            Self::Search => ("search", Style::Filled),
-            Self::Library => ("library", Style::Filled),
-            Self::ChevronBack => ("arrow-left", Style::Filled),
-            Self::ChevronForward => ("chevron-right", Style::Filled),
-            Self::ChevronDown => ("chevron-down", Style::Filled),
-            Self::ChevronUp => ("chevron-up", Style::Filled),
-            Self::Checkmark => ("checkmark", Style::Filled),
-            Self::Close => ("dismiss", Style::Filled),
-            Self::Heart => ("heart", Style::Filled),
-            Self::HeartOutline => ("heart", Style::Regular),
-            Self::Download => ("arrow-download", Style::Filled),
-            Self::Trash => ("delete", Style::Filled),
-            Self::Pin => ("pin", Style::Filled),
-            Self::Edit => ("edit", Style::Filled),
-            Self::MoreVertical => ("more-vertical", Style::Filled),
-            Self::Sync => ("arrow-sync", Style::Filled),
-            Self::Share => ("share", Style::Filled),
-            Self::Link => ("link", Style::Filled),
-            Self::Rotate => ("arrow-rotate-clockwise", Style::Filled),
-            Self::Flip => ("flip-horizontal", Style::Filled),
-            Self::Reset => ("arrow-reset", Style::Filled),
-        }
-    }
-
     /// Небольшая поправка оптического центра Material Symbols, измеренная по метрикам шрифта.
     fn material_nudge_up(self) -> f32 {
         match self {
@@ -217,29 +152,16 @@ impl Icon {
             _ => 0.0,
         }
     }
-
-    fn fluent_glyph(self) -> IconRef {
-        static GLYPHS: OnceLock<[IconRef; Icon::COUNT]> = OnceLock::new();
-        GLYPHS.get_or_init(|| {
-            Icon::ALL.map(|icon| {
-                let (name, style) = icon.fluent_spec();
-                try_icon(Pack::FluentUi, name, style, Size::Regular)
-                    .unwrap_or_else(|error| panic!("Fluent glyph '{name}' ({style}) is missing: {error}"))
-            })
-        })[self as usize]
-    }
 }
 
 /// Во сколько раз крупнее экрана растеризуется значок: готовая картинка уменьшается обратно, и каждый пиксель
 /// экрана берёт среднее из четырёх. 1.0 возвращает обычную растеризацию (для сравнения).
 const ICON_OVERSAMPLE: f32 = 2.0;
 
-/// Зарегистрировать Material Symbols и Fluent в одном наборе шрифтов.
-/// Оба набора загружаются при старте, чтобы переключение темы не требовало перезагрузки окна.
+/// Оба начертания нужны для переключаемых значков сердца и дома.
 pub fn add_to_definitions(fonts: &mut egui::FontDefinitions) {
     use egui::epaint::text::FontPriority;
 
-    // Залитый и контурный наборы: контурный нужен для пустого сердечка.
     for material in [egui_material_icons::font_insert(), egui_material_icons::font_insert_outlined()] {
         for family in &material.families {
             let list = fonts.families.entry(family.family.clone()).or_default();
@@ -248,82 +170,37 @@ pub fn add_to_definitions(fonts: &mut egui::FontDefinitions) {
                 FontPriority::Lowest => list.push(material.name.clone()),
             }
         }
-        fonts.font_data.insert(material.name.clone(), std::sync::Arc::new(material.data));
-    }
-
-    // Fluent: берём только масштабируемое семейство (см. `FLUENT_FAMILY`), чтобы не грузить в egui лишние ~5 МБ шрифтов.
-    let fallback_fonts: Vec<String> = fonts.font_data.keys().cloned().collect();
-    for asset in iconflow::fonts().iter().filter(|asset| asset.family == FLUENT_FAMILY) {
-        let name = asset.family.to_owned();
-        fonts.font_data.insert(name.clone(), std::sync::Arc::new(egui::FontData::from_static(asset.bytes)));
-        let family = FontFamily::Name(asset.family.into());
-        let family_fonts = fonts.families.entry(family).or_default();
-        if !family_fonts.contains(&name) {
-            family_fonts.insert(0, name);
-        }
-        for fallback in &fallback_fonts {
-            if !family_fonts.contains(fallback) {
-                family_fonts.push(fallback.clone());
-            }
-        }
+        fonts.font_data.insert(material.name.clone(), Arc::new(material.data));
     }
 }
 
-/// Нарисовать символ из набора, соответствующего активной теме.
-/// Fluent используется только в Liquid Glass; Material 3 остаётся визуально неизменным.
+/// Нарисовать символ с поправкой на оптический центр шрифта.
 pub fn paint(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
-    if theme.glass_active() {
-        let glyph = icon.fluent_glyph();
-        let character = char::from_u32(glyph.codepoint).unwrap_or('?').to_string();
-        let font = FontId::new(size, FontFamily::Name(glyph.family.into()));
-
-        // У глифов Fluent отличается высота и положение относительно font metrics.
-        // CENTER_CENTER центрирует строковый прямоугольник, из-за чего видимые контуры
-        // разных иконок кажутся стоящими на разной высоте/ширине. Центрируем tight mesh
-        // bounds самого глифа — так все иконки выравниваются по реальному рисунку.
-        paint_glyph_centered(painter, character, font, center, color);
-    } else {
-        let glyph = icon.material_glyph();
-        let shift_up = (0.05 + icon.material_nudge_up()) * size;
-        let font = FontId::new(size, glyph.font_family());
-        paint_glyph_in_line(painter, glyph.codepoint.to_owned(), font, center - vec2(0.0, shift_up), color);
-    }
+    paint_scaled(theme, painter, icon, center, (size, 1.0), color);
 }
 
-/// Как `paint`, но в обеих темах по `center` встаёт середина самого рисунка, а не строки шрифта.
+/// Как `paint`, но по `center` встаёт середина самого рисунка, а не строки шрифта.
 /// Нужно там, где значок стоит в круге или на одной оси с текстом и сдвиг в пару пикселей виден.
 pub fn paint_centered(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
-    if theme.glass_active() {
-        paint(theme, painter, icon, center, size, color); // Fluent уже центрируется по рисунку
-        return;
-    }
-    let glyph = icon.material_glyph();
-    paint_glyph_centered(painter, glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), center, color);
+    paint_scaled_centered(theme, painter, icon, center, (size, 1.0), color);
 }
 
 /// Как `paint`, но для значка под вдавливанием: `size` обычный размер, `scale` во сколько значок сейчас сжат (1.0 в покое).
 /// Размер шрифта на лету менять нельзя: каждый кадр это другая растеризация, а egui ещё и округляет положение текста до
 /// целого пикселя, поэтому края значка при сжатии прыгали в разное время (то сверху, то справа). Здесь символ всегда
 /// рисуется обычного размера, а при `scale < 1` его сетка сжимается вокруг центра как картинка: все края идут плавно.
-pub fn paint_scaled(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, scale): (f32, f32), color: Color32) {
-    paint_scaled_impl(theme, painter, (icon, false), center, (size, scale), color);
+pub fn paint_scaled(_theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, scale): (f32, f32), color: Color32) {
+    paint_scaled_impl(painter, (icon, false), center, (size, scale), color);
 }
 
 /// Как `paint_scaled`, но по `center` встаёт середина самого рисунка в обеих темах (см. `paint_centered`).
-pub fn paint_scaled_centered(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, scale): (f32, f32), color: Color32) {
-    paint_scaled_impl(theme, painter, (icon, true), center, (size, scale), color);
+pub fn paint_scaled_centered(_theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, scale): (f32, f32), color: Color32) {
+    paint_scaled_impl(painter, (icon, true), center, (size, scale), color);
 }
 
 /// Общая часть `paint_scaled` и `paint_scaled_centered`. `centered`: ставить по середине рисунка, а не строки шрифта.
-fn paint_scaled_impl(
-    theme: &Theme,
-    painter: &Painter,
-    (icon, centered): (Icon, bool),
-    center: Pos2,
-    (size, scale): (f32, f32),
-    color: Color32,
-) {
-    let (galley, anchor, shift_up) = icon_layout(theme, painter, (icon, centered), size, color);
+fn paint_scaled_impl(painter: &Painter, (icon, centered): (Icon, bool), center: Pos2, (size, scale): (f32, f32), color: Color32) {
+    let (galley, anchor, shift_up) = icon_layout(painter, (icon, centered), size, color);
     // Куда в итоге встанет точка `anchor` значка: сдвиг вверх тоже сжимается вместе со значком.
     let target = center - vec2(0.0, shift_up * scale);
     add_glyph(painter, galley, target - anchor, (target, scale.min(1.0)), color);
@@ -362,14 +239,7 @@ pub(crate) fn paint_material(painter: &Painter, icon: MaterialIcon, center: Pos2
 
 /// Раскладка символа значка: сама раскладка, точка внутри неё, которая должна встать в центр, и сдвиг вверх (px) для
 /// шрифтового (не `centered`) Material, у которого глифы стоят чуть ниже середины строки.
-fn icon_layout(theme: &Theme, painter: &Painter, (icon, centered): (Icon, bool), size: f32, color: Color32) -> (Arc<Galley>, Vec2, f32) {
-    if theme.glass_active() {
-        let glyph = icon.fluent_glyph();
-        let character = char::from_u32(glyph.codepoint).unwrap_or('?').to_string();
-        let galley = layout_glyph(painter, character, FontId::new(size, FontFamily::Name(glyph.family.into())), color);
-        let anchor = galley.mesh_bounds.center().to_vec2() / ICON_OVERSAMPLE;
-        return (galley, anchor, 0.0);
-    }
+fn icon_layout(painter: &Painter, (icon, centered): (Icon, bool), size: f32, color: Color32) -> (Arc<Galley>, Vec2, f32) {
     let glyph = icon.material_glyph();
     let galley = layout_glyph(painter, glyph.codepoint.to_owned(), FontId::new(size, glyph.font_family()), color);
     if centered {
@@ -400,13 +270,6 @@ fn scaled_mesh(galley: &Galley, (origin, pivot, scale): (Pos2, Pos2, f32), uv_no
         }));
     }
     mesh
-}
-
-/// Рисует символ так, что середина его видимого контура (`mesh_bounds`) совпадает с `center`.
-fn paint_glyph_centered(painter: &Painter, character: String, font: FontId, center: Pos2, color: Color32) {
-    let galley = layout_glyph(painter, character, font, color);
-    let top_left = center - galley.mesh_bounds.center().to_vec2() / ICON_OVERSAMPLE;
-    add_glyph(painter, galley, top_left, (center, 1.0), color);
 }
 
 /// Середина видимого рисунка в прямоугольнике текселей `[min, max)` атласа шрифтов, в текселях от `min`.
@@ -469,8 +332,8 @@ fn ink_correction(painter: &Painter, galley: &Galley, (icon, size): (Icon, f32))
 
 /// Как `paint_centered`, но значок повёрнут на `angle` радиан (по часовой стрелке) вокруг середины рисунка.
 /// Рисуется мешем и в покое тоже: так в конце вращения значок не перескакивает на другой способ отрисовки.
-pub fn paint_rotated(theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, angle): (f32, f32), color: Color32) {
-    let (galley, anchor, _) = icon_layout(theme, painter, (icon, true), size, color);
+pub fn paint_rotated(_theme: &Theme, painter: &Painter, icon: Icon, center: Pos2, (size, angle): (f32, f32), color: Color32) {
+    let (galley, anchor, _) = icon_layout(painter, (icon, true), size, color);
     let anchor = anchor + ink_correction(painter, &galley, (icon, size)); // крутим вокруг середины рисунка, а не рамки битмапа
     // egui ставит текст на целый физический пиксель; повторяем это, чтобы неподвижный значок был таким же чётким.
     let ppp = painter.ctx().pixels_per_point();
@@ -537,10 +400,9 @@ mod tests {
         let mut defs = egui::FontDefinitions::default();
         add_to_definitions(&mut defs);
         ctx.set_fonts(defs);
-        let theme = Theme::new(&GraphicsSettings { design: Design::Material3, ..GraphicsSettings::default() });
         let center = pos2(100.3, 80.7); // нарочно не на целом пикселе
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let (galley, anchor, _) = icon_layout(&theme, ui.painter(), (Icon::Close, true), 24.0, Color32::WHITE);
+            let (galley, anchor, _) = icon_layout(ui.painter(), (Icon::Close, true), 24.0, Color32::WHITE);
             let origin = center - anchor;
             let mut last_width: Option<f32> = None;
             for step in 0..=20 {
@@ -558,35 +420,28 @@ mod tests {
     }
 
     #[test]
-    fn both_icon_packs_render_every_shared_icon() {
+    fn both_designs_render_identical_material_icons() {
         let ctx = egui::Context::default();
         let mut defs = egui::FontDefinitions::default();
         add_to_definitions(&mut defs);
         ctx.set_fonts(defs);
-
-        for design in [Design::Material3, Design::LiquidGlass] {
+        let render = |design| {
             let theme = Theme::new(&GraphicsSettings { design, ..GraphicsSettings::default() });
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let center = pos2(64.0, 64.0);
                 for icon in Icon::ALL {
-                    paint(&theme, ui.painter(), icon, pos2(64.0, 64.0), 24.0, Color32::WHITE);
+                    let (galley, _, _) = icon_layout(ui.painter(), (icon, true), 24.0, Color32::WHITE);
+                    assert!(galley.mesh_bounds.is_positive(), "{icon:?}: пустой глиф");
+                    paint(&theme, ui.painter(), icon, center, 24.0, Color32::WHITE);
+                    paint_centered(&theme, ui.painter(), icon, center, 24.0, Color32::WHITE);
+                    paint_scaled(&theme, ui.painter(), icon, center, (24.0, 0.9), Color32::WHITE);
+                    paint_scaled_centered(&theme, ui.painter(), icon, center, (24.0, 0.9), Color32::WHITE);
                 }
-                if design == Design::LiquidGlass {
-                    for icon in Icon::ALL {
-                        let glyph = icon.fluent_glyph();
-                        let galley = ui.painter().layout_no_wrap(
-                            char::from_u32(glyph.codepoint).unwrap_or('?').to_string(),
-                            FontId::new(24.0, FontFamily::Name(glyph.family.into())),
-                            Color32::WHITE,
-                        );
-                        assert!(galley.size().x >= 1.0 && galley.size().y >= 1.0, "{icon:?}: Fluent glyph did not render");
-                        assert!(
-                            galley.mesh_bounds.width() > 0.0 && galley.mesh_bounds.height() > 0.0,
-                            "{icon:?}: Fluent glyph has no visible mesh bounds"
-                        );
-                    }
-                }
+                paint_rotated(&theme, ui.painter(), Icon::Sync, center, (32.0, -0.8), Color32::WHITE);
             });
             output.textures_delta.clear();
-        }
+            output.shapes
+        };
+        assert_eq!(render(Design::Material3), render(Design::LiquidGlass));
     }
 }

@@ -12,7 +12,7 @@ use crate::app::McrateApp;
 use crate::settings::{GraphicsSettings, Preferences};
 use crate::theme::Theme;
 use crate::ui::components::{ConfirmDialog, DialogChoice, confirm_dialog};
-use crate::ui::widgets::{ButtonKind, pill_button};
+use crate::ui::widgets::{ButtonKind, dialog_button};
 
 /// Подпись кнопки сброса.
 const RESET_LABEL: &str = "Сбросить все настройки и данные";
@@ -26,7 +26,7 @@ impl McrateApp {
     /// Кнопка сброса и окно подтверждения под ней. `kind`: вид кнопки в текущей теме.
     pub(super) fn reset_all_row(&mut self, ui: &mut Ui, theme: &Theme, kind: ButtonKind) {
         let pending_id = Id::unique("reset_all_confirm");
-        if pill_button(ui, theme, RESET_LABEL, None, kind).clicked() {
+        if dialog_button(ui, theme, RESET_LABEL, None, kind).clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(pending_id, true));
         }
         if ui.ctx().data(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false) {

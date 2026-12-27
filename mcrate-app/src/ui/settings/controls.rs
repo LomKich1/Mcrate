@@ -411,6 +411,19 @@ pub(in crate::ui) fn segmented_choice(ui: &mut Ui, theme: &Theme, id: Id, width:
             slot
         })
         .collect();
+    if theme.glass_active() {
+        let rects: Vec<_> = slots.iter().map(|&(x, _, w)| Rect::from_min_size(rect.min + vec2(x, 0.0), vec2(w, CHIP_H))).collect();
+        ui.painter().rect_filled(rect, CHIP_H * 0.5, with_alpha(theme.palette.on_surface, 22));
+        if let Some(i) = crate::ui::liquid_selector::selector(ui, theme, id, &rects, *selected, |i| Some(labels[i])) {
+            *selected = i;
+        }
+        for (i, slot) in rects.iter().enumerate() {
+            let color = if i == *selected { theme.palette.on_surface } else { theme.palette.on_surface_variant };
+            let text = crate::ui::widgets::elided(ui.painter(), labels[i], font.clone(), color, (slot.width() - 8.0).max(1.0));
+            ui.painter().galley(slot.center() - text.size() * 0.5, text, color);
+        }
+        return;
+    }
     let mut choice = Choice { chips: labels.iter().map(|label| Chip::new(label)).collect(), selected, stretch: true };
     paint_choice(ui, theme, id, &mut choice, &slots, rect.min);
 }

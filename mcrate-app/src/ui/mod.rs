@@ -25,6 +25,7 @@ pub(crate) mod library;
 pub(crate) mod library_entries;
 pub(crate) mod library_panel;
 pub(crate) mod like_reveal;
+mod liquid_selector;
 mod metrics;
 pub(crate) mod nav_history;
 pub(crate) mod now_playing;

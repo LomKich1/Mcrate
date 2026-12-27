@@ -42,11 +42,12 @@ pub(crate) const COMPACT_ITEM_DIAMETER: f32 = 40.0;
 const ITEM_HEIGHT: f32 = 48.0;
 
 /// Liquid Glass: иконка лежит на квадратной плитке с тенью. Сторона плитки, её скругление, отступ плитки
-/// от края пункта и размер иконки на ней, px.
+/// от края пункта, px.
 const TILE_SIZE: f32 = 36.0;
 const TILE_RADIUS: f32 = crate::theme::radius::MEDIUM as f32;
 const TILE_INSET: f32 = 6.0;
-const TILE_ICON: f32 = 20.0;
+/// Размер значка навигации в обеих темах и при любой ширине панели, px.
+const NAV_ICON: f32 = 24.0;
 /// Расстояние от плитки до подписи, px.
 const TILE_LABEL_GAP: f32 = 12.0;
 /// Скругление пункта Liquid Glass. Концентрично плитке: внешний радиус = радиус плитки + отступ до края.
@@ -144,10 +145,8 @@ fn paint_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, size_x): (Re
     // Фон выбранного пункта Material 3 рисует rail.rs (пилюля, которая плавно скользит между пунктами).
     // У Liquid Glass фона нет вовсе.
     let glyph_scale = if item.enabled { (rect.width() / size_x).clamp(0.8, 1.0) } else { 1.0 };
-    // Широкий пункт Liquid Glass при нажатии не масштабирует плитку и подпись, а только сдвигает их вместе с краями
-    // (как строка плейлиста): масштаб шрифта на лету давал заметное «плавание» текста.
-    let glyph_scale = if !compact && theme.glass_active() { 1.0 } else { glyph_scale };    if compact {
-        icons::paint_scaled(theme, ui.painter(), item.icon, rect.center(), (24.0, glyph_scale), fg);
+    if compact {
+        icons::paint_scaled(theme, ui.painter(), item.icon, rect.center(), (NAV_ICON, glyph_scale), fg);
     } else if theme.glass_active() {
         paint_glass_nav_content(ui, theme, item, (rect, glyph_scale), fg);
     } else {
@@ -160,7 +159,7 @@ fn paint_m3_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, size_x, g
     let NavItem { icon, label, trailing, .. } = *item;
     let painter = ui.painter();
     let icon_center = rect.center() + vec2((28.0 - size_x * 0.5) * glyph_scale, 0.0);
-    icons::paint_scaled(theme, painter, icon, icon_center, (24.0, glyph_scale), fg);
+    icons::paint_scaled(theme, painter, icon, icon_center, (NAV_ICON, glyph_scale), fg);
     painter.text(
         pos2(rect.left() + 52.0 * glyph_scale, rect.center().y),
         Align2::LEFT_CENTER,
@@ -172,18 +171,19 @@ fn paint_m3_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, size_x, g
 }
 
 /// Liquid Glass: иконка на плитке с тенью, подпись правее. Выбранный пункт отличается только цветом и полужирным
-/// шрифтом: ни пилюли, ни подложки у него нет. Плитка и подпись сжимаются вместе с пунктом при нажатии.
+/// шрифтом: ни пилюли, ни подложки у него нет. При нажатии сжимается сам значок.
 fn paint_glass_nav_content(ui: &Ui, theme: &Theme, item: &NavItem, (rect, glyph_scale): (Rect, f32), fg: Color32) {
     let NavItem { icon, label, selected, trailing, .. } = *item;
     let painter = ui.painter();
-    let side = TILE_SIZE * glyph_scale;
-    let tile = Rect::from_min_size(pos2(rect.left() + TILE_INSET * glyph_scale, rect.center().y - side * 0.5), Vec2::splat(side));
-    glass::paint_icon_tile(theme, painter, tile, TILE_RADIUS * glyph_scale);
-    icons::paint_scaled(theme, painter, icon, tile.center(), (TILE_ICON, glyph_scale), fg);
-    let size = theme.text_size(TextRole::LabelLarge).max(15.0) * glyph_scale;
+    // Широкий пункт при нажатии сдвигает плитку и подпись с краями, не меняя размер шрифта.
+    let side = TILE_SIZE;
+    let tile = Rect::from_min_size(pos2(rect.left() + TILE_INSET, rect.center().y - side * 0.5), Vec2::splat(side));
+    glass::paint_icon_tile(theme, painter, tile, TILE_RADIUS);
+    icons::paint_scaled(theme, painter, icon, tile.center(), (NAV_ICON, glyph_scale), fg);
+    let size = theme.text_size(TextRole::LabelLarge).max(15.0);
     let font = if selected { FontId::new(size, fonts::semibold()) } else { FontId::proportional(size) };
-    painter.text(pos2(tile.right() + TILE_LABEL_GAP * glyph_scale, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
-    paint_trailing(painter, rect, trailing, fg, glyph_scale);
+    painter.text(pos2(tile.right() + TILE_LABEL_GAP, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+    paint_trailing(painter, rect, trailing, fg, 1.0);
 }
 
 /// Мелкая подпись у правого края пункта («бета», «скоро»).

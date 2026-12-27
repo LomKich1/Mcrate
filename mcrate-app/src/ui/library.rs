@@ -143,15 +143,11 @@ impl McrateApp {
     /// Экран альбома или плейлиста сервиса: та же страница, что у «Скачанных» (коллаж, кнопки, список).
     /// Какой альбом открыт, хранит `open_album`; без него показывать нечего, как и у экрана автора.
     pub(crate) fn album_view(&mut self, ui: &mut Ui, theme: &Theme) {
-        if self.open_album.is_none() {
-            self.view = View::Home;
-            return;
-        }
-        if let Some(album) = self.open_album.clone().filter(|_| !theme.glass_active()) {
+        if let Some(album) = self.open_album.clone() {
             self.playlist_page(ui, theme, PageSource::Album(album));
-            return;
+        } else {
+            self.view = View::Home;
         }
-        self.track_collection_view(ui, theme, TrackCollectionKind::Album);
     }
 
     /// Подборка с главной: та же страница. Без открытой подборки показывать нечего.
@@ -160,11 +156,7 @@ impl McrateApp {
             self.view = View::Home;
             return;
         }
-        if !theme.glass_active() {
-            self.playlist_page(ui, theme, PageSource::Mix);
-            return;
-        }
-        self.track_collection_view(ui, theme, TrackCollectionKind::Mix);
+        self.playlist_page(ui, theme, PageSource::Mix);
     }
 
     /// Название страницы: у альбома то, под которым его открыли, у остальных коллекций постоянное.

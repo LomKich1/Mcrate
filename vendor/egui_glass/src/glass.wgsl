@@ -27,6 +27,7 @@ struct Uniforms {
     corner_b: vec4<f32>,   // d, r, theta3
     fill: vec4<f32>,       // colour shown where a sample falls outside the backdrop rect
     shadow_geo: vec4<f32>, // offset (down), spread, painter opacity, pixels_per_point
+    interaction: vec4<f32>, // cursor in pixels, reflection strength, signed contrast
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -226,7 +227,9 @@ fn edge_highlight(col: vec3<f32>, p: vec2<f32>, d: f32, n: vec2<f32>, width: f32
 
     // A narrow bright part and a wide soft tail, no hard line.
     let profile = 0.8 * exp(-inside * inside / 3.0) + 0.2 * exp(-inside / 7.0);
-    let k = u.edge_light * (0.05 + lit + back) * profile * mix(0.55, 1.0, lum);
+    let proximity = 1.0 - smoothstep(0.0, 96.0 * ppp, distance(p, u.interaction.xy));
+    let glint = u.interaction.z * proximity * proximity;
+    let k = u.edge_light * (0.05 + lit + back + glint) * profile * mix(0.55, 1.0, lum);
     // Screen blend: brightens without clipping to flat white.
     return col + (vec3<f32>(1.0) - col) * clamp(light * k, vec3<f32>(0.0), vec3<f32>(1.0));
 }
@@ -299,6 +302,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let lum = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     col = mix(vec3<f32>(lum), col, u.saturation) * u.brightness;
     col = mix(col, u.tint.rgb, u.tint.a);
+
+    // Recover contrast only over conflicting artwork. Keep the rim clear so the lens stays visible.
+    let level = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let light_surface = u.interaction.w > 0.0;
+    let conflict = select(level, 1.0 - level, light_surface);
+    let excess = max(conflict - 0.36, 0.0);
+    let correction = excess * abs(u.interaction.w) * (1.0 - smoothstep(0.55, 1.0, bt));
+    col = mix(col, vec3<f32>(select(0.0, 1.0, light_surface)), correction / max(conflict, 0.001));
 
     col = edge_highlight(col, p, d, n, width);
 

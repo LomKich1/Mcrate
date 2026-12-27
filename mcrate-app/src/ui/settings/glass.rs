@@ -11,7 +11,7 @@ use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::layout::SETTINGS_CONTENT_MAX_WIDTH;
 use crate::ui::metrics::MENU_CORNER;
 use crate::ui::ripple::state_layer;
-use crate::ui::widgets::{ButtonKind, pill_button, press_content, press_layout, press_rect};
+use crate::ui::widgets::{ButtonKind, dialog_button, press_content, press_layout, press_rect};
 
 /// Компактная M3-проба основных семантических ролей выбранной палитры.
 pub(super) fn palette_preview(ui: &mut Ui, theme: &Theme, palette: &Palette) {
@@ -38,50 +38,80 @@ pub(super) fn glass_options(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings
     let id = ui.make_persistent_id("glass_options");
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
     let openness = state.openness(ui.ctx());
-    if expander_header(ui, theme, "Параметры стекла", "Блюр, преломление, плотность, качество", openness).clicked()
+    if expander_header(ui, theme, "Параметры стекла", "Оптика, контраст, прозрачность и качество", openness).clicked()
     {
         state.toggle(ui);
     }
     state.show_body_unindented(ui, |ui| {
         ui.add_space(6.0);
-        let options_frame = if theme.glass_active() {
-            egui::Frame::new()
-                .fill(with_alpha(p.surface_container_high, if p.dark { 82 } else { 110 }))
-                .corner_radius(16)
-                .inner_margin(egui::Margin::same(14))
+        let fill = if theme.glass_active() {
+            with_alpha(p.surface_container_high, if p.dark { 82 } else { 110 })
         } else {
-            egui::Frame::new()
-                .fill(p.surface_container_low)
-                .corner_radius(16)
-                .inner_margin(egui::Margin::same(14))
+            p.surface_container_low
         };
+        let options_frame = egui::Frame::new().fill(fill).corner_radius(16).inner_margin(egui::Margin::same(14));
         options_frame.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.scope(|ui| {
-                    if theme.glass_active() {
-                        borderless_slider_style(ui, theme);
-                    }
-                    ui.add(egui::Slider::new(&mut s.blur_radius, 2.0..=48.0).text("Радиус блюра"));
-                    ui.add(egui::Slider::new(&mut s.refraction, 0.0..=14.0).text("Преломление"));
-                    ui.add(egui::Slider::new(&mut s.glass_opacity, 0.0..=1.0).text("Плотность стекла"));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Качество живого фона:");
-                    for q in GlassQuality::ALL {
-                        ui.selectable_value(&mut s.glass_quality, q, q.label());
-                    }
-                });
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Стекло используется в навигации и панели плеера. Списки и текст остаются на плотной поверхности для читаемости; плеер преломляет содержимое под собой. \
-                         Фон рисуется ещё раз за кадр: на слабой видеокарте снизьте качество или выберите Material 3.",
-                    )
+            ui.set_width(ui.available_width());
+            use super::controls::{Row, Trailing, settings_group};
+            let quiet = Row::plain("Уменьшить прозрачность", Trailing::Switch(&mut s.glass_reduce_transparency))
+                .with_subtitle("Плотный фон без преломления и подвижных бликов. Ваши настройки сохранятся.");
+            settings_group(ui, theme, "glass_accessibility", vec![quiet]);
+            ui.add_space(10.0);
+            ui.add_enabled_ui(!s.glass_reduce_transparency, |ui| glass_material_sliders(ui, theme, s));
+            if dialog_button(ui, theme, "Сбросить материал стекла", None, ButtonKind::Tonal).clicked() {
+                s.reset_glass_material();
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Качество живого фона:");
+                for q in GlassQuality::ALL {
+                    ui.selectable_value(&mut s.glass_quality, q, q.label());
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Фон отрисовывается дважды за кадр. Если интерфейс тормозит, снизьте качество или выберите Material 3.")
                     .size(12.5)
                     .color(p.on_surface_variant),
-                );
-            });
+            );
+        });
     });
+}
+
+/// В процентах удобнее вводить небольшую дисперсию и сравнивать множители с исходными 100 %.
+fn percent_slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    /// Единичный множитель соответствует 100 %.
+    const PERCENT_SCALE: f32 = 100.0;
+    let mut percent = *value * PERCENT_SCALE;
+    let slider = egui::Slider::new(&mut percent, range.start() * PERCENT_SCALE..=range.end() * PERCENT_SCALE);
+    if ui.add(slider.fixed_decimals(0).suffix(" %").text(label)).changed() {
+        *value = percent / PERCENT_SCALE;
+    }
+}
+
+/// Сохраняем шкалы размытия и преломления из прежних настроек.
+fn glass_material_sliders(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
+    if theme.glass_active() {
+        borderless_slider_style(ui, theme);
+    }
+    ui.add(egui::Slider::new(&mut s.blur_radius, GraphicsSettings::GLASS_BLUR).fixed_decimals(1).text("Размытие"));
+    ui.add(egui::Slider::new(&mut s.refraction, GraphicsSettings::GLASS_REFRACTION).fixed_decimals(1).text("Преломление"));
+    percent_slider(ui, "Хроматическая аберрация", &mut s.glass_chromatic, GraphicsSettings::GLASS_FRACTION);
+    ui.label(
+        RichText::new("Цветная кайма заметна только на преломляющих краях. Для нейтрального стекла выставьте 0 %.")
+            .small()
+            .color(theme.palette.on_surface_variant),
+    );
+    percent_slider(ui, "Блик на кромке", &mut s.glass_edge_light, GraphicsSettings::GLASS_FACTOR);
+    ui.add_enabled_ui(!s.reduce_motion, |ui| {
+        percent_slider(ui, "Блик у курсора", &mut s.glass_pointer_light, GraphicsSettings::GLASS_FRACTION);
+    });
+    percent_slider(ui, "Адаптивный контраст", &mut s.glass_contrast, GraphicsSettings::GLASS_FRACTION);
+    ui.label(
+        RichText::new("Повышает читаемость текста и значков на контрастных обложках.").small().color(theme.palette.on_surface_variant),
+    );
+    percent_slider(ui, "Интенсивность тени", &mut s.glass_shadow, GraphicsSettings::GLASS_FACTOR);
+    percent_slider(ui, "Насыщенность", &mut s.glass_saturation, GraphicsSettings::GLASS_FACTOR);
+    percent_slider(ui, "Плотность стекла", &mut s.glass_opacity, GraphicsSettings::GLASS_FRACTION);
 }
 
 /// Ползунки egui без обводки ручки. Дорожка и ручка в покое берут один цвет, поэтому он плотнее обычной
@@ -321,10 +351,10 @@ pub(super) fn custom_theme_row(ui: &mut Ui, theme: &Theme, settings: &mut Graphi
                 ButtonKind::Outlined
             }
         };
-        if pill_button(ui, theme, "Светлая", None, kind(!dark)).clicked() {
+        if dialog_button(ui, theme, "Светлая", None, kind(!dark)).clicked() {
             settings.dark = false;
         }
-        if pill_button(ui, theme, "Тёмная", None, kind(dark)).clicked() {
+        if dialog_button(ui, theme, "Тёмная", None, kind(dark)).clicked() {
             settings.dark = true;
         }
         ui.label("Цвет:");

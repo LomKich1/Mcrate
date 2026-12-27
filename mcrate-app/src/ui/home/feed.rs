@@ -49,7 +49,8 @@ impl McrateApp {
     pub(super) fn home_feed_view(&mut self, ui: &mut Ui, theme: &Theme) {
         let feed = self.ctl.home_feed();
         let empty = feed.picks.is_empty() && feed.mixes.is_empty() && feed.recent.is_empty() && feed.artists.is_empty();
-        if empty && self.ctl.playlists.list().is_empty() {
+        let local_shelves = theme.glass_active() && !self.ctl.library.is_empty();
+        if empty && self.ctl.playlists.list().is_empty() && !local_shelves {
             if self.ctl.home_loading() {
                 ui.vertical_centered(|ui| crate::ui::widgets::loading_indicator(ui, theme, 48.0));
             } else {
@@ -62,6 +63,17 @@ impl McrateApp {
         self.feed_recent(ui, theme, &feed);
         self.feed_artists(ui, theme, &feed);
         self.feed_playlists(ui, theme);
+        if local_shelves {
+            if feed.recent.is_empty() {
+                self.home_quick(ui, theme);
+                ui.add_space(SECTION_GAP);
+            }
+            if feed.artists.is_empty() {
+                self.home_artists(ui, theme);
+                ui.add_space(SECTION_GAP);
+            }
+            self.home_chart(ui, theme);
+        }
     }
 
     /// Открывает подборку экраном или запускает её.

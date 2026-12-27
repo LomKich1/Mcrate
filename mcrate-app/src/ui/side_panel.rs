@@ -2,7 +2,7 @@
 //! «Недавно прослушано» (режим `SidePanelMode`).
 //!
 //! Стоит напротив левой рейки (`rail.rs`) на той же поверхности (`Surface::SidePanel`): в Material 3 она сливается
-//! с фоном окна, в Liquid Glass это такое же стекло. Размеры и место задаёт `window_layout`, а нарисовать её в обеих
+//! с фоном окна, в Liquid Glass тоже без стеклянной подложки. Размеры и место задаёт `window_layout`, а нарисовать её в обеих
 //! раскладках просит `app.rs`. Сама панель ничего не знает ни про раскладку, ни про анимацию ширины.
 //!
 //! Данных здесь нет своих: трек берётся у контроллера, обложки и ссылки на авторов рисуют общие виджеты, лайк
@@ -27,7 +27,9 @@ use super::now_playing::{artists_row, hover_link, np_title};
 use super::pager::{Pager, Slide};
 use super::rounded_clip::rounded_clip;
 use super::side_extra::{can_follow_artist, follow_button};
-use super::widgets::{ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, remote_cover, track_cover};
+use super::widgets::{
+    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, dialog_button, like_button, remote_cover, track_cover,
+};
 use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::theme::{ShapeRole, Surface, TextRole, Theme};
@@ -425,14 +427,14 @@ fn artist_dialog_body(ui: &mut Ui, theme: &Theme, artist: &ArtistRef, info: Opti
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
             for link in links {
-                if pill_button(ui, theme, &link.title, None, ButtonKind::Tonal).clicked() {
+                if dialog_button(ui, theme, &link.title, None, ButtonKind::Tonal).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&link.url));
                 }
             }
         });
     }
     ui.add_space(14.0);
-    if pill_button(ui, theme, "Открыть страницу исполнителя", None, ButtonKind::Filled).clicked() {
+    if dialog_button(ui, theme, "Открыть страницу исполнителя", None, ButtonKind::Filled).clicked() {
         action = Some(DialogAction::OpenPage);
     }
     action

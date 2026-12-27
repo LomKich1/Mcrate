@@ -489,7 +489,7 @@ impl McrateApp {
     /// размещаются стеклянные контролы. Между рейкой и контентом оставлен просвет,
     /// чтобы поверхности не сливались в одну большую плиту.
     fn glass_layout(&mut self, ui: &mut egui::Ui, theme: &Theme, (window, full): (Rect, Rect), shell: ShellWidths) {
-        // Стеклянные только рейка слева и правая панель; содержимое между ними лежит прямо на обоях, без подложки.
+        // Три колонки лежат на общем фоне. Стекло оставляем только плавающим контролам.
         // Плеер плавает только внутри центральной области: не заходит под рейку и по центру совпадает с центром контента.
         let ShellWidths { rail: rail_width, compact, side } = shell;
         let rail = glass_rail_rect(full, rail_width);
@@ -543,7 +543,7 @@ impl McrateApp {
 
         self.tab_glass_overlays(ui, theme);
 
-        // Стекло. Прозрачный «щит» (Sense::click_and_drag) идёт до содержимого и не даёт кликам
+        // Прозрачный «щит» (Sense::click_and_drag) идёт до содержимого и не даёт кликам
         // и прокрутке проваливаться в список, который лежит под панелью.
         ui.scope_builder(UiBuilder::new().max_rect(rail), |ui| {
             ui.interact(rail, egui::Id::unique("rail_shield"), Sense::click_and_drag());

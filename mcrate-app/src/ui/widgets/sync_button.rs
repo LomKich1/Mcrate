@@ -1,4 +1,4 @@
-//! Значок кнопки синхронизации: готовый глиф из набора темы (`Icon::Sync`), который крутится во время сверки.
+//! Значок кнопки синхронизации: глиф Material Symbols (`Icon::Sync`), который крутится во время сверки.
 //!
 //! Каждый оборот идёт по кривой ease-in-out. Когда синхронизация кончилась, значок доворачивает до целого оборота и
 //! встаёт в исходное положение. Угол считается только от времени: страницы Liquid Glass рисуются дважды за кадр.
@@ -55,9 +55,8 @@ impl Spin {
 /// Рисует значок по центру `rect`. `id` должен не меняться при прокрутке. `syncing`: идёт ли сверка сейчас.
 pub(crate) fn paint_sync_button(ui: &Ui, theme: &Theme, (rect, id): (Rect, Id), syncing: bool) {
     let angle = if theme.settings.reduce_motion { 0.0 } else { spin_angle(ui, id.with("sync_spin"), syncing) };
-    // Крутим в сторону стрелок глифа: у Fluent они смотрят по часовой, у Material Symbols против.
-    let direction = if theme.glass_active() { 1.0 } else { -1.0 };
-    icons::paint_rotated(theme, ui.painter(), Icon::Sync, rect.center(), (GLYPH_SIZE, angle * direction), theme.palette.on_surface);
+    // Стрелки Material Symbols направлены против часовой стрелки.
+    icons::paint_rotated(theme, ui.painter(), Icon::Sync, rect.center(), (GLYPH_SIZE, -angle), theme.palette.on_surface);
 }
 
 /// Обновляет состояние вращения и возвращает угол. Просит следующий кадр, только пока значок движется.

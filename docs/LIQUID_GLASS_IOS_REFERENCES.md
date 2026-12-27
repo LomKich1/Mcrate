@@ -75,7 +75,7 @@
 
 | Набор | Репозиторий | Лицензия / особенности |
 |---|---|---|
-| **Ionicons** | [ionic-team/ionicons](https://github.com/ionic-team/ionicons) | MIT. Есть iOS/Outline и Filled стили; выбран для Liquid Glass в Mcrate. |
+| Ionicons | [ionic-team/ionicons](https://github.com/ionic-team/ionicons) | MIT. Есть iOS/Outline и Filled стили. |
 | Cupertino Icons | [flutter/packages — cupertino_icons](https://github.com/flutter/packages/tree/main/packages/cupertino_icons) | Иконки, используемые в Flutter Cupertino UI; хороший источник для сравнения с системной эстетикой Apple, но это не полный набор SF Symbols. Проверяйте лицензию конкретной версии/пакета перед самостоятельным копированием ресурсов. |
 | SF Symbols | [официальный сайт Apple](https://developer.apple.com/sf-symbols/) | Официальный набор Apple (7 000+ символов в SF Symbols 7). Это не обычный open-source GitHub pack: распространяйте экспортированные символы только в рамках действующей лицензии Apple. |
 
@@ -96,7 +96,7 @@
 | Carbon | [carbon-design-system/carbon-icons](https://github.com/carbon-design-system/carbon-icons) | Apache-2.0; строгая корпоративная система иконок IBM. |
 | Lobe Icons | [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) | MIT; аккуратные UI- и бренд-глифы; брендовые знаки требуют отдельной проверки товарных знаков. |
 | Devicon | [devicons/devicon](https://github.com/devicons/devicon) | MIT; логотипы языков и инструментов разработки, не универсальная UI-иконография. |
-| Material Design Icons | [google/material-design-icons](https://github.com/google/material-design-icons) | Apache-2.0; сохранён для Material 3 в Mcrate. |
+| Material Design Icons | [google/material-design-icons](https://github.com/google/material-design-icons) | Apache-2.0; используется в обеих темах Mcrate. |
 
 Для дополнительного сравнения паков, числа иконок, объёма TTF и лицензий: [iconflow 2.1.0 — список 14 поддерживаемых паков](https://docs.rs/iconflow/2.1.0/iconflow/). В версии 2.1.0 в Ionicons указано 1 356 glyph-имён и около 0,28 MiB TTF; Tabler — 4 964, Phosphor — 9 072, Lucide — 1 665. В таблице выше собраны наиболее подходящие для интерфейса наборы, включая Ionicons, Tabler, Lucide, Iconoir, Phosphor, Feather, Heroicons, Octicons, Fluent UI и другие.
 
@@ -107,7 +107,7 @@
 - **Без стекла поверх стекла:** кнопки мини-плеера остаются плоскими дочерними контролами на уже стеклянном PlayerBar; навигационная рейка также не получает повторные стеклянные подложки.
 - **Слайдер:** во время наведения/перетаскивания thumb получает настоящий shader-backed glass effect; неактивное состояние остаётся лёгким и читаемым.
 - **Глобальные контролы:** `Theme::apply` задаёт Liquid Glass палитру, hover/pressed/focus состояния, скругления, отступы и 44 px высоту интерактивных областей для стандартных egui widgets.
-- **Иконки:** Liquid Glass использует Ionicons Outline; Material 3 продолжает использовать Material Symbols Rounded. Оба набора зарегистрированы одновременно, поэтому переключение темы не требует перезапуска. В Liquid Glass доступны 24 общих действия/навигационных glyphs, нужных текущему UI; в бинарник не добавляются остальные 13 паков iconflow.
+- **Иконки:** Liquid Glass и Material 3 используют Material Symbols Rounded, общие контуры сердец и одинаковые анимации кнопок воспроизведения и переключения треков.
 - **Почему не SF Symbols:** их можно изучать и применять в пределах лицензии Apple, но нельзя автоматически подменять открытым GitHub-фонтом или считать извлечённые чужими репозиториями SVG свободными для распространения.
 
 ### Дизайн-принципы для дальнейших правок
@@ -121,6 +121,5 @@
 ## 7. Технические ссылки используемых библиотек
 
 - [`egui_glass`](https://crates.io/crates/egui_glass) — GPU стекло для egui; локальная модифицированная копия находится в `vendor/egui_glass`.
-- [`iconflow 2.1.0`](https://docs.rs/iconflow/2.1.0/iconflow/) — единый API и встраиваемые шрифты. В Cargo включён только feature `pack-ionicons` (не весь набор из 14 паков).
-- [`Ionicons`](https://github.com/ionic-team/ionicons) — исходный MIT-репозиторий выбранных glyphs.
+- [`egui_material_icons`](https://crates.io/crates/egui_material_icons) — залитые и контурные глифы Material Symbols.
 - [Third-party notices проекта](../THIRD_PARTY_NOTICES.md) — сведения о лицензиях встроенных ресурсов.

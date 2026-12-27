@@ -228,14 +228,12 @@ impl Theme {
         }
     }
 
-    /// Заливка карточек внутри правой панели («Текст трека», «Об исполнителе»). В Material 3 панель прозрачна, как рейка,
-    /// и лежит прямо на фоне окна, поэтому карточка это тональная поверхность. В Liquid Glass панель уже стеклянная:
-    /// карточка остаётся лёгкой светлой плёнкой, а не вторым стеклом поверх первого.
+    /// Карточки правой колонки — обычные тональные поверхности, не линзы поверх текста.
     pub fn side_card_fill(&self) -> Color32 {
         let p = &self.palette;
         match self.settings.design {
             Design::Material3 => p.surface_container,
-            Design::LiquidGlass => with_alpha(p.on_surface, if p.dark { 22 } else { 16 }),
+            Design::LiquidGlass => with_alpha(p.surface_container_high, if p.dark { 186 } else { 204 }),
         }
     }
 
