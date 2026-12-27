@@ -11,7 +11,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(7);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) fn client(user_agent: &str) -> Result<Client, LyricsError> {
-    Client::builder()
+    #[cfg(target_os = "android")]
+    let builder = mcrate_net::http::client_builder();
+    #[cfg(not(target_os = "android"))]
+    let builder = Client::builder();
+    builder
         .user_agent(user_agent)
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)

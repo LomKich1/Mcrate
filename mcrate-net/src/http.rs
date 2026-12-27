@@ -9,9 +9,27 @@ use mcrate_core::ProviderError;
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
+/// На Android нет Schannel. Задаём проверяемые корни Mozilla явно, без JNI и зависимости от OpenSSL.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    {
+        let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut tls = rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .expect("ring поддерживает TLS 1.2 и 1.3")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        builder.tls_backend_preconfigured(tls).https_only(true)
+    }
+    #[cfg(not(target_os = "android"))]
+    builder
+}
+
 /// Создаёт HTTP-клиент. Один клиент можно использовать для многих запросов (он держит соединения).
 pub fn build_client() -> Result<reqwest::Client, ProviderError> {
-    reqwest::Client::builder()
+    client_builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10)) // на установку соединения даём 10 секунд
         .read_timeout(Duration::from_secs(30)) // если данные не приходят 30 секунд подряд, сдаёмся
