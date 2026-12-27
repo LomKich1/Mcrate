@@ -17,11 +17,16 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub fn read_list(path: &Path) -> Result<ParsedList, &'static str> {
     let mut bytes = Vec::new();
     File::open(path).and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes)).map_err(|_| "Не удалось прочитать файл")?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    parse_list_bytes(&name, &bytes)
+}
+
+/// SAF на Android возвращает поток, а не путь. Разбираем тот же формат без временной копии на диске.
+pub fn parse_list_bytes(name: &str, bytes: &[u8]) -> Result<ParsedList, &'static str> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Файл больше 8 МБ. Разделите список на части");
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    parse(&name, &decode_text(&bytes))
+    parse(name, &decode_text(bytes))
 }
 
 fn parse(name: &str, data: &str) -> Result<ParsedList, &'static str> {

@@ -55,7 +55,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
         }
         state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
     }
-    if (entering) TokenDialog({ entering = false }, session::login)
+    if (entering) TokenDialog({ entering = false }, submit = session::login)
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Выйти из SoundCloud?") },
         text = { Text("Токен и кэш лайков будут удалены с этого устройства. Локальная медиатека и аккаунт SoundCloud не изменятся.") },
         confirmButton = { TextButton(onClick = { confirm = false; session.logout() }) { Text("Выйти") } },
@@ -64,7 +64,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
 
 /// Не используем rememberSaveable: содержимое поля не должно попадать в Bundle при повороте экрана.
 @Composable
-internal fun TokenDialog(close: () -> Unit, submit: (String) -> Unit) {
+internal fun TokenDialog(close: () -> Unit, importService: String? = null, submit: (String) -> Unit) {
     val field = remember { TextFieldState() }
     DisposableEffect(field) { onDispose { field.clearText() } }
     val valid = field.text.isNotBlank() && field.text.length <= 2054
@@ -76,15 +76,16 @@ internal fun TokenDialog(close: () -> Unit, submit: (String) -> Unit) {
         submit(value)
     }
     AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("Вход в SoundCloud") }, text = {
+        title = { Text(if (importService == null) "Вход в SoundCloud" else "Импорт · $importService") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
                 Text("Токен даёт доступ к аккаунту. Введите только его значение, без cookies. Не отправляйте его другим людям.")
                 OutlinedSecureTextField(state = field, modifier = Modifier.fillMaxWidth().testTag("cloudToken"),
                     textObfuscationMode = TextObfuscationMode.Hidden, label = { Text("OAuth-токен") },
                     isError = field.text.isNotBlank() && !valid, onKeyboardAction = { accept() })
-                Text("После проверки Mcrate сохранит токен на устройстве в зашифрованном виде.",
+                Text(if (importService == null) "После проверки Mcrate сохранит токен на устройстве в зашифрованном виде."
+                    else "Токен будет отправлен только в $importService для чтения списка и не сохранится на устройстве.",
                     style = MaterialTheme.typography.bodySmall)
             }
-        }, confirmButton = { TextButton(enabled = valid, onClick = ::accept) { Text("Войти") } },
+        }, confirmButton = { TextButton(enabled = valid, onClick = ::accept) { Text(if (importService == null) "Войти" else "Продолжить") } },
         dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
 }

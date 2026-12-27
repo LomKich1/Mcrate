@@ -43,6 +43,9 @@ config.local.*
 # Граф Graphify (строится в песочнице Claude, в репозиторий не кладём)
 graphify-out/
 
+# Локальное описание продукта для Cinetic v3
+/cinetic-v3/
+
 # Временные файлы планирования (не для репозитория)
 WIDEVINE_PLAN.md
 NUL

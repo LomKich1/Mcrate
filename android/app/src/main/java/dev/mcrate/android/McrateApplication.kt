@@ -76,6 +76,20 @@ class McrateApplication : Application() {
     internal suspend fun artistReleases(id: String) = withContext(Dispatchers.IO) { catalog.artistReleases(id) }
     internal suspend fun releaseTracks(id: String) = withContext(Dispatchers.IO) { catalog.releaseTracks(id).map { it.song() } }
 
+    internal suspend fun matchTracks(input: ImportInput, job: uniffi.mcrate_ffi.TransferJob, token: String?) = withContext(Dispatchers.IO) {
+        if (input.file != null) {
+            val bytes = readTrackList(input.file)
+            ensureActive()
+            catalog.importFile(store, job, input.target.key, input.fileName, bytes)
+        } else catalog.importLink(store, job, input.target.key, input.link, token)
+    }
+
+    internal suspend fun saveImport(id: ULong?, name: String, songs: List<SongInfo>) = withContext(io) {
+        val added = store.saveImport(id, name, songs)
+        if (added != null) refreshCollection()
+        added
+    }
+
     internal fun createPlaylist(name: String, song: Song?) = modify { createPlaylist(name, song?.info()) }
     internal fun deletePlaylist(id: ULong) = modify { deletePlaylist(id) }
     internal fun renamePlaylist(id: ULong, name: String) = modify { renamePlaylist(id, name) }

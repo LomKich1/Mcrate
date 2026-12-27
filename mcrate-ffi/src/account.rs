@@ -82,7 +82,7 @@ impl From<ArtistInfo> for CloudProfile {
 }
 
 /// Вводим только значение токена. Не принимаем заголовки, наборы cookies и произвольный текст.
-fn token_value(raw: &str) -> Result<&str, AccountError> {
+pub(super) fn token_value(raw: &str) -> Result<&str, AccountError> {
     let raw = raw.trim();
     let value = match raw.split_once(' ') {
         Some((prefix, value)) if prefix.eq_ignore_ascii_case("OAuth") => value.trim(),

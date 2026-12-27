@@ -81,7 +81,10 @@ internal fun CollectionPage(
             if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
                 if (category == CollectionKind.Local) item { LocalImport(music.app, actions.add) }
-                if (category == CollectionKind.Lists) item { LibraryAction("Создать плейлист") { create = true } }
+                if (category == CollectionKind.Lists) item {
+                    LibraryAction("Создать плейлист") { create = true }
+                    LibraryAction("Импорт треков") { actions.open(Destination.Import) }
+                }
                 if (linked && data.cloud.owner != null) item {
                     val error = if (category == CollectionKind.Likes) data.cloud.likesError else data.cloud.listsError
                     CollectionRefresh(waiting || cloud.busy, error ?: cloud.message, music.app.soundCloud::updateCollection,

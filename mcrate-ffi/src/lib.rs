@@ -11,6 +11,7 @@ use online::{SongInfo, key};
 
 mod account;
 mod artist;
+mod imports;
 mod lyrics;
 mod online;
 mod shelves;

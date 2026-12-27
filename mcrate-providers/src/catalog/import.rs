@@ -3,7 +3,7 @@
 
 mod files;
 mod yandex_playlist;
-pub use files::{FILE_EXTENSIONS, read_list};
+pub use files::{FILE_EXTENSIONS, parse_list_bytes, read_list};
 
 use super::{VkMusicProvider, YandexMusicProvider, client, https, id, json, text, vk};
 use mcrate_core::MusicProvider;

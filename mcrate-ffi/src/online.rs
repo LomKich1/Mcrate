@@ -99,7 +99,7 @@ pub struct OnlineCatalog {
 }
 
 impl OnlineCatalog {
-    fn provider(&self, kind: ProviderKind) -> Result<&dyn MusicProvider, CatalogError> {
+    pub(super) fn provider(&self, kind: ProviderKind) -> Result<&dyn MusicProvider, CatalogError> {
         match kind {
             ProviderKind::SoundCloud => Ok(&self.soundcloud),
             ProviderKind::YoutubeMusic => Ok(&self.youtube),
