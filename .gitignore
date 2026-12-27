@@ -4,6 +4,17 @@ target/
 *.pdb
 rustc-ice-*.txt
 
+# Локальные настройки, артефакты и ключи Android
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/**/build/
+android/.cxx/
+*.jks
+*.keystore
+*.apk
+*.aab
+
 # Загрузки, недокачанные потоки и логи
 *.part
 *.log

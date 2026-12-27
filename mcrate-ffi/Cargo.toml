@@ -1,0 +1,24 @@
+[package]
+name = "mcrate-ffi"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "mcrate-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+mcrate-core = { path = "../mcrate-core" }
+mcrate-providers = { path = "../mcrate-providers" }
+mcrate-lyrics = { path = "../mcrate-lyrics" }
+mcrate-net = { path = "../mcrate-net" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }

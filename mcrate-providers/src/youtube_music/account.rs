@@ -236,7 +236,7 @@ impl YoutubeMusicProvider {
 
 /// Первое значение под ключом `key` в любом месте ответа (обход в глубину, в порядке документа). Раскладка страниц
 /// у сайта меняется (одна колонка, две колонки), а нужные «полки» называются одинаково, поэтому ищем по имени.
-fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+pub(super) fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     match value {
         Value::Object(map) => map.get(key).or_else(|| map.values().find_map(|v| find_key(v, key))),
         Value::Array(list) => list.iter().find_map(|v| find_key(v, key)),
@@ -269,7 +269,7 @@ fn parse_shelf(json: &Value, first: bool) -> ProviderResult<Page> {
 }
 
 /// Токен продолжения из элемента `continuationItemRenderer` в конце списка.
-fn continuation_in(items: &[Value]) -> Option<String> {
+pub(super) fn continuation_in(items: &[Value]) -> Option<String> {
     items.iter().find_map(|item| item["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]["token"].as_str()).map(str::to_owned)
 }
 

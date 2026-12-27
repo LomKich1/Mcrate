@@ -6,10 +6,15 @@
 - Подключён через крейт `egui_material_icons` (лицензия MIT) — https://github.com/lucasmerlin/hello_egui
 - Шрифт вшит в исполняемый файл Mcrate без изменений; используется в темах Material 3 и Liquid Glass.
 
-## Open Sans (шрифт текста Material 3)
+## Quicksand (основной шрифт Android и ПК)
+- © 2011, 2019 The Quicksand Project Authors. Зарезервированное имя: Quicksand.
+- [SIL Open Font License 1.1](android/app/src/main/assets/quicksand-OFL.txt). Источник: https://github.com/andrew-paglinawan/QuicksandFamily
+- Файлы `quicksand_regular.ttf` и `quicksand_bold.ttf` из `android/app/src/main/res/font` встроены без изменений в обе версии Mcrate.
+
+## Open Sans (тестовые шрифты)
 - Автор: The Open Sans Project Authors (Google). Лицензия: Apache License 2.0 — https://www.apache.org/licenses/LICENSE-2.0
 - Источник: https://github.com/googlefonts/opensans
-- Файлы `mcrate-app/assets/fonts/OpenSans-Regular.ttf` и `OpenSans-Medium.ttf` вшиты в исполняемый файл без изменений; используются в теме Material 3.
+- Файлы `mcrate-app/assets/fonts/OpenSans-Regular.ttf` и `OpenSans-Medium.ttf` остаются в репозитории. Regular используется в тестах выбора пользовательского шрифта.
 
 ## Цветовые темы
 Цвета готовых тем (Тёмная, Светлая, Монохром, Эмбермайр и другие) перенесены из проекта
@@ -27,7 +32,7 @@ LomKich1/sheduleappreload (ui/theme/AppTheme.kt) — проект того же 
 - Лицензия: MIT OR Apache-2.0. Источник: https://crates.io/crates/egui-winit (репозиторий emilk/egui).
 - В проекте лежит копия `vendor/egui-winit` с одной правкой (список изменений в `vendor/egui-winit/MCRATE.md`).
 
-## Roboto Bold
+## Roboto (кириллица и другие отсутствующие в Quicksand символы на ПК)
 
-`mcrate-app/assets/fonts/Roboto-Bold.ttf`, © Google, Apache License 2.0
+`mcrate-app/assets/fonts/Roboto-{Regular,Medium,Bold}.ttf`, © Google, Apache License 2.0
 (https://github.com/googlefonts/roboto-2).

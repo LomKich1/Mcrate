@@ -349,7 +349,10 @@ impl SoundCloudProvider {
 
             let mut request = self.client.request(method.clone(), url.clone());
             if let Some(token) = token.filter(|_| self.is_trusted_host(&url)) {
-                request = request.header("Authorization", format!("OAuth {token}"));
+                let mut header = reqwest::header::HeaderValue::from_str(&format!("OAuth {token}"))
+                    .map_err(|_| ProviderError::NotAuthorized)?;
+                header.set_sensitive(true);
+                request = request.header(reqwest::header::AUTHORIZATION, header);
             }
             if let Some(agent) = user_agent {
                 request = request.header(reqwest::header::USER_AGENT, agent);
@@ -383,8 +386,11 @@ impl SoundCloudProvider {
     /// Токен можно отправлять только самому SoundCloud (и тестовому серверу, если адрес API подменён).
     fn is_trusted_host(&self, url: &Url) -> bool {
         let host = url.host_str().unwrap_or("");
-        let own = Url::parse(&self.api_base).ok().and_then(|u| u.host_str().map(str::to_owned));
-        host == "soundcloud.com" || host.ends_with(".soundcloud.com") || own.as_deref() == Some(host)
+        #[cfg(test)]
+        if self.api_base != API_BASE && Url::parse(&self.api_base).is_ok_and(|base| base.origin() == url.origin()) {
+            return true;
+        }
+        url.scheme() == "https" && (host == "soundcloud.com" || host.ends_with(".soundcloud.com"))
     }
 
     fn api(&self, path: &str) -> String {
@@ -432,6 +438,40 @@ impl SoundCloudProvider {
         let agent = anonymous.then(app_user_agent);
         let json = self.get_json_ua(&self.api(&format!("/tracks/{id}")), &[], token.as_deref(), agent.as_deref()).await?;
         Ok(parse_item(&json).map(|(_, cached)| CachedTrack { anonymous, ..cached }))
+    }
+
+    /// Продолжаем по числу сырых записей, а не воспроизводимых: фильтр может пропустить часть страницы.
+    pub async fn search_page(&self, query: &str, offset: u32) -> ProviderResult<(Vec<Track>, Option<String>)> {
+        let offset_string = offset.to_string();
+        let (items, next) = self.get_page(&self.api("/search/tracks"), &[("q", query), ("limit", "30"), ("offset", &offset_string), ("linked_partitioning", "1")]).await?;
+        let cursor = if !items.is_empty() && (next.is_some() || items.len() >= 30) {
+            offset.checked_add(items.len() as u32).map(|n| n.to_string())
+        } else { None };
+        Ok((self.collect_tracks(&items), cursor))
+    }
+
+    /// Только оригинал, для которого автор разрешил скачивание, не адрес потока воспроизведения.
+    pub async fn downloadable_file(&self, id: &str) -> ProviderResult<String> {
+        let id = numeric_id(id)?;
+        let track = self.get_json(&self.api(&format!("/tracks/{id}")), &[]).await?;
+        if !may_download(&track) { return Err(ProviderError::Unsupported); }
+        let reply = self.get_json(&self.api(&format!("/tracks/{id}/download")), &[]).await?;
+        let url = reply["redirectUri"].as_str().ok_or(ProviderError::Unsupported)?;
+        let url = Url::parse(url).map_err(|_| ProviderError::Unsupported)?;
+        let host = url.host_str().unwrap_or_default();
+        if url.scheme() != "https" || !(host.ends_with(".sndcdn.com") || host.ends_with(".soundcloud.com")) {
+            return Err(ProviderError::Unsupported);
+        }
+        Ok(url.into())
+    }
+
+    /// После перезапуска у клиента есть только id из очереди. Не сохраняем временные ссылки на диск.
+    pub async fn restore_stream_info(&self, track_id: &str) -> ProviderResult<()> {
+        if self.cache.lock().unwrap().get(track_id).is_none() {
+            let info = self.fetch_track_streams(track_id, false).await?.ok_or(ProviderError::Unsupported)?;
+            self.cache.lock().unwrap().insert(track_id.to_owned(), info);
+        }
+        Ok(())
     }
 
     /// Разбирает треки из списка JSON и запоминает данные об их потоках (без этого `get_stream` их не найдёт).
@@ -710,11 +750,11 @@ impl MusicProvider for SoundCloudProvider {
     async fn artist_playlists(&self, artist_id: &str) -> ProviderResult<Vec<PlaylistInfo>> {
         let id = numeric_id(artist_id)?;
         // Альбомы и обычные плейлисты лежат в разных списках; если один не ответил, показываем хотя бы другой.
-        let albums = self.get_page(&self.api(&format!("/users/{id}/albums")), &[("limit", "50")]).await;
-        let sets = self.get_page(&self.api(&format!("/users/{id}/playlists_without_albums")), &[("limit", "50")]).await;
+        let albums = self.get_pages(&format!("/users/{id}/albums")).await;
+        let sets = self.get_pages(&format!("/users/{id}/playlists_without_albums")).await;
         let (albums, sets) = match (albums, sets) {
             (Err(e), Err(_)) => return Err(e),
-            (a, s) => (a.map(|p| p.0).unwrap_or_default(), s.map(|p| p.0).unwrap_or_default()),
+            (a, s) => (a.unwrap_or_default(), s.unwrap_or_default()),
         };
         let mut out: Vec<PlaylistInfo> = Vec::new();
         for (items, kind) in [(&albums, AlbumKind::Album), (&sets, AlbumKind::Playlist)] {
@@ -749,7 +789,7 @@ impl MusicProvider for SoundCloudProvider {
 
     async fn artist_top_tracks(&self, artist_id: &str) -> ProviderResult<Vec<Track>> {
         let id = numeric_id(artist_id)?;
-        let (items, _) = self.get_page(&self.api(&format!("/users/{id}/toptracks")), &[("limit", "20")]).await?;
+        let items = self.get_pages(&format!("/users/{id}/toptracks")).await?;
         Ok(self.collect_tracks(&items))
     }
 
@@ -846,6 +886,20 @@ fn liked_track_values(items: &[Value]) -> Vec<Value> {
 }
 
 /// Идентификатор SoundCloud это число; всё остальное в адрес не подставляем (чтобы из id нельзя было сделать другой путь).
+fn may_download(track: &Value) -> bool {
+    track["downloadable"] == true && track["has_downloads_left"] == true && track["policy"] == "ALLOW"
+}
+
+#[test]
+fn a_playable_stream_is_not_a_download_grant() {
+    let mut track = serde_json::json!({"policy":"ALLOW", "downloadable":true});
+    assert!(!may_download(&track));
+    track["has_downloads_left"] = true.into();
+    assert!(may_download(&track));
+    track["policy"] = "BLOCK".into();
+    assert!(!may_download(&track));
+}
+
 fn numeric_id(id: &str) -> ProviderResult<&str> {
     if !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit()) {
         Ok(id)
@@ -1692,6 +1746,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn top_tracks_preserve_ranking_across_pages() {
+        let song = |id| track_json(id, "2020-01-01T00:00:00Z");
+        let (next, _) = serve(vec![json!({ "collection": [song(2), song(1)] }).to_string()]);
+        let page = json!({ "collection": [song(3), song(2)], "next_href": format!("{next}/users/5/toptracks?offset=2") });
+        let (base, _) = serve(vec![page.to_string()]);
+        assert_eq!(ids(&provider_at(&base).artist_top_tracks("5").await.unwrap()), ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn account_headers_require_https_on_soundcloud() {
+        let provider = SoundCloudProvider::new().unwrap();
+        let trusted = |s| provider.is_trusted_host(&Url::parse(s).unwrap());
+        assert!(trusted("https://api-v2.soundcloud.com/me"));
+        assert!(!trusted("http://api-v2.soundcloud.com/me"));
+        assert!(!trusted("https://soundcloud.com.example.org/me"));
+    }
+
+    #[tokio::test]
     async fn token_is_sent_to_the_service_but_not_to_other_hosts() {
         // Первая страница на адресе API (127.0.0.1), следующая на другом имени (localhost): токен туда уходить не должен.
         let (other, seen_other) = serve(vec![json!({ "collection": [], "next_href": null }).to_string()]);
@@ -1750,6 +1822,16 @@ mod tests {
             authorization: String::new(),
             anonymous: false,
         }
+    }
+
+    #[tokio::test]
+    async fn restored_stream_info_is_fetched_once_and_reused() {
+        let (base, seen) = serve(vec![track_json(7, "d").to_string()]);
+        let p = provider_at(&base);
+        p.restore_stream_info("7").await.unwrap();
+        p.restore_stream_info("7").await.unwrap();
+        assert!(p.cache.lock().unwrap().get("7").is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -50,6 +50,22 @@ impl YoutubeMusicProvider {
         })
     }
 
+    /// Токен продолжения остаётся в памяти конкретного запроса и не попадает в журнал.
+    pub async fn search_page(&self, query: &str, cursor: Option<&str>) -> ProviderResult<(Vec<Track>, Option<String>)> {
+        let mut body = context_body();
+        let mut url = reqwest::Url::parse(&self.music_api).map_err(|_| ProviderError::Unsupported)?;
+        url.path_segments_mut().map_err(|_| ProviderError::Unsupported)?.push("search");
+        url.query_pairs_mut().append_pair("prettyPrint", "false");
+        if let Some(token) = cursor {
+            url.query_pairs_mut().append_pair("ctoken", token).append_pair("continuation", token);
+        } else {
+            body["query"] = json!(query);
+            body["params"] = json!(SONGS_FILTER);
+        }
+        let data = self.post_json(url.as_str(), &body).await?;
+        search_batch(&data, cursor.is_none())
+    }
+
     /// POST с JSON-телом; ответ разбираем в `Value`. Тело ответа в сообщения об ошибках не кладём:
     /// в нём бывают ссылки с подписями.
     async fn post_json(&self, url: &str, body: &Value) -> ProviderResult<Value> {
@@ -113,6 +129,23 @@ impl MusicProvider for YoutubeMusicProvider {
     }
 }
 
+fn search_batch(json: &Value, first: bool) -> ProviderResult<(Vec<Track>, Option<String>)> {
+    let shelf = account::find_key(json, if first { "musicShelfRenderer" } else { "musicShelfContinuation" });
+    let items = shelf.and_then(|s| s["contents"].as_array()).or_else(|| account::find_key(json, "continuationItems").and_then(Value::as_array));
+    let next = shelf.and_then(|s| s["continuations"][0]["nextContinuationData"]["continuation"].as_str()).map(str::to_owned)
+        .or_else(|| items.and_then(|v| account::continuation_in(v)));
+    let tracks = if first { parse_search(json)? } else {
+        items.ok_or(ProviderError::Unsupported)?.iter().filter_map(|row| parse_item(&row["musicResponsiveListItemRenderer"])).collect()
+    };
+    Ok((tracks, next))
+}
+
+#[test]
+fn search_token_can_be_returned_inside_a_continuation() {
+    let data = json!({"continuationContents":{"musicShelfContinuation":{"contents":[],"continuations":[{"nextContinuationData":{"continuation":"another"}}]}}});
+    assert_eq!(search_batch(&data, false).unwrap().1.as_deref(), Some("another"));
+}
+
 /// Настоящий id видео YouTube: ровно 11 символов из латиницы, цифр, `-` и `_`. Проверка нужна, потому что
 /// id приходит из сохранённых файлов (история, лайки) и дальше идёт в запрос и в имя файла кэша.
 fn is_video_id(id: &str) -> bool {
@@ -152,6 +185,12 @@ fn parse_item(item: &Value) -> Option<Track> {
         provider: ProviderKind::YoutubeMusic,
         title: title.to_string(),
         artists: parse_artists(runs),
+        album: runs.iter().find_map(|run| {
+            let id = run["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str()?;
+            let title = run["text"].as_str()?;
+            id.starts_with("MPRE").then(|| mcrate_core::AlbumRef { id: id.into(), title: title.into(),
+                kind: mcrate_core::AlbumKind::Album, provider: ProviderKind::YoutubeMusic })
+        }),
         // В поиске время лежит в конце второй колонки, в списках (плейлист, лайки) отдельной колонкой справа.
         duration_secs: runs.iter().filter_map(|r| parse_duration(r["text"].as_str()?)).next_back().or_else(|| fixed_column_duration(item)).unwrap_or(0),
         cover_url: parse_cover(item),

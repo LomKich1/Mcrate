@@ -16,7 +16,7 @@ use serde_json::Value;
 
 /// Редирект 307/308 повторяет POST вместе с токеном VK. Запросы к API не должны следовать за ним даже на HTTPS.
 fn client() -> ProviderResult<Client> {
-    Client::builder()
+    mcrate_net::http::client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
         .user_agent(concat!("Mcrate/", env!("CARGO_PKG_VERSION")))

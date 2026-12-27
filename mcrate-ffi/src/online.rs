@@ -1,0 +1,261 @@
+//! На границе с Kotlin остаются только метаданные, стабильный ключ и безопасный код ошибки.
+//! Сетевые вызовы выполняются с Dispatchers.IO, общий Tokio обслуживает сокеты и фоновые задачи.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mcrate_core::{MusicProvider, ProviderError, ProviderKind, StreamSource, Track};
+use mcrate_providers::{SoundCloudProvider, YoutubeMusicProvider};
+use tokio::runtime::{Builder, Runtime};
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum CatalogError {
+    #[error("Сервис недоступен")]
+    Network,
+    #[error("Требуется вход или подтверждение на сайте сервиса")]
+    Authorization,
+    #[error("Трек защищён DRM")]
+    Protected,
+    #[error("Сервис не предоставил доступный поток или ответ")]
+    Unavailable,
+}
+
+impl From<ProviderError> for CatalogError {
+    fn from(value: ProviderError) -> Self {
+        match value {
+            ProviderError::Network(_) => Self::Network,
+            ProviderError::NotAuthorized | ProviderError::BotCheck => Self::Authorization,
+            ProviderError::Drm(_) => Self::Protected,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SongInfo {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<String>,
+    pub duration_ms: i64,
+    pub album: Option<String>,
+    pub artist_id: Option<String>,
+    pub genres: Vec<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SearchPageResult {
+    pub tracks: Vec<SongInfo>,
+    pub next: Option<String>,
+}
+
+impl From<&Track> for SongInfo {
+    fn from(track: &Track) -> Self {
+        let cover = track.cover_url.clone().filter(|url| url.starts_with("https://") || track.provider == ProviderKind::Local);
+        Self {
+            id: format!("{}:{}", track.provider.key(), track.id),
+            title: track.title.clone(),
+            artist: track.artists.join(", "),
+            cover,
+            duration_ms: i64::from(track.duration_secs) * 1000,
+            album: track.album.as_ref().map(|a| a.title.clone()),
+            artist_id: track.artist_refs.first().and_then(|a| a.id.clone()),
+            genres: track.genres.clone(),
+        }
+    }
+}
+
+pub(super) fn key(id: &str) -> Result<(ProviderKind, &str), CatalogError> {
+    let (source, id) = id.split_once(':').ok_or(CatalogError::Unavailable)?;
+    let kind = ProviderKind::from_key(source).ok_or(CatalogError::Unavailable)?;
+    if id.is_empty() || (kind == ProviderKind::Local && !id.starts_with("content://")) {
+        return Err(CatalogError::Unavailable);
+    }
+    Ok((kind, id))
+}
+
+/// Временный URL существует только пока Media3 готовит источник. Не добавлять Debug или сериализацию.
+#[derive(uniffi::Record)]
+pub struct AudioLocation {
+    pub url: String,
+    pub hls: bool,
+}
+
+fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
+    match source {
+        StreamSource::DirectUrl(url) if url.starts_with("https://") => Ok(AudioLocation { url, hls: false }),
+        StreamSource::HlsPlaylist(url) if url.starts_with("https://") => Ok(AudioLocation { url, hls: true }),
+        StreamSource::DrmCenc { .. } => Err(CatalogError::Protected),
+        _ => Err(CatalogError::Unavailable),
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct OnlineCatalog {
+    pub(super) runtime: Runtime,
+    pub(super) lyrics: mcrate_lyrics::LyricsEngine,
+    pub(super) soundcloud: SoundCloudProvider,
+    youtube: YoutubeMusicProvider,
+}
+
+impl OnlineCatalog {
+    fn provider(&self, kind: ProviderKind) -> Result<&dyn MusicProvider, CatalogError> {
+        match kind {
+            ProviderKind::SoundCloud => Ok(&self.soundcloud),
+            ProviderKind::YoutubeMusic => Ok(&self.youtube),
+            _ => Err(CatalogError::Unavailable),
+        }
+    }
+}
+
+/// Подсказки из текущей выдачи: не отправляем введённый текст ещё одному сервису.
+#[uniffi::export]
+pub fn suggestions(query: String, tracks: Vec<SongInfo>) -> Vec<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return vec![];
+    }
+    let mut seen = std::collections::HashSet::from([needle.clone()]);
+    let mut options = Vec::new();
+    for track in tracks.iter().take(20) {
+        for text in [&track.artist, &track.title] {
+            let label = text.trim();
+            let key = label.to_lowercase();
+            if !label.is_empty() && label.chars().count() <= 60 && seen.insert(key.clone()) {
+                let rank = if key.starts_with(&needle) {
+                    0
+                } else if key.contains(&needle) {
+                    1
+                } else {
+                    2
+                };
+                options.push((rank, label.to_string()));
+            }
+        }
+    }
+    options.sort_by_key(|(rank, _)| *rank);
+    options.into_iter().take(6).map(|(_, text)| text).collect()
+}
+
+#[uniffi::export]
+impl OnlineCatalog {
+    #[uniffi::constructor]
+    pub fn open(cache_dir: String) -> Result<Arc<Self>, CatalogError> {
+        let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| CatalogError::Network)?;
+        let soundcloud = SoundCloudProvider::new()?.with_client_id_file(PathBuf::from(cache_dir).join("soundcloud_client_id.txt"));
+        let youtube = YoutubeMusicProvider::new()?;
+        let lyrics = crate::lyrics::engine(&runtime);
+        Ok(Arc::new(Self { runtime, lyrics, soundcloud, youtube }))
+    }
+
+    pub fn search(&self, source: String, query: String) -> Result<Vec<SongInfo>, CatalogError> {
+        let provider = self.provider(ProviderKind::from_key(&source).ok_or(CatalogError::Unavailable)?)?;
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let tracks = self.runtime.block_on(provider.search(query.trim()))?;
+        Ok(tracks.iter().map(SongInfo::from).collect())
+    }
+
+    pub fn search_page(&self, source: String, query: String, cursor: Option<String>) -> Result<SearchPageResult, CatalogError> {
+        if query.trim().is_empty() {
+            return Ok(SearchPageResult { tracks: vec![], next: None });
+        }
+        // Не задерживаем продолжение общей выдачи, если один из сервисов не отвечает.
+        let page = async {
+            match source.as_str() {
+                "soundcloud" => {
+                    let offset = cursor.as_deref().unwrap_or("0").parse().map_err(|_| ProviderError::Unsupported)?;
+                    self.soundcloud.search_page(query.trim(), offset).await
+                }
+                "youtube-music" => self.youtube.search_page(query.trim(), cursor.as_deref()).await,
+                _ => Err(ProviderError::Unsupported),
+            }
+        };
+        let (songs, next) = self
+            .runtime
+            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(12), page).await })
+            .map_err(|_| CatalogError::Network)??;
+        Ok(SearchPageResult {
+            tracks: songs.iter().map(SongInfo::from).collect(),
+            next: next.filter(|n| !n.is_empty() && Some(n) != cursor.as_ref()),
+        })
+    }
+
+    /// Важно: пока идёт сеть, очередь, лайки и история не заблокированы.
+    pub fn refresh_feed(&self, library: Arc<crate::MusicLibrary>) -> bool {
+        let Some(plan) = crate::shelves::plan(&mut library.lock()) else { return false };
+        let result = self.runtime.block_on(async {
+            let collect = mcrate_providers::discovery::collect(&self.soundcloud, plan);
+            tokio::time::timeout(std::time::Duration::from_secs(25), collect).await
+        });
+        let Ok(result) = result else { return false };
+        library.lock().recommendations.apply(result)
+    }
+
+    /// В метаданные не попадают ни подпись ссылки, ни промежуточное имя файла.
+    pub fn download_original(&self, media_id: String, destination: String) -> Result<(), CatalogError> {
+        let (provider, id) = key(&media_id)?;
+        if provider != ProviderKind::SoundCloud {
+            return Err(CatalogError::Unavailable);
+        }
+        self.runtime.block_on(async {
+            let url = self.soundcloud.downloadable_file(id).await?;
+            let downloader = mcrate_net::StreamDownloader::new()?;
+            let progress = mcrate_net::DownloadProgress::new();
+            downloader.download_progressive(&StreamSource::DirectUrl(url), std::path::Path::new(&destination), &progress).await?;
+            Ok(())
+        })
+    }
+
+    pub fn resolve(&self, id: String) -> Result<AudioLocation, CatalogError> {
+        let (kind, id) = key(&id)?;
+        let provider = self.provider(kind)?;
+        let track = Track { provider: kind, id: id.into(), ..Track::default() };
+        self.runtime.block_on(async {
+            if kind == ProviderKind::SoundCloud {
+                self.soundcloud.restore_stream_info(id).await?;
+            }
+            location(provider.get_stream(&track).await?)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_prioritise_prefix_and_exclude_repetitions() {
+        let song = SongInfo {
+            id: "soundcloud:1".into(),
+            title: "Волна".into(),
+            artist: "Радио".into(),
+            cover: None,
+            duration_ms: 0,
+            album: None,
+            artist_id: None,
+            genres: vec![],
+        };
+        assert_eq!(suggestions(" вол ".into(), vec![song.clone(), song.clone()]), ["Волна", "Радио"]);
+        assert_eq!(suggestions("ВОЛНА".into(), vec![song]), ["Радио"]);
+    }
+
+    #[test]
+    fn same_id_from_two_services_remains_distinct() {
+        for provider in [ProviderKind::YoutubeMusic, ProviderKind::SoundCloud] {
+            let track = Track { id: "123".into(), provider, ..Track::default() };
+            assert_eq!(key(&SongInfo::from(&track).id).unwrap(), (provider, "123"));
+        }
+        assert!(key("local:https://example.org").is_err());
+    }
+
+    #[test]
+    fn transport_requires_https_and_does_not_expose_provider_details() {
+        assert!(location(StreamSource::HlsPlaylist("https://example.org/a".into())).unwrap().hls);
+        assert!(!location(StreamSource::DirectUrl("https://example.org/b".into())).unwrap().hls);
+        assert!(location(StreamSource::DirectUrl("http://example.org".into())).is_err());
+        let error = CatalogError::from(ProviderError::Network("private-data".into()));
+        assert!(!error.to_string().contains("private-data"));
+    }
+}

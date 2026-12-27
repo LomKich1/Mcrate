@@ -9,9 +9,8 @@ lofty = "0.25.5"
 mcrate-core = { version = "0.1.0", path = "../mcrate-core" }
 # Общий HTTP-клиент и скачивание звука (раньше лежали в этом крейте)
 mcrate-net = { version = "0.1.0", path = "../mcrate-net" }
-# HTTP-клиент для онлайн-провайдеров. native-tls = шифрование HTTPS средствами самой Windows (Schannel),
-# поэтому для сборки не нужен C-компилятор. system-proxy = учитывает системный прокси и VPN.
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "form", "query"] }
+# Выбор TLS для каждой платформы остаётся в mcrate-net.
+reqwest = { version = "0.13.5", default-features = false, features = ["charset", "http2", "form", "query"] }
 # Чтение JSON (ответы SoundCloud)
 serde_json = "1.0.154"
 # Асинхронный замок: client_id SoundCloud добывает один запрос, остальные ждут (тот же tokio, что у движка).

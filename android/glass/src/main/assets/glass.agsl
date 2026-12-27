@@ -1,0 +1,175 @@
+// Порт vendor/egui_glass/src/glass.wgsl, координаты в физических пикселях.
+// sRGB-окно Android: выборка и выход соответствуют Rgba8Unorm, не линейному виду.
+uniform shader atlas;
+uniform float2 baseSize;
+uniform float2 screenSize;
+uniform float scale;
+uniform float maxLod;
+uniform float2 origin;
+uniform float2 bounds;
+uniform float padding;
+uniform float2 corner[19];
+uniform float4 tint;
+uniform float4 optics; // размытие, преломление, ширина и прозрачность фаски
+uniform float4 colorFx; // дисперсия, яркость, насыщенность, сила блика
+uniform float4 shadowFx; // интенсивность, радиус, сдвиг, расширение
+uniform float4 interaction; // указатель, сила отражения, знаковый контраст
+uniform float4 track;
+uniform float4 trackLeft;
+uniform float4 trackRight;
+uniform float density;
+uniform float opacity;
+uniform float direction;
+const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+// Расстояние и знак векторного произведения ближайшего сегмента.
+float2 consider(float2 q, float2 a, float2 b, float2 nearest) {
+    float2 ba = b - a;
+    float l = dot(ba, ba);
+    if (l < 1e-4) return nearest;
+    float2 pa = q - a;
+    float2 v = pa - ba * clamp(dot(pa, ba) / l, 0.0, 1.0);
+    float d = dot(v, v);
+    return d < nearest.x ? float2(d, ba.x * pa.y - ba.y * pa.x) : nearest;
+}
+
+float sdBox(float2 pos, float2 h) {
+    float2 inset = h - abs(pos);
+    float r = corner[0].x;
+    // corner[0].x — длина скругления с учётом сглаживания, а не радиус дуги.
+    // Длина достигает полуширины задолго до круга. Только вырожденная кривая
+    // Безье (точки 0 и 12 совпадают) допускает точную формулу круга или капсулы.
+    if (r <= 0.001 || corner[12].x >= r - 0.001) {
+        float2 v = r - inset;
+        return length(max(v, float2(0))) + min(max(v.x, v.y), 0.0) - r;
+    }
+    // Симметрия относительно диагонали: ближайшая точка лежит на той же половине.
+    float2 q = inset.x >= inset.y ? inset : inset.yx;
+    if (q.x >= r) return -q.y;
+    float2 a = corner[0];
+    float2 nearest = float2(1e18, 0);
+    for (int i = 1; i <= 18; ++i) {
+        float2 b = corner[i];
+        nearest = consider(q, a, b, nearest);
+        a = b;
+    }
+    return sqrt(nearest.x) * (nearest.y < 0.0 ? -1.0 : 1.0);
+}
+
+// Аналитическая нормаль исключает видимые спицы на стыках сегментов.
+float2 roundedNormal(float2 pos, float2 h) {
+    float2 q = abs(pos) - (h - corner[0].x);
+    float2 n = q.x > q.y ? float2(1, 0) : float2(0, 1);
+    if (q.x > 0.0 && q.y > 0.0) n = normalize(q + float2(1e-5, 0));
+    return n * (2.0 * step(float2(0), pos) - 1.0);
+}
+
+// Слева исходный фон, справа стопка уменьшенных уровней. Координаты ограничены
+// центрами крайних текселей: за границей экрана не подмешивается соседний уровень.
+float3 levelAt(float2 uv, float level) {
+    float divisor = exp2(level);
+    float2 dims = max(floor(baseSize / divisor), float2(1));
+    float2 start = level == 0.0 ? float2(0) : float2(baseSize.x, baseSize.y - floor(2.0 * baseSize.y / divisor));
+    float2 p = start + clamp(uv * dims, float2(0.5), dims - 0.5);
+    return atlas.eval(p).rgb;
+}
+
+float3 tap(float2 p, float lod) {
+    float2 uv = p / screenSize;
+    return mix(levelAt(uv, floor(lod)), levelAt(uv, ceil(lod)), fract(lod));
+}
+
+float3 backdrop(float2 p, float blur) {
+    float lod = clamp(log2(max(blur * scale * 0.5, 1.0)), 0.0, maxLod);
+    float3 sum = tap(p, lod) * 2.0;
+    for (int i = 0; i < 8; ++i) {
+        float a = float(i) * 0.7853982 + 0.3927;
+        sum += tap(p + blur * 0.5 * float2(cos(a), sin(a)), lod);
+    }
+    return sum * 0.1;
+}
+
+float3 refracted(float2 p, float2 disp, float blur) {
+    float3 mid = backdrop(p + disp, blur);
+    if (colorFx.x <= 0.001 || dot(disp, disp) < 0.25) return mid;
+    float k = colorFx.x * 0.5;
+    return float3(backdrop(p + disp * (1.0 + k), blur).r, mid.g,
+                  backdrop(p + disp * (1.0 - k), blur).b);
+}
+
+float3 highlight(float3 col, float2 p, float d, float2 n, float width) {
+    float inside = max(-d, 0.0) / density;
+    if (inside > 30.0) return col;
+    float3 under = backdrop(p - n * width * 0.6, optics.x * 0.6) * colorFx.y;
+    float lum = dot(under, LUMA);
+    float3 vivid = clamp(mix(float3(lum), under, 1.7), 0.0, 1.0);
+    float3 light = mix(vivid, float3(1), 0.42);
+    float2 lightDir = normalize(float2(-0.45, -1.0));
+    float towards = -clamp((p.x - origin.x - bounds.x * 0.5) / max(1.0, bounds.x * 0.5), -1.0, 1.0);
+    float ndl = dot(n, lightDir);
+    float lit = pow(max(ndl, 0.0), 1.6) * mix(0.35, 1.0, 0.5 + 0.5 * towards);
+    float back = 0.7 * pow(max(-ndl, 0.0), 2.0) * mix(0.3, 1.0, 0.5 - 0.5 * towards);
+    float profile = 0.8 * exp(-inside * inside / 3.0) + 0.2 * exp(-inside / 7.0);
+    float proximity = 1.0 - smoothstep(0.0, 96.0 * density, distance(p, interaction.xy));
+    float glint = interaction.z * proximity * proximity;
+    float k = colorFx.w * (0.05 + lit + back + glint) * profile * mix(0.55, 1.0, lum);
+    return col + (1.0 - col) * clamp(light * k, 0.0, 1.0);
+}
+
+float3 material(float3 col, float bt) {
+    col = mix(float3(dot(col, LUMA)), col, colorFx.z) * colorFx.y;
+    col = mix(col, tint.rgb, tint.a);
+    float level = dot(col, LUMA);
+    float target = interaction.w > 0.0 ? 1.0 : 0.0;
+    float conflict = target > 0.0 ? 1.0 - level : level;
+    float correction = max(conflict - 0.36, 0.0) * abs(interaction.w) * (1.0 - smoothstep(0.55, 1.0, bt));
+    return mix(col, float3(target), correction / max(conflict, 0.001));
+}
+
+// Дорожка не входит в живой фон. Восстанавливаем оба скруглённых конца под линзой.
+float3 lensTrack(float3 col, float2 q, float centerX) {
+    float r = 0.5 * (track.w - track.y);
+    float axis = 0.5 * (track.y + track.w);
+    float2 nearest = float2(clamp(q.x, track.x + r, max(track.x + r, track.z - r)), axis);
+    float coverage = 1.0 - smoothstep(r - 0.9, r + 0.9, distance(q, nearest));
+    float endX = min(centerX, track.z);
+    float cap = min(r, max(0.0, (endX - track.x) * 0.5));
+    float2 line = float2(clamp(q.x, track.x + cap, max(track.x + cap, endX - cap)), axis);
+    float filled = (1.0 - smoothstep(cap - 0.9, cap + 0.9, distance(q, line))) * min(cap, 1.0);
+    float4 color = mix(trackRight, trackLeft, filled);
+    return mix(col, color.rgb, coverage * color.a * 0.89);
+}
+
+half4 main(float2 xy) {
+    if (any(greaterThan(xy, bounds + 2.0 * padding))) return half4(0);
+    float2 p = xy - padding + origin;
+    if (direction != 0.0) {
+        float2 local = (p - origin) / bounds;
+        float t = abs(direction) > 1.5 ? local.x : local.y;
+        float strength = smoothstep(0.0, 1.0, direction > 0.0 ? 1.0 - t : t);
+        return half4(backdrop(p, optics.x * strength), 1) * (smoothstep(0.0, 0.5, strength) * opacity);
+    }
+    float2 h = bounds * 0.5;
+    float2 delta = p - origin - h;
+    float d = sdBox(delta, h);
+    float mask = 1.0 - smoothstep(-0.5, 0.5, d);
+    float sk = clamp(min(h.x, h.y) / (40.0 * density), 0.45, 1.0);
+    float ds = sdBox(delta - float2(0, shadowFx.z * sk), h) - shadowFx.w;
+    float sr = max(shadowFx.y * sk, 0.001);
+    float st = 1.0 - smoothstep(-sr * 0.25, sr, ds);
+    float shadow = shadowFx.x * st * st * (1.0 - mask);
+    if (mask <= 0.0) return half4(0, 0, 0, shadow * opacity);
+    float2 n = roundedNormal(delta, h);
+    float k = min(1.0, min(h.x, h.y) * 0.55 / max(optics.z, 1.0));
+    float width = optics.z * k;
+    float bt = clamp(1.0 + d / max(width, 1.0), 0.0, 1.0);
+    float2 disp = -n * optics.y * k * (1.0 - sqrt(1.0 - 0.96 * bt * bt)) / 0.8;
+    float blur = optics.x * (1.0 - optics.w * smoothstep(0.0, 1.0, bt));
+    float3 col = material(refracted(p, disp, blur), bt);
+    if (track.w > track.y) {
+        float2 q = p + disp - delta * min(0.16, optics.y * k / max(h.y, 1.0));
+        col = lensTrack(col, q, origin.x + h.x);
+    }
+    col = highlight(col, p, d, n, width);
+    return half4(clamp(col, 0.0, 1.0) * mask, mask + shadow) * opacity;
+}

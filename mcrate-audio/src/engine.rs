@@ -1606,7 +1606,7 @@ impl Worker {
 
     fn publish_state(&self) {
         let snapshot = PlaybackState {
-            moved_back: self.queue.moved_back,
+            moved_back: self.queue.moved_back(),
             // Пока грузится, показываем грузящийся трек, чтобы UI мог нарисовать его название
             current: if self.loaded || self.cued {
                 self.queue.current().cloned()
