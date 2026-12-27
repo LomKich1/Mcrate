@@ -55,6 +55,7 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
         if (data.tracks.isNotEmpty()) item {
             Button(onClick = { music.app.playList(data.tracks, 0) }, modifier = Modifier.padding(horizontal = Metrics.gutter)) { Text("Слушать") }
         }
+        if (data.tracks.isNotEmpty()) item { SharePlaylist(music.app, page.title, data.tracks) }
         data.error?.let { error -> item { Text(error, Modifier.padding(Metrics.gutter)) } }
         items(data.artists, key = { it.id }) { user ->
             CloudRow(user.avatar, user.name, "Исполнитель") { open(ArtistPage(user.name, "soundcloud", user.id)) }

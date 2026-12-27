@@ -43,6 +43,7 @@ internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingVal
                         }
                     }
                 } }
+                item { SharePlaylist(music.app, route.title, songs) }
                 trackList(music, songs, route.title)
             }
         }

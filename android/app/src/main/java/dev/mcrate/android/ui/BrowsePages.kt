@@ -93,6 +93,7 @@ internal fun CollectionPage(
                 if (category == CollectionKind.Lists) item {
                     LibraryAction("Создать плейлист") { create = true }
                     LibraryAction("Импорт треков") { actions.open(Destination.Import) }
+                    OpenPlaylist()
                 }
                 if (linked && data.cloud.owner != null) item {
                     val error = if (category == CollectionKind.Likes) data.cloud.likesError else data.cloud.listsError
@@ -110,6 +111,7 @@ internal fun CollectionPage(
                     }
                 } else {
                     val songs = category.songs(data)
+                    if (songs.isNotEmpty()) item { SharePlaylist(music.app, category.title, songs) }
                     trackList(music, songs, category.name)
                 }
             }
@@ -182,6 +184,7 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
                 }
             }
         }
+        if (tracks.isNotEmpty()) item { SharePlaylist(music.app, mix.title, tracks) }
         if (id != null) item {
             Row(Modifier.padding(horizontal = 16.dp)) {
                 TextButton(onClick = { editing = true }) { Text("Переименовать") }

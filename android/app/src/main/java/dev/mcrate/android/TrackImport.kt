@@ -11,7 +11,7 @@ import uniffi.mcrate_ffi.TransferJob
 import uniffi.mcrate_ffi.TransferProgress
 import uniffi.mcrate_ffi.TransferReport
 
-private const val MAX_LIST_BYTES = 8 * 1024 * 1024
+internal const val MAX_LIST_BYTES = 8 * 1024 * 1024
 private const val PROGRESS_INTERVAL = 150L
 
 internal enum class ImportTarget(val key: String, val label: String) {

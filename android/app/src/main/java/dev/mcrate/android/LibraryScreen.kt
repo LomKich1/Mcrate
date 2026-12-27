@@ -38,7 +38,7 @@ internal enum class Tab(val title: String, val icon: ImageVector) {
 
 /// Состояние маршрутов не зависит от подключения MediaController после сворачивания.
 @Composable
-internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) {
+internal fun LibraryScreen(player: Player?, failed: Boolean, receiver: PlaylistReceiver? = null, onAdd: () -> Unit) {
     val app = LocalContext.current.applicationContext as McrateApplication
     val music = rememberMusic(app, player)
     val pager = rememberPagerState { Tab.entries.size }
@@ -56,6 +56,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
         }
     }
     McrateTheme { openTheme ->
+        if (receiver != null) PlaylistPreview(app, receiver)
         val navigate = rememberNavigation(pager)
         val navigator = remember { BrowseNavigator() }
         val connected = player != null && music.playback.item != null

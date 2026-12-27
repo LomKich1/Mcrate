@@ -1,6 +1,8 @@
 package dev.mcrate.android
 
 import android.content.ComponentName
+import android.content.Intent
+import androidx.activity.viewModels
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -19,6 +21,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.ExecutionException
 
 class MainActivity : ComponentActivity() {
+    internal val receiver by viewModels<PlaylistReceiver>()
     private var connection: ListenableFuture<MediaController>? = null
     private var controller by mutableStateOf<MediaController?>(null)
     private var failed by mutableStateOf(false)
@@ -32,9 +35,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) intent.playlistUri()?.let(receiver::open)
         setContent {
-            LibraryScreen(controller, failed) { picker.launch(arrayOf("audio/*")) }
+            LibraryScreen(controller, failed, receiver) { picker.launch(arrayOf("audio/*")) }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.playlistUri()?.let(receiver::open)
     }
 
     override fun onStart() {

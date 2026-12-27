@@ -86,6 +86,15 @@ class McrateApplication : Application() {
         } else catalog.importLink(store, job, input.target.key, input.link, token)
     }
 
+    internal fun localPlaylistSongs() = store.collection().local.map { it.song() }
+
+    internal fun matchSharedSong(song: Song, target: String, job: uniffi.mcrate_ffi.TransferJob): Song? {
+        fun quote(value: String) = "\"${value.replace("\"", "\"\"")}\""
+        val csv = "title,artist,duration_ms\n${quote(song.title)},${quote(song.artist)},${song.duration}\n"
+        val report = catalog.importFile(store, job, target.providerKey(), "track.csv", csv.toByteArray())
+        return report.matches.singleOrNull()?.takeIf { it.confident }?.song?.song()
+    }
+
     internal suspend fun saveImport(id: ULong?, name: String, songs: List<SongInfo>) = withContext(io) {
         val added = store.saveImport(id, name, songs)
         if (added != null) refreshCollection()
