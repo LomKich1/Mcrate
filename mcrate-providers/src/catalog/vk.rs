@@ -17,7 +17,7 @@ impl VkMusicProvider {
     }
 
     /// Токен идёт только в теле формы к API, не в строке запроса и не к серверу аудио.
-    fn request(&self, method: &str, param: (&str, &str)) -> reqwest::RequestBuilder {
+    pub(super) fn request(&self, method: &str, param: (&str, &str)) -> reqwest::RequestBuilder {
         self.client.post(format!("https://api.vk.com/method/audio.{method}")).form(&[
             ("access_token", self.token.as_str()),
             ("v", "5.199"),
@@ -50,7 +50,7 @@ impl MusicProvider for VkMusicProvider {
     }
 }
 
-fn result(response: &Value) -> ProviderResult<&Value> {
+pub(super) fn result(response: &Value) -> ProviderResult<&Value> {
     if let Some(error) = response.get("error") {
         return Err(match error["error_code"].as_u64() {
             Some(5 | 7 | 15 | 27 | 28) => ProviderError::NotAuthorized,
@@ -63,11 +63,11 @@ fn result(response: &Value) -> ProviderResult<&Value> {
 }
 
 /// У разных владельцев может быть один номер записи. У группы owner_id отрицательный.
-fn audio_id(item: &Value) -> Option<String> {
+pub(super) fn audio_id(item: &Value) -> Option<String> {
     Some(format!("{}_{}", item["owner_id"].as_i64()?, id(&item["id"])?))
 }
 
-fn valid_id(value: &str) -> bool {
+pub(super) fn valid_id(value: &str) -> bool {
     value.split_once('_').is_some_and(|(owner, id)| owner.parse::<i64>().is_ok() && id.parse::<u64>().is_ok())
 }
 

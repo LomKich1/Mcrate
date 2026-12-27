@@ -20,7 +20,13 @@ impl YandexMusicProvider {
         Ok(Self { client: client()?, authorization })
     }
 
-    fn request(&self, path: &str) -> reqwest::RequestBuilder {
+    /// Плейлист может содержать только идентификаторы вместо полных карточек треков.
+    pub(super) fn track_batch(&self, ids: &[String]) -> reqwest::RequestBuilder {
+        let fields: Vec<_> = ids.iter().map(|id| ("track-ids", id)).collect();
+        self.client.post("https://api.music.yandex.net/tracks").header(AUTHORIZATION, self.authorization.clone()).form(&fields)
+    }
+
+    pub(super) fn request(&self, path: &str) -> reqwest::RequestBuilder {
         self.client.get(format!("https://api.music.yandex.net/{path}")).header(AUTHORIZATION, self.authorization.clone())
     }
 }

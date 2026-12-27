@@ -18,7 +18,7 @@ pub mod youtube_music; // YouTube Music: поиск и звук (неофици�
 pub use album::{AlbumPage, AlbumPages, known_album_tracks};
 pub use artist::{ArtistPage, ArtistPages, Part, Problem};
 pub use artist_info::ArtistInfoLoader;
-pub use catalog::{DeezerProvider, VkMusicProvider, YandexMusicProvider};
+pub use catalog::{DeezerProvider, VkMusicProvider, YandexMusicProvider, import};
 pub use discovery::{Discovery, DiscoveryPlan, DiscoveryResult};
 pub use avatars::AvatarLoader;
 pub use lookup::{Page, PageLookup};

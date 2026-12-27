@@ -157,6 +157,8 @@ fn parse_extinf(info: &str) -> ImportEntry {
 
 /// Запись из пути или адреса: по имени файла без расширения и без номера трека в начале.
 fn from_path(path: &str) -> Option<ImportEntry> {
+    // В ссылке на файл могут быть параметры доступа: не переносим их в поисковый запрос.
+    let path = path.split(['?', '#']).next().unwrap_or_default();
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let name = percent_decode(name);
     let stem = match name.rsplit_once('.') {
@@ -279,7 +281,9 @@ fn parse_duration(cell: &str, millis: bool) -> Option<u32> {
     let cell = cell.trim();
     if cell.contains(':') {
         let parts: Option<Vec<u32>> = cell.split(':').map(|p| p.trim().parse().ok()).collect();
-        return parts.filter(|p| (2..=3).contains(&p.len())).map(|p| p.iter().fold(0, |total, part| total * 60 + part));
+        return parts.filter(|p| (2..=3).contains(&p.len()))?.into_iter().try_fold(0u32, |total, part| {
+            total.checked_mul(60)?.checked_add(part)
+        });
     }
     let value: f64 = cell.replace(',', ".").parse().ok().filter(|v: &f64| v.is_finite() && *v > 0.0)?;
     let seconds = if millis || value > 36_000.0 { value / 1000.0 } else { value };
@@ -346,6 +350,12 @@ mod tests {
         let text = "#EXTM3U\n#EXTINF:215,Artist - Song\nC:\\Music\\x.mp3\n#EXTINF:-1,Только название\nhttp://e.com/s\n";
         let list = parse_m3u(text);
         assert_eq!(list.entries, [entry("Song", Some("Artist"), Some(215)), entry("Только название", None, None)]);
+    }
+
+    #[test]
+    fn import_never_searches_for_url_query_and_handles_bad_duration() {
+        assert_eq!(from_path("https://example.org/song.mp3?key=fake#x").unwrap().title, "song");
+        assert_eq!(parse_duration("4294967295:00", false), None);
     }
 
     #[test]

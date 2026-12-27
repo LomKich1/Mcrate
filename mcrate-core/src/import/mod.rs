@@ -6,10 +6,8 @@
 //!    что найдено, что нет, что не удалось. Ничего не добавляя: отчёт можно показать, дать снять лишнее и отменить;
 //! 3. `apply_matches` добавляет выбранные найденные треки в «Понравившиеся» или в плейлист (`ImportSink`).
 //!
-//! Сервисы без реализации (Яндекс, VK, Spotify) закрывает заглушка `UnavailableImport`: поиск по ней сразу отвечает
-//! «сервис недоступен» (`ImportStop::Unavailable`). Поиск через `ProviderImport` работает с любым `MusicProvider`
-//! (сейчас SoundCloud и свои файлы). Паузы между запросами, чтобы сервис не отказал, ставит вызывающий: ядро не
-//! знает про среду выполнения.
+//! `UnavailableImport` отвечает «сервис недоступен» (`ImportStop::Unavailable`). Поиск через `ProviderImport`
+//! работает с любым `MusicProvider`. Паузы между запросами ставит вызывающий: ядро не знает про среду выполнения.
 
 mod matching;
 mod parse;
@@ -145,7 +143,7 @@ pub async fn run_import(
     service: &dyn ImportService,
     entries: &[ImportEntry],
     cancel: &AtomicBool,
-    on_progress: &mut dyn FnMut(ImportProgress),
+    on_progress: &mut impl FnMut(ImportProgress),
 ) -> ImportReport {
     let mut report = ImportReport::default();
     let mut seen_entries = HashSet::new();

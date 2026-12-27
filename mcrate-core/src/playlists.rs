@@ -148,11 +148,21 @@ impl Playlists {
     /// Создать плейлист сразу с треками (сохранение альбома или подборки). Повторы треков пропускаются.
     pub fn create_with(&mut self, name: &str, tracks: &[Track]) -> Option<u64> {
         let id = self.create(name)?;
-        let playlist = self.items.iter_mut().find(|p| p.id == id)?;
-        let mut seen = HashSet::new();
-        playlist.tracks = tracks.iter().filter(|t| seen.insert((t.provider, t.id.clone()))).cloned().collect();
-        self.save();
+        self.append_tracks(id, tracks)?;
         Some(id)
+    }
+
+    /// Пакетное добавление при импорте: один проход и одно сохранение вместо перезаписи файла после каждой строки.
+    pub fn append_tracks(&mut self, id: u64, tracks: &[Track]) -> Option<usize> {
+        let playlist = self.items.iter_mut().find(|p| p.id == id)?;
+        let before = playlist.tracks.len();
+        let mut seen: HashSet<_> = playlist.tracks.iter().map(|t| (t.provider, t.id.clone())).collect();
+        playlist.tracks.extend(tracks.iter().filter(|t| seen.insert((t.provider, t.id.clone()))).cloned());
+        let added = playlist.tracks.len() - before;
+        if added > 0 {
+            self.save();
+        }
+        Some(added)
     }
 
     /// Переименовать. `false`, если плейлиста нет или имя пустое.
@@ -421,6 +431,18 @@ mod tests {
         assert!(pl.delete(a));
         assert!(!pl.delete(a));
         assert!(pl.get(a).is_none() && pl.get(b).is_some());
+    }
+
+    #[test]
+    fn import_appends_once_in_source_order() {
+        let mut pl = Playlists::open(None);
+        let id = pl.create_with("П", &[local("a")]).unwrap();
+        let tracks = [local("b"), local("a"), local("b"), track("a", ProviderKind::SoundCloud)];
+        assert_eq!(pl.append_tracks(id, &tracks), Some(2));
+        assert_eq!(pl.append_tracks(id, &tracks), Some(0));
+        assert_eq!(pl.append_tracks(99, &tracks), None);
+        let keys: Vec<_> = pl.get(id).unwrap().tracks.iter().map(|t| (t.id.as_str(), t.provider)).collect();
+        assert_eq!(keys, [("a", ProviderKind::Local), ("b", ProviderKind::Local), ("a", ProviderKind::SoundCloud)]);
     }
 
     #[test]
