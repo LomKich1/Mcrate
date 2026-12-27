@@ -34,15 +34,24 @@ float2 consider(float2 q, float2 a, float2 b, float2 nearest) {
 }
 
 float sdBox(float2 pos, float2 h) {
-    float2 q = abs(pos);
-    float2 a = h - corner[0];
-    float2 nearest = consider(q, float2(0, h.y), a, float2(1e18, 0));
+    float2 inset = h - abs(pos);
+    float r = corner[0].x;
+    // При исчерпанном радиусе обе кривые вырождаются. Для круга и капсулы
+    // расстояние до оси минус радиус даёт точную кромку, в том числе для тени.
+    if (r >= min(h.x, h.y) - 0.001 || r <= 0.001 || corner[12].x >= r - 0.001) {
+        float2 v = r - inset;
+        return length(max(v, float2(0))) + min(max(v.x, v.y), 0.0) - r;
+    }
+    // Симметрия относительно диагонали: ближайшая точка лежит на той же половине.
+    float2 q = inset.x >= inset.y ? inset : inset.yx;
+    if (q.x >= r) return -q.y;
+    float2 a = corner[0];
+    float2 nearest = float2(1e18, 0);
     for (int i = 1; i <= 18; ++i) {
-        float2 b = h - corner[i];
+        float2 b = corner[i];
         nearest = consider(q, a, b, nearest);
         a = b;
     }
-    nearest = consider(q, a, float2(h.x, 0), nearest);
     return sqrt(nearest.x) * (nearest.y < 0.0 ? -1.0 : 1.0);
 }
 

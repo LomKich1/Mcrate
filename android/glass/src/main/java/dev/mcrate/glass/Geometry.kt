@@ -4,7 +4,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.*
 
-/// Контур из renderer.rs и glass.wgsl. Вычисляем вершины один раз на линзу, а не на пиксель.
+/// Первая половина угла до диагонали. Зеркальную часть восстанавливаем в шейдере.
+/// На таком же числе вершин получаем вдвое больше отсчётов кривой Безье.
 internal fun cornerPoints(radius: Float, smoothing: Float, budget: Float): FloatArray {
     val r = radius.coerceIn(0f, budget.coerceAtLeast(0f))
     val points = FloatArray(19 * 2)
@@ -19,20 +20,18 @@ internal fun cornerPoints(radius: Float, smoothing: Float, budget: Float): Float
     val a = 2f * b
     val end = Offset(p - a - b - c, d)
     val theta = atan2(d - r, end.x - r)
-    for (i in 0..6) {
-        val t = i / 6f
+    for (i in 0..12) {
+        val t = i / 12f
         val u = 1f - t
         val x = u*u*u*p + 3*u*u*t*(p-a) + 3*u*t*t*(p-a-b) + t*t*t*end.x
         val y = t*t*t*d
         points[2*i] = x
         points[2*i+1] = y
-        points[36-2*i] = y
-        points[37-2*i] = x
     }
-    for (i in 1..5) {
-        val angle = theta - (4.712389f + 2f * theta) * i / 6f
-        points[12+2*i] = r + r * cos(angle)
-        points[13+2*i] = r + r * sin(angle)
+    for (i in 1..6) {
+        val angle = theta - (4.712389f + 2f * theta) * i / 12f
+        points[24+2*i] = r + r * cos(angle)
+        points[25+2*i] = r + r * sin(angle)
     }
     return points
 }

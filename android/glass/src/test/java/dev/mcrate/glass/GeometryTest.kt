@@ -16,11 +16,15 @@ class GeometryTest {
     @Test fun continuousCornersAreMirroredAndRespectBudget() {
         val curve = cornerPoints(20f, .6f, 48f)
         assertEquals(32f, curve.first(), .001f)
-        for (i in curve.indices) assertEquals(curve[i], curve[37-i], .001f)
+        assertEquals(curve[36], curve[37], .001f)
+        for (i in 1..18) {
+            assertTrue(curve[2*i] <= curve[2*i-2])
+            assertTrue(curve[2*i+1] >= curve[2*i-1])
+        }
         assertTrue(cornerPoints(20f, .6f, 0f).all { it == 0f })
         val capsule = cornerPoints(Float.POSITIVE_INFINITY, .6f, 30f)
         assertEquals(30f, capsule.first(), .001f)
-        assertEquals(8.786797f, capsule[18], .001f)
-        assertEquals(capsule[18], capsule[19], .001f)
+        assertEquals(8.786797f, capsule[36], .001f)
+        assertEquals(capsule[36], capsule[37], .001f)
     }
 }
