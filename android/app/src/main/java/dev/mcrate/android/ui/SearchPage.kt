@@ -1,7 +1,6 @@
 package dev.mcrate.android
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -27,7 +26,7 @@ private const val SUGGESTION_LIMIT = 3
 
 /// Оба сервиса используют один запрос и одну очередь воспроизведения в порядке показа.
 @Composable
-internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions) {
+internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues) {
     val coordinator = music.app.searchCoordinator
     val state by coordinator.state.collectAsState()
     var query by rememberSaveable { mutableStateOf(state.query) }
@@ -47,12 +46,12 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
         if (state.source != "all" || state.query != query.trim()) coordinator.searchTracks(query, "all")
         else if (state.error != null) coordinator.retry()
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
-        item { PageHeader("Поиск", actions) }
-        item { SearchField(query, { request(it, true) }, ::submit) }
+    PullSearch(list, padding, field = { modifier ->
+        SearchField(modifier, query, { request(it, true) }, ::submit)
+    }) {
         if (query.isBlank() || query.trim() != state.query || state.source != "all") {
             item { SearchHint("Найдите трек или исполнителя в SoundCloud и YouTube Music") }
-            return@LazyColumn
+            return@PullSearch
         }
         if (editing) items(state.suggestions.take(SUGGESTION_LIMIT), key = { "hint:$it" }) { text ->
             SearchSuggestion(text) { request(text, false) }
@@ -64,9 +63,9 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
 }
 
 @Composable
-private fun SearchField(query: String, change: (String) -> Unit, submit: () -> Unit) {
+private fun SearchField(modifier: Modifier, query: String, change: (String) -> Unit, submit: () -> Unit) {
     TextField(value = query, onValueChange = change, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(bottom = Metrics.gap),
+        modifier = modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(bottom = Metrics.gap),
         shape = CircleShape,
         placeholder = { Text("Трек или исполнитель", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = { PlainAction("Найти", submit, enabled = query.isNotBlank()) { Icon(Icons.Rounded.Search, null) } },

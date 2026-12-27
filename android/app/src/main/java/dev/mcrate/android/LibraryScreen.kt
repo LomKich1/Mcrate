@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
@@ -46,8 +45,6 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
     // Смена стеклянной подложки пересоздаёт дерево страниц, но не их запросы и прокрутку.
     val pages = rememberSaveableStateHolder()
     val collection = rememberLazyListState()
-    var category by rememberSaveable { mutableStateOf<CollectionKind?>(null) }
-    var detail by remember { mutableStateOf<Detail?>(null) }
     val shelfTouch = remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -64,47 +61,30 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
         val showPlayer = expanded && connected
         val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val motion = rememberPlayerMotion(showPlayer) { expanded = it }
-        BackHandler(expanded || pager.currentPage != Tab.Home.ordinal || pager.isScrollInProgress) {
-            when {
-                expanded -> expanded = false
-                pager.currentPage == Tab.Collection.ordinal && detail != null -> detail = null
-                pager.currentPage == Tab.Collection.ordinal && category != null -> category = null
-                else -> navigate(Tab.Home)
-            }
-        }
-        val actions = PageActions(onAdd, openTheme) { category = it; detail = null }
-        val openDetail: (Detail?) -> Unit = { next ->
-            detail = next
-            if (next != null) {
-                category = next.kind
-                if (pager.currentPage != Tab.Collection.ordinal) navigate(Tab.Collection)
-            }
-        }
-        Backdrop(content = {
-            CompositionLocalProvider(LocalShelfTouch provides shelfTouch, LocalDetail provides openDetail) {
-                Browse(pager, failed, if (keyboard) Metrics.gutter else dockClearance(connected)) { tab, padding ->
-                    pages.SaveableStateProvider(tab.name) {
-                        when (tab) {
-                            Tab.Home -> HomePage(music, rememberLazyListState(), padding, actions) { navigate(Tab.Search) }
-                            Tab.Search -> SearchPage(music, rememberLazyListState(), padding, actions)
-                            Tab.Collection -> CollectionPage(music, collection, padding, actions, category, detail)
+        BackHandler(pager.currentPage != Tab.Home.ordinal || pager.isScrollInProgress) { navigate(Tab.Home) }
+        val dockVisible = !keyboard && (motion.progress < 1f || (!showPlayer && motion.dragging))
+        Box(Modifier.fillMaxSize()) {
+            BrowseStack(music, onAdd, openTheme, pager, if (keyboard) Metrics.gutter else dockClearance(connected),
+                dock = { root ->
+                    if (dockVisible) Dock(pager, navigate, motion, root) {
+                        if (connected) MiniPlayer(motion, music, player) { expanded = true }
+                    }
+                }) { actions, padding ->
+                CompositionLocalProvider(LocalShelfTouch provides shelfTouch) {
+                    Browse(pager, failed, padding) { tab, insets ->
+                        pages.SaveableStateProvider(tab.name) {
+                            when (tab) {
+                                Tab.Home -> HomePage(music, rememberLazyListState(), insets, actions) { navigate(Tab.Search) }
+                                Tab.Search -> SearchPage(music, rememberLazyListState(), insets)
+                                Tab.Collection -> CollectionPage(music, collection, insets, actions)
+                            }
                         }
                     }
                 }
             }
-        }) {
-            // Список виден под статус-баром, но часы читаются даже на ярких обложках.
-            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
-                .background(MaterialTheme.colorScheme.surface.copy(.55f)))
-            val dockVisible = !keyboard && (motion.progress < 1f || (!showPlayer && motion.dragging))
-            if (dockVisible) PageEdge(dockClearance(connected))
+            BackHandler(expanded) { expanded = false }
             if (connected && (motion.progress > 0f || showPlayer)) {
                 PlayerOverlay(motion, music, player) { expanded = false }
-            }
-            if (dockVisible) {
-                Dock(pager, navigate, motion) {
-                    if (connected) MiniPlayer(motion, music, player) { expanded = true }
-                }
             }
             val clearance = if (showPlayer || keyboard) Metrics.inset else dockClearance(connected)
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = clearance))
@@ -152,15 +132,12 @@ private fun dockClearance(hasPlayer: Boolean) = navHeight + Metrics.gutter +
 
 @Composable
 private fun Browse(
-    pager: PagerState, failed: Boolean, bottom: androidx.compose.ui.unit.Dp,
+    pager: PagerState, failed: Boolean, padding: PaddingValues,
     content: @Composable (Tab, PaddingValues) -> Unit,
 ) {
-    val safe = WindowInsets.safeDrawing
-    val padding = PaddingValues(top = if (failed) 0.dp else safe.asPaddingValues().calculateTopPadding(), bottom = bottom)
-    Column(Modifier.windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-        .fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (failed) Text("Не удалось подключиться к плееру. Откройте приложение снова.",
-            Modifier.statusBarsPadding().padding(Metrics.gap), color = MaterialTheme.colorScheme.error)
+            Modifier.padding(top = padding.calculateTopPadding()).padding(Metrics.gap), color = MaterialTheme.colorScheme.error)
         HorizontalPager(
             state = pager,
             userScrollEnabled = !LocalShelfTouch.current.value,
@@ -170,13 +147,18 @@ private fun Browse(
         ) { index ->
             // Предзагруженная соседняя страница не должна дублировать действия TalkBack.
             val semantics = if (index == pager.currentPage) Modifier else Modifier.clearAndSetSemantics {}
-            Box(Modifier.fillMaxSize().then(semantics)) { content(Tab.entries[index], padding) }
+            val tab = Tab.entries[index]
+            val top = if (failed) 0.dp else padding.calculateTopPadding()
+            val inset = if (tab == Tab.Search) top else 0.dp
+            Box(Modifier.fillMaxSize().then(semantics).padding(top = inset)) {
+                content(tab, PaddingValues(top = top - inset, bottom = padding.calculateBottomPadding()))
+            }
         }
     }
 }
 
 @Composable
-private fun BoxScope.Dock(pager: PagerState, navigate: (Tab) -> Unit, motion: PlayerMotion, player: @Composable () -> Unit) {
+private fun BoxScope.Dock(pager: PagerState, navigate: (Tab) -> Unit, motion: PlayerMotion, root: Boolean, player: @Composable () -> Unit) {
     Column(
         Modifier.align(Alignment.BottomCenter).safeDrawingPadding().widthIn(max = Metrics.playerWidth)
             .padding(horizontal = Metrics.gap).padding(bottom = Metrics.gap),
@@ -184,7 +166,7 @@ private fun BoxScope.Dock(pager: PagerState, navigate: (Tab) -> Unit, motion: Pl
         verticalArrangement = Arrangement.spacedBy(Metrics.inset),
     ) {
         player()
-        Box(Modifier.graphicsLayer {
+        if (root) Box(Modifier.graphicsLayer {
             alpha = (1f - motion.progress * 3f).coerceIn(0f, 1f)
             translationY = size.height * motion.progress
         }) { FloatingNav(pager, navigate) }

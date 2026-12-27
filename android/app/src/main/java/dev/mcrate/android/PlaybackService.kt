@@ -29,7 +29,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         lastRequest = app.playlists.value?.request ?: 0L
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, LevelRenderersFactory(this))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setPauseAtEndOfMediaItems(!preferences().getBoolean(AUTO_PLAY, true))
             .setHandleAudioBecomingNoisy(true)
@@ -101,6 +101,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         session.release()
         player.release()
+        AudioLevels.clear()
         super.onDestroy()
     }
 }

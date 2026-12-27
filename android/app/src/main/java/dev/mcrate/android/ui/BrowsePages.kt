@@ -15,7 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import uniffi.mcrate_ffi.CatalogException
 
-internal class PageActions(val add: () -> Unit, val theme: () -> Unit, val collection: (CollectionKind?) -> Unit)
+internal class PageActions(val add: () -> Unit, val theme: () -> Unit, val open: (Destination) -> Unit)
 
 internal enum class CollectionKind(val title: String, val icon: ImageVector) {
     Likes("Любимые", Icons.Rounded.Favorite), Lists("Плейлисты", Icons.AutoMirrored.Rounded.QueueMusic),
@@ -39,23 +39,22 @@ internal enum class CollectionKind(val title: String, val icon: ImageVector) {
     }
 }
 
-internal data class Detail(val kind: CollectionKind, val mix: Mix)
+internal data class Detail(val kind: CollectionKind, val mix: Mix) : Destination { override val title = kind.title }
 internal val LocalDetail = staticCompositionLocalOf<(Detail?) -> Unit> { {} }
 
 @Composable
 internal fun CollectionPage(
-    music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind?, detail: Detail?,
+    music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind? = null,
 ) {
     val data = music.library
     val timeline by music.app.playlists.collectAsState()
     val queue = timeline?.songs.orEmpty()
     when {
         category == null -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
-            item { PageHeader("Коллекция", actions) }
             item {
                 val rows = CollectionKind.entries.map { kind ->
                     val amount = kind.groups(data)?.size ?: kind.songs(data, queue).size
-                    Setting(kind.icon, kind.title, amount.toString()) { actions.collection(kind) }
+                    Setting(kind.icon, kind.title, amount.toString()) { actions.open(Destination.Category(kind)) }
                 }
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SettingsGroup("Медиатека", *rows.take(4).toTypedArray())
@@ -63,14 +62,12 @@ internal fun CollectionPage(
                 }
             }
         }
-        detail != null -> key(detail) { DetailPage(music, detail, actions, padding) }
         else -> key(category) {
             val groups = category.groups(data)
             val open = LocalDetail.current
             var create by remember { mutableStateOf(false) }
             if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-                item { PageHeader(category.title, actions, back = { actions.collection(null) }) }
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
                 if (category == CollectionKind.Local) item { LibraryAction("Выбрать аудиофайлы", actions.add) }
                 if (category == CollectionKind.Lists) item { LibraryAction("Создать плейлист") { create = true } }
                 if (groups != null) {
@@ -108,7 +105,7 @@ private fun EmptyLibrary(category: CollectionKind) {
 }
 
 @Composable
-private fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) {
+internal fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) {
     val top = if (index == 0) 22.dp else 4.dp
     val bottom = if (index == count - 1) 22.dp else 4.dp
     Card(onClick = open, shape = androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom),
@@ -123,7 +120,7 @@ private fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) {
 }
 
 @Composable
-private fun DetailPage(music: Music, detail: Detail, actions: PageActions, padding: PaddingValues) {
+internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
     val back = LocalDetail.current
     val id = detail.mix.id
     val mix = music.library.playlists.firstOrNull { id != null && it.id == id } ?: detail.mix
@@ -144,7 +141,6 @@ private fun DetailPage(music: Music, detail: Detail, actions: PageActions, paddi
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } })
     val tracks = remember(mix, extra) { (mix.songs + extra).distinctBy { it.id } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        item { PageHeader(detail.kind.title, actions, back = { back(null) }) }
         item {
             Row(Modifier.fillMaxWidth().padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {

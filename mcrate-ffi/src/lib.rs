@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use mcrate_core::drops::Drops;
 use mcrate_core::queue_persist::{from_saved, to_saved};
 use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, Downloads, History, Likes, PlayQueue, Playlists, ProviderKind, QueueStore, Track};
 use online::{SongInfo, key};
@@ -27,6 +28,7 @@ pub struct CollectionState {
     pub likes: Vec<SongInfo>,
     pub history: Vec<SongInfo>,
     pub mixes: Vec<shelves::Shelf>,
+    pub picks: Vec<shelves::Shelf>,
     pub playlists: Vec<UserPlaylist>,
     pub downloads: Vec<SongInfo>,
     pub albums: Vec<shelves::Shelf>,
@@ -45,6 +47,7 @@ struct Library {
     documents: PlayQueue<Track>,
     likes: Likes,
     history: History,
+    drops: Drops,
     playlists: Playlists,
     downloads: Downloads,
 }
@@ -68,6 +71,7 @@ fn track(info: SongInfo) -> Option<Track> {
         id: id.into(),
         provider,
         title: info.title,
+        genres: info.genres,
         album: info.album.filter(|t| !t.trim().is_empty()).map(|title| AlbumRef {
             provider,
             title,
@@ -123,7 +127,12 @@ impl MusicLibrary {
         extend_queue(&mut documents, old, &files);
         let playlists = Playlists::open(Some(dir.join("playlists.txt")));
         let downloads = Downloads::open(Some(dir.join("downloads.txt")));
-        Arc::new(Self { state: Mutex::new(Library { queue, documents, likes, history, playlists, downloads }), store, documents: files })
+        let drops = Drops::open(Some(dir.join("drops.txt")));
+        Arc::new(Self {
+            state: Mutex::new(Library { queue, documents, likes, history, drops, playlists, downloads }),
+            store,
+            documents: files,
+        })
     }
 
     pub fn playlist(&self) -> PlaylistState {
@@ -138,7 +147,7 @@ impl MusicLibrary {
         let local = documents.iter().map(SongInfo::from).collect();
         let likes = state.likes.items().iter().map(SongInfo::from).collect();
         let history = state.history.items().iter().map(SongInfo::from).collect();
-        let mixes = shelves::build(&state, &documents);
+        let (mixes, picks) = shelves::build(&state, &documents);
         let playlists = state
             .playlists
             .list()
@@ -147,7 +156,18 @@ impl MusicLibrary {
             .collect();
         let downloads = state.downloads.items().iter().map(SongInfo::from).collect();
         let (albums, artists) = shelves::grouped(&state, &documents);
-        CollectionState { local, likes, history, mixes, playlists, downloads, albums, artists }
+        CollectionState { local, likes, history, mixes, picks, playlists, downloads, albums, artists }
+    }
+
+    pub fn drop_tracks(&self, day: i64, weekly: bool) -> Vec<SongInfo> {
+        let mut state = self.lock();
+        let mut pool = state.queue.snapshot().items;
+        pool.extend(state.documents.snapshot().items);
+        pool.extend_from_slice(state.likes.items());
+        pool.extend_from_slice(state.downloads.items());
+        pool.extend(state.playlists.list().iter().flat_map(|p| p.tracks.iter().cloned()));
+        let Library { drops, likes, .. } = &mut *state;
+        drops.selection(day, weekly, &pool, likes).iter().map(SongInfo::from).collect()
     }
 
     pub fn create_playlist(&self, name: String, song: Option<SongInfo>) -> bool {
@@ -226,9 +246,10 @@ impl MusicLibrary {
     }
 
     /// Вызывается после начала звука, а не при выборе трека или восстановлении очереди.
-    pub fn played(&self, media_id: String) {
+    pub fn played(&self, media_id: String, day: i64) {
         let mut state = self.lock();
         if let Some(item) = state.queue.current().filter(|t| SongInfo::from(*t).id == media_id).cloned() {
+            state.drops.played(day, &item);
             state.history.push(item);
         }
     }
@@ -247,6 +268,7 @@ mod tests {
             duration_ms: 123000,
             album: None,
             artist_id: None,
+            genres: vec!["House".into()],
         }
     }
 
@@ -288,7 +310,10 @@ mod tests {
         assert_eq!(fresh.playlist().tracks, list);
         assert_eq!(fresh.playlist().position, 1);
         fresh.select(2);
-        fresh.played(list[2].id.clone());
+        fresh.played(list[2].id.clone(), 10);
+        assert_eq!(open().drop_tracks(10, false)[0], list[2]);
+        assert!(open().drop_tracks(11, false).is_empty());
+        assert!(!fresh.collection().picks.is_empty());
         assert_eq!(fresh.collection().mixes[0].tracks[0], list[2]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -304,9 +329,10 @@ mod tests {
         library.append(vec![a.clone(), song("local:file:///not-a-document"), b.clone(), a.clone(), c.clone()]);
         library.select(1);
         library.select(99);
-        library.played(c.id.clone());
+        library.played(c.id.clone(), 10);
+        assert!(library.drop_tracks(10, true).is_empty());
         assert!(library.collection().history.is_empty());
-        library.played(b.id.clone());
+        library.played(b.id.clone(), 10);
         library.toggle_like(c.clone());
         let fresh = open();
         let state = fresh.playlist();
@@ -317,7 +343,7 @@ mod tests {
         assert_eq!(fresh.collection().likes, vec![c.clone()]);
         fresh.toggle_like(c);
         assert!(open().collection().likes.is_empty());
-        for file in ["queue.txt", "documents.txt", "history.txt", "likes.txt"] {
+        for file in ["queue.txt", "documents.txt", "history.txt", "likes.txt", "drops.txt"] {
             std::fs::remove_file(dir.join(file)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();

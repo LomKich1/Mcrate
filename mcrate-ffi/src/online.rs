@@ -40,6 +40,7 @@ pub struct SongInfo {
     pub duration_ms: i64,
     pub album: Option<String>,
     pub artist_id: Option<String>,
+    pub genres: Vec<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -59,6 +60,7 @@ impl From<&Track> for SongInfo {
             duration_ms: i64::from(track.duration_secs) * 1000,
             album: track.album.as_ref().map(|a| a.title.clone()),
             artist_id: track.artist_refs.first().and_then(|a| a.id.clone()),
+            genres: track.genres.clone(),
         }
     }
 }
@@ -180,6 +182,14 @@ impl OnlineCatalog {
         })
     }
 
+    pub fn genre_tracks(&self, genre: String) -> Result<Vec<SongInfo>, CatalogError> {
+        let songs = self
+            .runtime
+            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(12), self.soundcloud.tracks_by_tag(&genre)).await })
+            .map_err(|_| CatalogError::Network)??;
+        Ok(songs.iter().map(SongInfo::from).collect())
+    }
+
     pub fn artist_tracks(&self, id: String) -> Result<Vec<SongInfo>, CatalogError> {
         let songs = self.runtime.block_on(self.soundcloud.artist_top_tracks(&id))?;
         Ok(songs.iter().map(SongInfo::from).collect())
@@ -227,6 +237,7 @@ mod tests {
             duration_ms: 0,
             album: None,
             artist_id: None,
+            genres: vec![],
         };
         assert_eq!(suggestions(" вол ".into(), vec![song.clone(), song.clone()]), ["Волна", "Радио"]);
         assert_eq!(suggestions("ВОЛНА".into(), vec![song]), ["Радио"]);

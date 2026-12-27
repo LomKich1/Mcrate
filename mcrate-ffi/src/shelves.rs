@@ -37,7 +37,7 @@ pub(super) fn grouped(state: &Library, library: &[Track]) -> (Vec<Shelf>, Vec<Sh
     (albums.into_values().collect(), artists.into_values().collect())
 }
 
-pub(super) fn build(state: &Library, library: &[Track]) -> Vec<Shelf> {
+pub(super) fn build(state: &Library, library: &[Track]) -> (Vec<Shelf>, Vec<Shelf>) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let subscriptions = Subscriptions::open(None);
     let candidates = state.queue.snapshot().items;
@@ -49,8 +49,14 @@ pub(super) fn build(state: &Library, library: &[Track]) -> Vec<Shelf> {
         quick.extend(library.iter().take(20).cloned());
     }
     let mut shelves = vec![Shelf { title: "Быстрый выбор".into(), tracks: quick.iter().map(SongInfo::from).collect() }];
-    for mix in feed.picks.into_iter().chain(feed.mixes) {
-        shelves.push(Shelf { title: mix.title, tracks: mix.tracks.iter().map(SongInfo::from).collect() });
+    let shelf = |mix: mcrate_core::Mix| Shelf { title: mix.title, tracks: mix.tracks.iter().map(SongInfo::from).collect() };
+    shelves.extend(feed.mixes.into_iter().map(shelf));
+    let mut picks: Vec<_> = feed.picks.into_iter().map(shelf).collect();
+    if !feed.recent.is_empty() {
+        picks.push(Shelf { title: "Снова в эфире".into(), tracks: feed.recent.iter().map(SongInfo::from).collect() });
     }
-    shelves
+    if !quick.is_empty() && shelves.len() == 1 {
+        shelves.push(Shelf { title: "Мой микс".into(), tracks: quick.iter().map(SongInfo::from).collect() });
+    }
+    (shelves, picks)
 }

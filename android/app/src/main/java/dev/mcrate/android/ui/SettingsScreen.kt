@@ -23,7 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 private enum class Section(val title: String) {
-    Root("Настройки"), Design("Оформление"), Background("Фон приложения"),
+    Root("Настройки"), Accounts("Аккаунты"), Design("Оформление"), Background("Фон приложения"),
     Effects("Эффекты"), Glass("Параметры стекла"), About("О приложении"),
 }
 internal typealias Change = (Appearance) -> Unit
@@ -48,6 +48,7 @@ private fun SettingsScreen(section: Section, close: () -> Unit, change: Change) 
                 Section.Effects -> EffectOptions(a, change)
                 Section.Glass -> GlassOptions(a, change)
                 Section.About -> AboutOptions()
+                Section.Accounts -> AccountOptions()
             }
         }
     }) { child, back -> SettingsScreen(child, back, change) }
@@ -86,7 +87,9 @@ private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) 
         Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
             change(a.copy(autoplay = !a.autoplay))
         })
-    SettingsGroup("Mcrate", Setting(Icons.Rounded.Info, "О приложении", "Версия и система") { open(Section.About) })
+    SettingsGroup("Mcrate",
+        Setting(Icons.Rounded.AccountCircle, "Аккаунты", "YouTube и SoundCloud") { open(Section.Accounts) },
+        Setting(Icons.Rounded.Info, "О приложении", "Версия и система") { open(Section.About) })
 }
 
 @Composable

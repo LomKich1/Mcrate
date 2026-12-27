@@ -46,18 +46,19 @@ internal fun SectionTitle(title: String) {
 @Composable
 private fun Preference(row: Setting, first: Boolean, last: Boolean) {
     val source = remember { MutableInteractionSource() }
-    val progress = pressProgress(source)
-    val inner = lerp(4.dp, Metrics.cardRadius, progress.value.coerceIn(0f, 1f))
+    val progress = if (row.checked == null) pressProgress(source) else null
+    val inner = lerp(4.dp, Metrics.cardRadius, progress?.value?.coerceIn(0f, 1f) ?: 0f)
     val top = if (first) Metrics.cardRadius else inner
     val bottom = if (last) Metrics.cardRadius else inner
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(top, top, bottom, bottom)
     val input = when {
         row.action == null -> Modifier
-        row.checked != null -> Modifier.toggleable(row.checked, interactionSource = source, indication = pressRipple(), role = Role.Switch) { row.action() }
+        row.checked != null -> Modifier.toggleable(row.checked, interactionSource = source, indication = null, role = Role.Switch) { row.action() }
         else -> Modifier.clickable(interactionSource = source, indication = pressRipple(), role = Role.Button, onClick = row.action)
     }
-    Row(Modifier.fillMaxWidth().squish(progress).clip(shape).background(colors.surfaceContainer).then(input)
+    val press = if (progress != null) Modifier.squish(progress) else Modifier
+    Row(Modifier.fillMaxWidth().then(press).clip(shape).background(colors.surfaceContainer).then(input)
         .heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(40.dp).background(colors.primary.copy(.12f), CircleShape), contentAlignment = Alignment.Center) {

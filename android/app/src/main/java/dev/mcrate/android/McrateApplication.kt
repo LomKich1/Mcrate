@@ -2,6 +2,7 @@ package dev.mcrate.android
 
 import android.app.Application
 import android.net.Uri
+import java.time.LocalDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,7 +14,7 @@ internal data class Mix(val title: String, val songs: List<Song>, val id: ULong?
 
 internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
-    val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
+    val picks: List<Mix> = emptyList(), val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
     val artists: List<Mix> = emptyList(), val downloaded: List<Song> = emptyList(),
 )
 
@@ -46,7 +47,7 @@ class McrateApplication : Application() {
 
     /// Жанровая полка не меняет ни запрос, ни результаты на вкладке поиска.
     internal suspend fun discover(genre: String) = withContext(searches) {
-        catalog.search("soundcloud", genre).map { it.song() }
+        catalog.genreTracks(genre).map { it.song() }
     }
 
     internal fun searchTracks(query: String, source: String) = searchCoordinator.searchTracks(query, source)
@@ -66,6 +67,7 @@ class McrateApplication : Application() {
     private fun refreshCollection() {
         val data = store.collection()
         collection.value = LibraryState(data.local.map { it.song() }, data.likes.map { it.song() }, data.history.map { it.song() },
+            data.picks.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
             data.mixes.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
             data.playlists.map { p -> Mix(p.name, p.songs.map { it.song() }, p.id) },
             data.albums.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
@@ -105,9 +107,14 @@ class McrateApplication : Application() {
         scope.launch(io) { if (generation == request) store.select(index.toUInt()) }
     }
 
+    internal suspend fun dropTracks(weekly: Boolean) = withContext(io) {
+        store.dropTracks(LocalDate.now().toEpochDay(), weekly).map { it.song() }
+    }
+
     internal fun played(id: String) {
+        val today = LocalDate.now().toEpochDay()
         scope.launch(io) {
-            store.played(id)
+            store.played(id, today)
             refreshCollection()
         }
     }

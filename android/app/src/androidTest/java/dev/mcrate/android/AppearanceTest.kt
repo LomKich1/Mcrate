@@ -23,8 +23,14 @@ class AppearanceTest {
     @Test
     fun navigationAndBothThemes() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
-        onNodeWithText("Mcrate").assertIsDisplayed()
-        onNodeWithTag("genres").performScrollTo().performTouchInput { swipeLeft(); swipeLeft() }
+        val header = onNodeWithText("Mcrate").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val home = onNodeWithTag("homeFeed")
+        home.performScrollToNode(hasText("House"))
+        check(onNodeWithText("Mcrate").fetchSemanticsNode().boundsInRoot == header)
+        home.performScrollToIndex(0)
+        onNodeWithText("Дневной дроп").performClick()
+        onNodeWithText("По тому, что вы слушали сегодня").assertIsDisplayed()
+        onRoot().performTouchInput { swipeRight() }
         onNodeWithContentDescription("Главная").assertIsSelected()
         design()
         onNode(hasText("Liquid Glass") and hasClickAction()).performClick()
@@ -43,9 +49,15 @@ class AppearanceTest {
         onNodeWithContentDescription("Поиск").performClick()
         onNodeWithText("Трек или исполнитель").assertIsDisplayed()
         onNodeWithText("YouTube Music").assertDoesNotExist()
+        onRoot().performTouchInput { swipe(percentOffset(.5f, .65f), percentOffset(.5f, .3f)) }
+        onNodeWithText("Трек или исполнитель").assertIsNotDisplayed()
+        onRoot().performTouchInput { swipe(percentOffset(.5f, .3f), percentOffset(.5f, .65f)) }
+        onNodeWithText("Трек или исполнитель").assertIsDisplayed()
         onNodeWithTag("navbar").performTouchInput { swipe(center, centerRight - androidx.compose.ui.geometry.Offset(10f, 0f)) }
         onNodeWithText("Любимые").performClick()
-        back()
+        onNodeWithContentDescription("Назад").assertIsDisplayed()
+        onRoot().performTouchInput { swipeRight() }
+        onNodeWithText("Медиатека").assertIsDisplayed()
         onNodeWithText("Недавно слушали").performClick()
         back()
         // В центре страницы может оказаться горизонтальная полка; листаем за пределами неё.

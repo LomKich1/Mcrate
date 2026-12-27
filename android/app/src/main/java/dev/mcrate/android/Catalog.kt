@@ -5,15 +5,15 @@ import uniffi.mcrate_ffi.SongInfo
 
 internal data class Song(
     val id: String, val title: String, val artist: String, val cover: String?, val duration: Long,
-    val album: String? = null, val artistId: String? = null,
+    val album: String? = null, val artistId: String? = null, val genres: List<String> = emptyList(),
 ) {
     val source: String get() = if (id.startsWith("youtube-music:")) "youtube" else id.substringBefore(':')
-    fun info() = SongInfo(id, title, artist, cover, duration, album, artistId)
+    fun info() = SongInfo(id, title, artist, cover, duration, album, artistId, genres)
 }
 
 internal fun String.providerKey() = if (this == "youtube") "youtube-music" else this
 
-internal fun SongInfo.song() = Song(id, title, artist, cover, durationMs, album, artistId)
+internal fun SongInfo.song() = Song(id, title, artist, cover, durationMs, album, artistId, genres)
 
 internal data class SearchState(
     val tracks: List<Song> = emptyList(), val loading: Boolean = false, val error: String? = null,

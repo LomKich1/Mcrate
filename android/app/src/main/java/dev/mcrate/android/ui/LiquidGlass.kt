@@ -60,12 +60,12 @@ internal fun Backdrop(content: @Composable () -> Unit, overlay: @Composable BoxS
     } else Box(Modifier.fillMaxSize()) { page(); overlay() }
 }
 
-/// Шейдер стекла размывает нижний край страницы под плавающими элементами.
+/// Размытие от верхнего края к содержимому, под неподвижной шапкой.
 @Composable
 internal fun BoxScope.PageEdge(height: Dp) {
     if (Build.VERSION.SDK_INT >= 33 && liveGlass()) {
-        Glass(Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().height(height),
-            GlassStyle(blur = pageBlur), edge = GlassEdge.Bottom)
+        Glass(Modifier.align(androidx.compose.ui.Alignment.TopCenter).fillMaxWidth().height(height),
+            GlassStyle(blur = pageBlur), edge = GlassEdge.Top)
     }
 }
 

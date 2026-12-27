@@ -21,12 +21,13 @@ internal fun Context.readDocument(uri: Uri): SongInfo? {
     } catch (_: RuntimeException) {
         return null
     }
-    val song = SongInfo("local:$uri", name?.takeIf { it.isNotBlank() } ?: "Аудиофайл", "", null, 0L, null, null)
+    val song = SongInfo("local:$uri", name?.takeIf { it.isNotBlank() } ?: "Аудиофайл", "", null, 0L, null, null, emptyList())
     val reader = MediaMetadataRetriever()
     try {
         reader.setDataSource(this, uri)
         reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { song.title = it }
         song.artist = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty()
+        song.genres = listOfNotNull(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.takeIf { it.isNotBlank() })
         song.album = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
         song.durationMs = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
         reader.embeddedPicture?.takeIf { it.size <= MAX_COVER_BYTES }?.let { bytes ->

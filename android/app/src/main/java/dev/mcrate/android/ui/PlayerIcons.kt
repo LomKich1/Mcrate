@@ -8,12 +8,17 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -87,6 +92,49 @@ internal fun PlayPauseIcon(active: Boolean, diameter: Dp) {
             rotate(-90f * p, Offset.Zero)
             scale(size.height, size.height, Offset.Zero)
         }) { drawPath(path, color) }
+    }
+}
+
+/// Контур листа округляется до пластинки в сетке стандартной иконки Material.
+private const val TextIconSize = 24f
+private const val RecordRadius = 9f
+private val TextIconStroke = Stroke(width = 2f, cap = StrokeCap.Round)
+
+/// Верхняя и нижняя строки смыкаются в кольцо, средняя сжимается до центра пластинки.
+private fun Path.textToRecord(p: Float) {
+    rewind()
+    val radius = CornerRadius(lerp(3f, RecordRadius, p))
+    addRoundRect(RoundRect(-RecordRadius, -RecordRadius, RecordRadius, RecordRadius, radius))
+    val edge = lerp(4f, 0f, p)
+    val bend = lerp(4f, 3.5f, p)
+    val left = lerp(-5f, -3.5f, p)
+    val right = -left
+    moveTo(left, -edge)
+    quadraticTo(left, -bend, 0f, -bend)
+    quadraticTo(right, -bend, right, -edge)
+    moveTo(left, edge)
+    quadraticTo(left, bend, 0f, bend)
+    quadraticTo(lerp(1f, right, p), bend, lerp(1f, right, p), edge)
+    val middle = lerp(5f, 0f, p)
+    moveTo(-middle, 0f)
+    lineTo(middle, 0f)
+}
+
+@Composable
+internal fun PlayerTextToggle(lyrics: Boolean, onClick: () -> Unit) {
+    val target = if (lyrics) 1f else 0f
+    val progress by animateFloatAsState(target, if (LocalReduceMotion.current) snap() else tween(MorphMillis),
+        label = "Текст / обложка")
+    val path = remember { Path() }
+    PlainAction(if (lyrics) "Скрыть текст" else "Показать текст", onClick) {
+        val color = if (lyrics) MaterialTheme.colorScheme.primary else LocalContentColor.current
+        Canvas(Modifier.size(TextIconSize.dp)) {
+            path.textToRecord(progress)
+            val scale = size.minDimension / TextIconSize
+            withTransform({ translate(center.x, center.y); scale(scale, scale, Offset.Zero) }) {
+                drawPath(path, color, style = TextIconStroke)
+            }
+        }
     }
 }
 

@@ -121,10 +121,13 @@ private const val FlickVelocity = 800f
 /// Сохраняем только открытый раздел: после поворота не повторяем анимацию входа.
 @Composable
 internal fun <T : Any> SettingsPush(
+    parallax: Boolean = true,
     underlay: @Composable (open: (T) -> Unit) -> Unit,
     screen: @Composable (T, close: () -> Unit) -> Unit,
 ) {
-    var destination by rememberSaveable { mutableStateOf<T?>(null) }
+    // В маршруте медиатеки могут быть сотни треков — не кладём их в Bundle.
+    var destination by if (parallax) rememberSaveable { mutableStateOf<T?>(null) }
+        else remember { mutableStateOf<T?>(null) }
     var visible by remember { mutableStateOf(destination) }
     val reduced = LocalReduceMotion.current
     val motion = remember { SettingsMotion(visible != null) }
@@ -139,12 +142,13 @@ internal fun <T : Any> SettingsPush(
     Box(Modifier.fillMaxSize()) {
         val page = visible
         val semantics = if (page != null) Modifier.clearAndSetSemantics {} else Modifier
-        Box(Modifier.fillMaxSize().graphicsLayer {
+        val transform = if (!parallax) Modifier else Modifier.graphicsLayer {
             val shown = motion.shown
             scaleX = 1f - (1f - UnderlayScale) * shown
             scaleY = scaleX
             translationX = -Parallax * size.width * shown
-        }.then(semantics)) {
+        }
+        Box(Modifier.fillMaxSize().then(transform).then(semantics)) {
             underlay { next ->
                 if (visible == null) {
                     visible = next

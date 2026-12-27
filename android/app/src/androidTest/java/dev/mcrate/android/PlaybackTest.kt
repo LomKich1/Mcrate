@@ -11,6 +11,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.mcrate_ffi.MusicLibrary
@@ -28,7 +29,7 @@ class PlaybackTest {
     @Test
     fun playsDocumentsAndPersistsAutomaticTransition() {
         check(context.packageName == "dev.mcrate.android.smoke") { "Запускайте через -SmokeTest" }
-        val tracks = listOf(silence(context, "one", 2), silence(context, "two", 5))
+        val tracks = listOf(wave(context, "one", 2), wave(context, "two", 5))
         val app = context.applicationContext as McrateApplication
         runBlocking { app.addDocuments(tracks); app.offline.ready() }
         val original = tracks.first().song()
@@ -48,8 +49,13 @@ class PlaybackTest {
                     player.currentMediaItem?.mediaId == tracks.first().id }
                 screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
                 await { player.isPlaying && player.currentMediaItemIndex == start + 1 }
+                runBlocking {
+                    kotlinx.coroutines.withTimeout(3500) {
+                        AudioLevels.levels.first { peaks -> peaks.size == 40 && peaks.any { it in .025f.. .04f } }
+                    }
+                }
                 instrumentation.runOnMainSync { player.pause() }
-                await { !player.isPlaying }
+                await { !player.isPlaying && AudioLevels.levels.value.all { it == 0f } }
                 val deadline = SystemClock.elapsedRealtime() + 3000
                 while (SystemClock.elapsedRealtime() < deadline) {
                     val persisted = MusicLibrary.open(context.filesDir.path).use {
@@ -79,17 +85,22 @@ class PlaybackTest {
     }
 
     /** WAV PCM, моно, 16 бит. Тест не трогает общую медиатеку и не требует аудиофайлов в Git. */
-    private fun silence(context: Context, name: String, seconds: Int): SongInfo {
+    private fun wave(context: Context, name: String, seconds: Int): SongInfo {
         val rate = 16000
         val size = rate * 2 * seconds
         val data = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
         data.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray())
         data.putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
         data.put("data".toByteArray()).putInt(size)
+        // Тихий тон с известным пиком 1/32, разделённый паузами.
+        if (name == "two") repeat(size / 2) { i ->
+            val sample = if ((i / 4000) % 2 == 0) 1024 * kotlin.math.sin(i * 440 * 2.0 * Math.PI / rate) else 0.0
+            data.putShort(sample.toInt().toShort())
+        }
         val file = File(context.cacheDir, "fixtures/$name.wav")
         file.parentFile!!.mkdirs()
         file.writeBytes(data.array())
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixtures", file)
-        return SongInfo("local:$uri", name, "", null, seconds * 1000L, null, null)
+        return SongInfo("local:$uri", name, "", null, seconds * 1000L, null, null, emptyList())
     }
 }

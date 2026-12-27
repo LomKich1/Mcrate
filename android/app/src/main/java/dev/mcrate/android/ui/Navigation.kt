@@ -2,6 +2,7 @@ package dev.mcrate.android
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -59,18 +60,25 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
             val cell = maxWidth / tabs.size
             val stretch = if (reduce) 0f else sin(PI * (position % 1)).toFloat()
             val width = cell * (1f + .18f * stretch + grabbed * .04f)
-            val marker = if (glass) MaterialTheme.colorScheme.onSurface.copy(.14f) else MaterialTheme.colorScheme.primary
-            Spacer(Modifier.offset(x = cell * position - (width - cell) / 2).width(width).fillMaxHeight()
-                .graphicsLayer { scaleY = 1f - .09f * stretch + .04f * grabbed }
-                .background(marker, RoundedCornerShape((28f - 8f * grabbed).dp)))
+            if (!glass) {
+                Spacer(Modifier.offset(x = cell * position - (width - cell) / 2).width(width).fillMaxHeight()
+                    .graphicsLayer { scaleY = 1f - .09f * stretch + .04f * grabbed }
+                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape((28f - 8f * grabbed).dp)))
+            }
             Row(Modifier.fillMaxSize().selectableGroup()) {
                 tabs.forEach { tab ->
                     val active = position.roundToInt() == tab.ordinal
                     val input = remember { MutableInteractionSource() }
                     val progress = (1f - abs(position - tab.ordinal)).coerceIn(0f, 1f)
-                    Box(Modifier.weight(1f).fillMaxHeight().squish(pressProgress(input)).clip(CircleShape)
-                        .selectable(active, interactionSource = input, indication = pressRipple(), role = Role.Tab) { navigate(tab) },
-                        contentAlignment = Alignment.Center) { NavItem(tab, progress, glass) }
+                    // rail.rs: в стекле цвет и насыщенность шрифта сменяются за 300 мс, без подложки.
+                    val emphasis by animateFloatAsState(if (active) 1f else 0f,
+                        if (!glass || reduce || held != null) snap() else tween(300), label = "Акцент навигации")
+                    val pressed = pressProgress(input)
+                    Box(Modifier.weight(1f).fillMaxHeight().clip(CircleShape)
+                        .selectable(active, interactionSource = input, indication = null, role = Role.Tab) { navigate(tab) },
+                        contentAlignment = Alignment.Center) {
+                        NavItem(tab, if (glass) emphasis else progress, glass, pressed)
+                    }
                 }
             }
         }
@@ -79,13 +87,13 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
 
 /// Подпись измеряется всегда: её прозрачность и положение иконки следуют за маркером.
 @Composable
-private fun NavItem(tab: Tab, progress: Float, glass: Boolean) {
+private fun NavItem(tab: Tab, progress: Float, glass: Boolean, pressed: State<Float>) {
     val colors = MaterialTheme.colorScheme
     val tint = lerp(colors.onSurfaceVariant, if (glass) colors.primary else colors.onPrimary, progress)
     val label = if (glass) 1f else progress
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(tab.icon, tab.title, Modifier.graphicsLayer {
-            scaleX = .92f + .08f * progress
+            scaleX = .92f + .08f * progress - (if (glass) .12f * pressed.value else 0f)
             scaleY = scaleX
         }, tint = tint)
         Text(tab.title, modifier = Modifier.clearAndSetSemantics {}.layout { measurable, constraints ->
@@ -93,7 +101,7 @@ private fun NavItem(tab: Tab, progress: Float, glass: Boolean) {
             layout(text.width, (text.height * label).roundToInt()) { text.place(0, 0) }
         }.graphicsLayer { alpha = label },
             color = tint, style = MaterialTheme.typography.labelMedium,
-            fontWeight = androidx.compose.ui.text.font.lerp(FontWeight.Medium, FontWeight.Bold, progress),
+            fontWeight = androidx.compose.ui.text.font.lerp(if (glass) FontWeight.Normal else FontWeight.Medium, FontWeight.Bold, progress),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

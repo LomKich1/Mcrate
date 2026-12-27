@@ -1,6 +1,5 @@
 package dev.mcrate.android
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,7 +15,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,9 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import uniffi.mcrate_ffi.CatalogException
-import kotlin.math.PI
-import kotlin.math.sin
+import androidx.compose.ui.graphics.vector.ImageVector
 
 /// Весь жест принадлежит полке, даже если список дошёл до края в середине свайпа.
 /// Вертикальный остаток и скорость возвращаются наружу для прокрутки страницы.
@@ -59,46 +55,27 @@ internal fun Modifier.shelfInput(): Modifier {
     }
 }
 
-private val genres = listOf("Indie", "Hip-hop", "Electronic", "Pop", "Rock", "R&B", "Jazz")
+private val genres = listOf("Indie", "Hip-hop", "Electronic", "Pop", "Rock", "R&B", "Jazz", "House")
 
 @Composable
 internal fun HomePage(music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, search: () -> Unit) {
     val mixes = music.library.mixes
     val quick = mixes.firstOrNull()?.songs.orEmpty()
-    var genre by rememberSaveable { mutableStateOf<String?>(null) }
-    var retry by remember { mutableIntStateOf(0) }
-    val results by produceState<SearchState>(SearchState(), genre, retry) {
-        val name = genre ?: return@produceState
-        value = SearchState(loading = true)
-        value = try { SearchState(tracks = music.app.discover(name)) }
-        catch (error: CatalogException) { SearchState(error = error.userMessage()) }
-    }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
-        item { PageHeader("Mcrate", actions, brand = true) }
+    LazyColumn(Modifier.fillMaxSize().testTag("homeFeed"), state = list, contentPadding = padding) {
         item { Spotlight(quick.firstOrNull(), music.playback.active) {
             if (quick.isEmpty()) search() else music.app.playList(quick, 0)
         } }
         if (quick.size > 1) item { QuickGrid(quick, music) }
-        mixes.drop(1).forEach { mix ->
-            item { SectionTitleHome(mix.title) }
-            item { AlbumShelf(mix.songs, music) }
-        }
+        item { SectionTitleHome("Для тебя") }
+        item { DiscoveryGrid(Destination.Feed.entries, listOf(Icons.Rounded.AutoAwesome, Icons.Rounded.Shuffle,
+            Icons.Rounded.WbSunny, Icons.Rounded.CalendarMonth), actions.open) }
         item { SectionTitleHome("По жанрам") }
-        item {
-            LazyRow(Modifier.shelfInput().testTag("genres"), contentPadding = PaddingValues(horizontal = Metrics.gutter),
-                horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
-                items(genres) { name ->
-                    FilterChip(selected = genre == name, onClick = { genre = name }, label = { Text(name) }, shape = CircleShape)
-                }
-            }
-        }
-        when {
-            genre == null -> item { DiscoveryGrid { genre = it } }
-            results.loading -> item { Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() } }
-            results.tracks.isEmpty() -> item { TextButton(onClick = { retry++ }, Modifier.padding(Metrics.gutter)) {
-                Text((results.error ?: "Нет треков") + " Повторить")
-            } }
-            else -> trackList(music, results.tracks, "genre:$genre")
+        item { DiscoveryGrid(genres.map { Destination.Genre(it) }, listOf(Icons.Rounded.Headphones, Icons.Rounded.Mic,
+            Icons.Rounded.GraphicEq, Icons.Rounded.Album, Icons.Rounded.Bolt, Icons.Rounded.Favorite,
+            Icons.Rounded.Piano, Icons.Rounded.Speaker), actions.open) }
+        music.library.picks.firstOrNull()?.let { pick ->
+            item { SectionTitleHome(pick.title) }
+            item { AlbumShelf(pick.songs, music) }
         }
     }
 }
@@ -125,21 +102,21 @@ private fun QuickGrid(songs: List<Song>, music: Music) {
 
 /// Первые подборки доступны даже без истории. Запрос к сервису выполняется только по выбору жанра.
 @Composable
-private fun DiscoveryGrid(open: (String) -> Unit) {
+private fun DiscoveryGrid(pages: List<Destination>, icons: List<ImageVector>, open: (Destination) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val icons = listOf(Icons.Rounded.Headphones, Icons.Rounded.Mic, Icons.Rounded.GraphicEq, Icons.Rounded.Album)
-    Column(Modifier.padding(Metrics.gutter), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        repeat(2) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(horizontal = Metrics.gutter), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        repeat(pages.size / 2) { row ->
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 repeat(2) { column ->
                     val index = row * 2 + column
-                    val name = genres[index]
-                    val primary = row == column
-                    Column(Modifier.weight(1f).pressAction { open(name) }
+                    val page = pages[index]
+                    val primary = row % 2 == column
+                    Column(Modifier.weight(1f).fillMaxHeight().pressAction { open(page) }
                         .background(if (primary) colors.primaryContainer else colors.secondaryContainer).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Icon(icons[index], null, tint = if (primary) colors.onPrimaryContainer else colors.onSecondaryContainer)
-                        Text(name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text(page.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium,
+                            color = if (primary) colors.onPrimaryContainer else colors.onSecondaryContainer)
                     }
                 }
             }
@@ -195,21 +172,21 @@ private fun Spotlight(song: Song?, playing: Boolean, start: () -> Unit) {
     }
 }
 
-/// Декоративная волна, на паузе нет таймера.
+/// Читаем пики PCM только в проходе рисования. На паузе и без анимаций нет подписки.
 @Composable
 private fun SoundWave(modifier: Modifier, playing: Boolean) {
     val tint = MaterialTheme.colorScheme.primary
-    val phase = if (playing) rememberInfiniteTransition(label = "Волна").animateFloat(
-        0f, (2 * PI).toFloat(), infiniteRepeatable(tween(4200, easing = LinearEasing)), label = "Фаза") else null
+    if (!playing) return
+    val levels = AudioLevels.levels.collectAsState()
     Canvas(modifier) {
-        val step = 6.dp.toPx()
-        val center = size.height * .52f
-        val t = phase?.value ?: 0f
-        for (index in 0..(size.width / step).toInt()) {
-            val x = index * step
+        val snapshot = levels.value
+        val step = size.width / snapshot.size
+        val center = size.height * .5f
+        for (index in snapshot.indices) {
+            if (snapshot[index] <= 0f) continue
+            val x = (index + .5f) * step
             val u = x / size.width
-            val wave = sin(14f * u + t) * .22f + sin(25f * u - t) * .15f + .49f
-            val h = center * wave * u
+            val h = center * snapshot[index] * .94f
             drawLine(tint.copy(alpha = u * u * .56f), Offset(x, center - h), Offset(x, center + h), step * .56f, StrokeCap.Round)
         }
     }

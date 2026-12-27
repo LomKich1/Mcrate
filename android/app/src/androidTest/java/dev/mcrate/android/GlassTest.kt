@@ -26,6 +26,35 @@ import org.junit.runner.RunWith
 class GlassTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    /// На контрастной решётке фильтрация видна сверху, а внизу остаются исходные пиксели.
+    @Test
+    fun pageBlurOnlyAtTop() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        runOnUiThread {
+            activity.setContent {
+                androidx.compose.runtime.CompositionLocalProvider(LocalGlass provides true) {
+                    Box(Modifier.fillMaxSize().testTag("edge")) {
+                        Backdrop(content = {
+                            Spacer(Modifier.fillMaxSize().drawBehind {
+                                drawRect(Color.Black)
+                                for (x in 0 until size.width.toInt() step 4) {
+                                    drawRect(Color.White, Offset(x.toFloat(), 0f), Size(2f, size.height))
+                                }
+                            })
+                        }) { PageEdge(240.dp) }
+                    }
+                }
+            }
+        }
+        val pixels = onNodeWithTag("edge").captureToImage().toPixelMap()
+        fun contrast(y: Int): Float {
+            val row = (100..160).map { pixels[it, y].red }
+            return row.max() - row.min()
+        }
+        check(contrast(pixels.height / 12) < .15f)
+        check(contrast(pixels.height * 11 / 12) > .90f)
+    }
+
     /// Контроль между бывшими вершинами 24-угольника: допустим один пиксель сглаживания.
     @Test
     fun circleHasNoFlatSides() = with(compose) {

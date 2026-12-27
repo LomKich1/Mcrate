@@ -11,6 +11,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -28,8 +29,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import dev.mcrate.glass.Glass
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
@@ -165,8 +168,25 @@ private fun PlayerBody(music: Music, player: Player) {
     }
 }
 
+/// Высоту задаёт выбранный масштаб шрифта, а не метрики символов конкретного трека.
 @Composable
-private fun PlayerTitle(music: Music, modifier: Modifier, large: Boolean = false) {
+private fun Modifier.playerLineHeight(style: TextStyle) =
+    height(with(LocalDensity.current) { style.lineHeight.toDp() })
+
+@Composable
+private fun PlayerMetadataLine(text: String, style: TextStyle, color: Color) {
+    Box(Modifier.fillMaxWidth().playerLineHeight(style), contentAlignment = Alignment.CenterStart) {
+        if (text.isNotBlank()) key(text) {
+            val motion = if (LocalReduceMotion.current) Modifier else Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1600, repeatDelayMillis = 1800, velocity = 22.dp)
+            // Обрезаем только при отрисовке: TalkBack получает строку целиком.
+            Text(text.replace('\n', ' ').replace('\r', ' '), motion, style = style, color = color,
+                softWrap = false, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun PlayerTitle(music: Music, modifier: Modifier) {
     val metadata = music.playback.item?.mediaMetadata
     val artist = when {
         music.playback.error -> "Не удалось открыть трек"
@@ -174,7 +194,12 @@ private fun PlayerTitle(music: Music, modifier: Modifier, large: Boolean = false
         else -> music.current?.artist ?: metadata?.artist?.toString().orEmpty()
     }
     val title = music.current?.title ?: metadata?.title?.toString().orEmpty()
-    SongLabel(title, artist, modifier, large = large)
+    val type = MaterialTheme.typography
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.heightIn(min = Metrics.touch)) {
+        PlayerMetadataLine(title.ifBlank { "Без названия" }, type.headlineSmall.copy(fontWeight = FontWeight.Bold), colors.onSurface)
+        PlayerMetadataLine(artist, type.bodyLarge, colors.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -182,13 +207,10 @@ private fun PlayerControls(music: Music, player: Player, lyrics: Boolean, toggle
     val state = music.playback
     Column(Modifier.fillMaxWidth().padding(vertical = Metrics.gap), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PlayerTitle(music, Modifier.weight(1f), large = true)
+            PlayerTitle(music, Modifier.weight(1f))
             music.current?.let { song ->
                 if (state.error && song.source != "local") OpenService(song)
-                PlainAction(if (lyrics) "Обложка" else "Текст трека", toggleText) {
-                    Icon(if (lyrics) Icons.Rounded.Album else Icons.Rounded.Lyrics, null,
-                        tint = if (lyrics) MaterialTheme.colorScheme.primary else LocalContentColor.current)
-                }
+                PlayerTextToggle(lyrics, toggleText)
                 LikeButton(music, song)
             }
         }
@@ -295,10 +317,11 @@ private fun Timeline(player: Player, state: Playback, knownDuration: Long? = nul
                     drag = null
                 })
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(timestamp(drag?.let { (it * duration).toLong() } ?: position), style = MaterialTheme.typography.labelLarge)
+            val timeStyle = MaterialTheme.typography.labelLarge
+            Row(Modifier.fillMaxWidth().playerLineHeight(timeStyle), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(timestamp(drag?.let { (it * duration).toLong() } ?: position), style = timeStyle, maxLines = 1)
                 val length = duration.takeIf { it > 0 } ?: knownDuration?.takeIf { it > 0 } ?: -1L
-                Text(timestamp(length), style = MaterialTheme.typography.labelLarge)
+                Text(timestamp(length), style = timeStyle, maxLines = 1)
             }
     }
 }
