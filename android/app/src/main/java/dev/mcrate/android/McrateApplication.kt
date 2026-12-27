@@ -64,6 +64,7 @@ class McrateApplication : Application() {
     internal fun clearMessage() { notice.value = null }
     internal fun report(text: String) { notice.value = text }
     internal fun resolve(id: String) = catalog.resolve(id)
+    internal suspend fun trackLink(id: String) = withContext(Dispatchers.IO) { catalog.trackLink(id) }
     internal suspend fun lyrics(song: Song) = withContext(Dispatchers.IO) { catalog.songText(song.info()) }
 
     internal fun searchTracks(query: String, source: String) = searchCoordinator.searchTracks(query, source)
@@ -101,6 +102,8 @@ class McrateApplication : Application() {
             if (store.update()) refreshCollection() else report("Плейлист не изменён. Проверьте название и список треков.")
         }
     }
+
+    internal suspend fun reloadLibrary() = withContext(io) { refreshCollection() }
 
     private fun refreshCollection() {
         val data = store.collection()

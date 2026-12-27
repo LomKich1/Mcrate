@@ -53,7 +53,6 @@ private fun ImportForm(session: ImportSession, padding: PaddingValues) {
             if (input.file == null) {
                 OutlinedTextField(input.link, { session.input = input.copy(link = it.take(LINK_LIMIT)); session.error = null },
                     Modifier.fillMaxWidth().testTag("importLink"), label = { Text("Ссылка на трек или плейлист") }, singleLine = true)
-                ImportHint("Полная ссылка https:// на трек Яндекс Музыки, VK или Deezer либо плейлист Яндекс Музыки или Deezer. Для Яндекса и VK нужен ваш токен с доступом к API.")
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(input.fileName, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -69,7 +68,6 @@ private fun ImportForm(session: ImportSession, padding: PaddingValues) {
                 Spacer(Modifier.width(Metrics.inset))
                 Text(if (input.file == null) "Выбрать файл со списком" else "Выбрать другой файл")
             }
-            ImportHint("CSV, TSV, TXT, M3U, M3U8 или экспорт Spotify (YourLibrary.json, Playlist*.json). До 8 МБ и 5000 записей.")
         }
         item { TargetOptions(session) }
         item {
@@ -97,19 +95,13 @@ private fun TargetOptions(session: ImportSession) {
             Text(option.label)
         }
     }
-    ImportHint(if (target == ImportTarget.Local) "Поиск среди уже добавленных файлов на устройстве. Аудио не копируется."
-        else "В ${target.label} отправятся запросы по исполнителю и названию. Аудио не скачивается. Перед сохранением вы проверите совпадения.")
+    if (target != ImportTarget.Local) ImportHint("В ${target.label} отправятся имена исполнителей и названия треков.")
 }
 
 @Composable
 private fun ImportProgress(progress: TransferProgress, cancel: () -> Unit) {
-    if (progress.total == 0u) {
-        Text("Читаем список…")
-        LinearProgressIndicator(Modifier.fillMaxWidth())
-    } else {
-        Text("Обработано: ${progress.done} из ${progress.total} · найдено: ${progress.found}")
-        LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total.toFloat() }, modifier = Modifier.fillMaxWidth())
-    }
+    LoadingRow()
+    if (progress.total != 0u) Text("Обработано: ${progress.done} из ${progress.total} · найдено: ${progress.found}")
     OutlinedButton(onClick = cancel) { Text("Отменить поиск") }
 }
 
@@ -143,7 +135,7 @@ internal fun ImportReview(session: ImportSession, result: TransferReport, lists:
                     enabled = !session.saving && chosen.isNotEmpty() && (id != null || name.isNotBlank())) {
                     Text("Добавить в плейлист · ${chosen.size}")
                 }
-                if (matches.any { !it.confident }) ImportHint("Проверьте строки со знаком «?». Они не выбраны автоматически.")
+                if (session.saving) LoadingRow()
                 TextButton(onClick = {
                     if (chosen.size == matches.size) chosen.clear() else matches.indices.forEach { chosen[it] = Unit }
                 }) { Text(if (chosen.size == matches.size) "Снять выделение" else "Выбрать все") }

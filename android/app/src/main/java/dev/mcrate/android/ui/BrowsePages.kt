@@ -5,7 +5,6 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTre
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -15,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 internal class PageActions(val add: () -> Unit, val theme: () -> Unit, val open: (Destination) -> Unit)
 
@@ -22,19 +22,18 @@ internal enum class CollectionKind(val title: String, val icon: ImageVector) {
     Likes("Любимые", Icons.Rounded.Favorite), Lists("Плейлисты", Icons.AutoMirrored.Rounded.QueueMusic),
     Albums("Альбомы", Icons.Rounded.Album),
     History("Недавно слушали", Icons.Rounded.History), Downloads("Скачанные", Icons.Rounded.DownloadDone),
-    Local("Локальные", Icons.Rounded.FolderOpen), Queue("Очередь", Icons.AutoMirrored.Rounded.PlaylistPlay);
+    Local("Локальные", Icons.Rounded.FolderOpen);
 
     fun groups(data: LibraryState) = when (this) {
         Lists -> data.playlists
         Albums -> data.albums
         else -> null
     }
-    fun songs(data: LibraryState, queue: List<Song>) = when (this) {
+    fun songs(data: LibraryState) = when (this) {
         Likes -> data.likes
         History -> data.history
         Downloads -> data.downloaded
         Local -> data.tracks
-        Queue -> queue
         else -> emptyList()
     }
 }
@@ -47,19 +46,18 @@ internal fun CollectionPage(
     music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind? = null,
 ) {
     val data = music.library
-    val timeline by music.app.playlists.collectAsState()
-    val queue = timeline?.songs.orEmpty()
     val cloud by music.app.soundCloud.state.collectAsState()
     when {
         category == null -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
             item {
-                val rows = CollectionKind.entries.map { kind ->
+                val sections = CollectionKind.entries.filterNot { it == CollectionKind.Albums }
+                val rows = sections.map { kind ->
                     val amount = if (kind == CollectionKind.Lists) data.playlists.size + data.cloud.lists.size
-                        else kind.groups(data)?.size ?: kind.songs(data, queue).size
+                        else kind.songs(data).size
                     Setting(kind.icon, kind.title, amount.toString()) { actions.open(Destination.Category(kind)) }
                 }
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val split = CollectionKind.History.ordinal
+                    val split = sections.indexOf(CollectionKind.History)
                     SettingsGroup("Медиатека", *rows.take(split).toTypedArray())
                     val personal = rows.drop(split).toMutableList()
                     cloud.profile?.let { profile ->
@@ -76,10 +74,21 @@ internal fun CollectionPage(
             val open = LocalDetail.current
             val linked = category == CollectionKind.Likes || category == CollectionKind.Lists
             val remote = if (category == CollectionKind.Lists) data.cloud.lists else emptyList()
-            val waiting = linked && data.cloud.refreshing
+            val scope = rememberCoroutineScope()
+            var reloading by remember { mutableStateOf(false) }
+            val waiting = linked && (reloading || data.cloud.refreshing || cloud.busy)
+            val refresh: (() -> Unit)? = if (!linked) null else ({
+                if (!waiting) scope.launch {
+                    reloading = true
+                    try {
+                        music.app.soundCloud.updateCollection()
+                        music.app.reloadLibrary()
+                    } finally { reloading = false }
+                }
+            })
             var create by remember { mutableStateOf(false) }
             if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
-            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
+            RefreshableList(padding, waiting, refresh, list) {
                 if (category == CollectionKind.Local) item { LocalImport(music.app, actions.add) }
                 if (category == CollectionKind.Lists) item {
                     LibraryAction("Создать плейлист") { create = true }
@@ -87,8 +96,7 @@ internal fun CollectionPage(
                 }
                 if (linked && data.cloud.owner != null) item {
                     val error = if (category == CollectionKind.Likes) data.cloud.likesError else data.cloud.listsError
-                    CollectionRefresh(waiting || cloud.busy, error ?: cloud.message, music.app.soundCloud::updateCollection,
-                        cloud.profile != null || cloud.saved)
+                    if (!waiting) (error ?: cloud.message)?.let { Text(it, Modifier.padding(Metrics.gutter)) }
                 }
                 if (groups != null) {
                     val total = groups.size + remote.size
@@ -100,11 +108,9 @@ internal fun CollectionPage(
                             data.cloud.owner?.let { open(CloudPage(it, CloudKind.Playlist, group.title, group.id)) }
                         }
                     }
-                    if (total == 0 && !waiting) item { EmptyLibrary(category) }
                 } else {
-                    val songs = category.songs(data, queue)
-                    if (songs.isEmpty() && !waiting) item { EmptyLibrary(category) }
-                    else trackList(music, songs, category.name)
+                    val songs = category.songs(data)
+                    trackList(music, songs, category.name)
                 }
             }
         }
@@ -117,8 +123,7 @@ private fun LocalImport(app: McrateApplication, files: () -> Unit) {
     val folder = rememberLauncherForActivityResult(OpenDocumentTree()) { uri -> uri?.let(app::importFolder) }
     if (scanning) {
         Column(Modifier.padding(Metrics.gutter), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-            Text("Поиск аудиофайлов в папке…")
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            LoadingRow()
         }
     } else {
         LibraryAction("Выбрать аудиофайлы", files)
@@ -127,34 +132,10 @@ private fun LocalImport(app: McrateApplication, files: () -> Unit) {
 }
 
 @Composable
-private fun CollectionRefresh(busy: Boolean, error: String?, refresh: () -> Unit, connected: Boolean) {
-    if (busy || connected || error != null) Row(Modifier.fillMaxWidth().heightIn(min = Metrics.touch).padding(horizontal = Metrics.gutter),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-        if (busy) Box(Modifier.size(Metrics.touch), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-        } else if (connected) PlainAction("Обновить SoundCloud", refresh) { Icon(Icons.Rounded.Refresh, null) }
-    }
-}
-
-@Composable
 private fun LibraryAction(label: String, action: () -> Unit) {
     FilledTonalButton(onClick = action, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
         Text(label)
     }
-}
-
-@Composable
-private fun EmptyLibrary(category: CollectionKind) {
-    val text = when (category) {
-        CollectionKind.Local -> "Добавьте аудиофайлы с устройства"
-        CollectionKind.Albums -> "Здесь появятся альбомы из метаданных треков"
-        CollectionKind.Lists -> "Добавить трек в плейлист можно через меню ⋯"
-        CollectionKind.Downloads -> "Выберите «Скачать» в меню трека"
-        CollectionKind.Likes -> "Отметьте понравившийся трек в меню ⋯"
-        else -> "Запустите трек, чтобы он появился здесь"
-    }
-    Text(text, Modifier.padding(Metrics.gutter), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -207,7 +188,6 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
                 TextButton(onClick = { deleting = true }) { Text("Удалить") }
             }
         }
-        if (tracks.isEmpty()) item { EmptyLibrary(detail.kind) }
         trackList(music, tracks, detail.kind.name, id)
     }
 }

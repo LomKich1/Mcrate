@@ -103,7 +103,7 @@ private fun SoundWave(modifier: Modifier) {
 
 @Composable
 internal fun PageHeader(title: String, actions: PageActions, back: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start = Metrics.gutter, end = Metrics.gap, top = Metrics.gap, bottom = Metrics.gap),
+    Row(Modifier.fillMaxWidth().padding(start = Metrics.gutter, end = Metrics.gap),
         verticalAlignment = Alignment.CenterVertically) {
         if (back != null) PlainAction("Назад", back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontSize = 26.sp,

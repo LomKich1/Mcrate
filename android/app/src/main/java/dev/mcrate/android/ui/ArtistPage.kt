@@ -46,7 +46,7 @@ internal fun ArtistOverview(music: Music, page: ArtistPage, padding: PaddingValu
     val local by produceState<KnownArtist?>(null, page) { value = music.app.knownArtist(page) }
     val known = local
     if (known == null) {
-        LinearProgressIndicator(Modifier.padding(padding).fillMaxWidth())
+        LoadingRow(Modifier.fillMaxSize().padding(padding))
         return
     }
     var attempt by remember { mutableIntStateOf(0) }
@@ -54,6 +54,11 @@ internal fun ArtistOverview(music: Music, page: ArtistPage, padding: PaddingValu
     val popular = section(id, remember(known) { known.popular.map { it.song() } }, attempt) { music.app.artistTracks(it, true) }
     val albums = section(id, known.albums, attempt, music.app::artistReleases)
     val tracks = section(id, remember(known) { known.tracks.map { it.song() } }, attempt) { music.app.artistTracks(it, false) }
+    // Все три запроса стартуют параллельно, но показываем каталог одним кадром.
+    if (popular.loading || albums.loading || tracks.loading) {
+        LoadingRow(Modifier.fillMaxSize().padding(padding))
+        return
+    }
     LazyColumn(Modifier.fillMaxSize().testTag("artistPage"), contentPadding = padding) {
         artistSections(music, popular, albums, tracks, open)
         if (popular.failed || albums.failed || tracks.failed) item {
@@ -84,12 +89,11 @@ private fun LazyListScope.heading(title: String, section: ArtistSection<*>, empt
         Column(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = Metrics.inset)) {
             Row(Modifier.heightIn(min = Metrics.touch), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                if (section.rows.isNotEmpty() && !section.loading) {
+                if (section.rows.isNotEmpty()) {
                     TextButton(onClick = showAll, modifier = Modifier.testTag("all:$title")) { Text("Показать все") }
                 }
             }
-            if (section.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (section.rows.isEmpty()) Text(if (section.failed) "Не удалось загрузить" else empty,
+            if (section.rows.isEmpty()) Text(if (section.failed) "Не удалось загрузить" else empty,
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

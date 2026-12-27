@@ -65,7 +65,7 @@ internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modi
 internal fun LyricsReveal(loading: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
     Crossfade(loading, modifier, animationSpec = if (LocalReduceMotion.current) snap() else tween(260), label = "Загрузка текста") { pending ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (pending) CircularProgressIndicator() else content()
+            if (pending) LoadingMark() else content()
         }
     }
 }

@@ -50,9 +50,12 @@ class AppearanceTest {
             runOnUiThread { activity.setContent { LibraryScreen(player, false) {} } }
             onNodeWithTag("homeFeed").performScrollToKey("drops")
             onNodeWithText("Дневной дроп").performClick()
-            verify("По тому, что вы слушали сегодня")
+            verify("Дневной дроп")
             onNodeWithContentDescription("Коллекция").performClick()
+            onNodeWithText("Альбомы").assertDoesNotExist()
+            onNodeWithText("Очередь").assertDoesNotExist()
             onNodeWithText("Любимые").performClick()
+            onNodeWithContentDescription("Обновить SoundCloud").assertDoesNotExist()
             verify("Любимые")
             onNodeWithText("Медиатека").assertIsDisplayed()
         } finally { runOnUiThread { activity.setContent {}; player.release() } }
@@ -98,7 +101,7 @@ class AppearanceTest {
         home.performScrollToKey("drops")
         check(onNodeWithText("Mcrate").fetchSemanticsNode().boundsInRoot == header)
         onNodeWithText("Дневной дроп").performClick()
-        onNodeWithText("По тому, что вы слушали сегодня").assertIsDisplayed()
+        onNodeWithContentDescription("Назад").assertIsDisplayed()
         onRoot().performTouchInput { swipeRight() }
         onNodeWithContentDescription("Главная").assertIsSelected()
         design()

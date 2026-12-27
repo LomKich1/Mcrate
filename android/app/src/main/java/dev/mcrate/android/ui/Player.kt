@@ -117,8 +117,7 @@ private fun RingButton(player: Player, state: Playback) {
     }
     val ring = Modifier.size(56.dp)
     Box(ring, contentAlignment = Alignment.Center) {
-        if (state.buffering) CircularProgressIndicator(ring, strokeWidth = 3.dp)
-        else CircularProgressIndicator({ progress }, ring, strokeWidth = 3.dp,
+        if (!state.buffering) CircularProgressIndicator({ progress }, ring, strokeWidth = 3.dp,
             trackColor = MaterialTheme.colorScheme.onSurface.copy(.14f), gapSize = 0.dp)
         PlayButton(player, state, large = false)
     }
@@ -218,7 +217,6 @@ private fun PlayerTitle(music: Music, modifier: Modifier, openArtist: (Song) -> 
     val metadata = music.playback.item?.mediaMetadata
     val artist = when {
         music.playback.error -> "Не удалось открыть трек"
-        music.playback.buffering -> "Загрузка…"
         else -> music.current?.artist ?: metadata?.artist?.toString().orEmpty()
     }
     val title = music.current?.title ?: metadata?.title?.toString().orEmpty()
@@ -316,7 +314,10 @@ internal fun PlayButton(player: Player, state: Playback, large: Boolean) {
         }
     }
     val icon: @Composable () -> Unit = {
-        PlayPauseIcon(state.active, diameter)
+        if (state.buffering) LoadingMark(Modifier.size(diameter * .7f).semantics {
+            contentDescription = if (state.active) "Пауза" else "Играть"
+        }, LocalContentColor.current)
+        else PlayPauseIcon(state.active, diameter)
     }
     val shape = RoundedCornerShape(radius)
     if (large && android.os.Build.VERSION.SDK_INT >= 33 && liveGlass()) {

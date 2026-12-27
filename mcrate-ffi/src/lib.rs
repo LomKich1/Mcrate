@@ -14,6 +14,7 @@ mod artist;
 mod imports;
 mod lyrics;
 mod online;
+mod share;
 mod shelves;
 pub use online::OnlineCatalog;
 

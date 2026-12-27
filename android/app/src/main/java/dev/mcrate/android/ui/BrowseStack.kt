@@ -77,14 +77,17 @@ internal fun BrowseStack(
                 }
             }
         }) {
-            // Сдвигаем только шапку и край размытия, оставляя поле поиска на месте.
-            val lift = with(LocalDensity.current) { 14.toDp() }
-            PageEdge(top - lift)
-            Box(Modifier.fillMaxWidth().offset(y = -lift).height(top)
+            // Граница размытия и контент шапки независимы. Не заходим в системную строку.
+            val edgeLift = with(LocalDensity.current) { 14.toDp() }
+            val headerLift = minOf(edgeLift * 2, Metrics.gap)
+            PageEdge(top - edgeLift)
+            Box(Modifier.fillMaxWidth().height(top - edgeLift)
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                 contentAlignment = Alignment.Center) {
-                Box(Modifier.widthIn(max = Metrics.pageWidth)) { PageHeader(title, actions, back) }
+                Box(Modifier.align(Alignment.TopCenter).widthIn(max = Metrics.pageWidth).padding(top = Metrics.gap - headerLift)) {
+                    PageHeader(title, actions, back)
+                }
             }
             dock(route == null)
         }

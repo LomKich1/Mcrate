@@ -1,7 +1,6 @@
 package dev.mcrate.android
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -41,26 +40,22 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
         return
     }
     var refresh by remember { mutableIntStateOf(0) }
-    val result by produceState<CloudContents?>(null, page, refresh) {
-        value = null
-        value = music.app.contents(page)
+    var result by remember(page) { mutableStateOf<CloudContents?>(null) }
+    var refreshing by remember(page) { mutableStateOf(false) }
+    LaunchedEffect(page, refresh) {
+        refreshing = true
+        try { result = music.app.contents(page) } finally { refreshing = false }
     }
     val data = result
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        if (data == null) {
-            item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            return@LazyColumn
+    if (data == null) {
+        LoadingRow(Modifier.fillMaxSize().padding(padding))
+        return
+    }
+    RefreshableList(padding, refreshing, { refresh++ }) {
+        if (data.tracks.isNotEmpty()) item {
+            Button(onClick = { music.app.playList(data.tracks, 0) }, modifier = Modifier.padding(horizontal = Metrics.gutter)) { Text("Слушать") }
         }
-        item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter), verticalAlignment = Alignment.CenterVertically) {
-                if (data.tracks.isNotEmpty()) Button(onClick = { music.app.playList(data.tracks, 0) }) { Text("Слушать") }
-                Spacer(Modifier.weight(1f))
-                PlainAction("Обновить SoundCloud", { refresh++ }) { Icon(Icons.Rounded.Refresh, null) }
-            }
-        }
-        if (data.tracks.isEmpty() && data.artists.isEmpty()) {
-            item { Text(data.error ?: "Здесь пока ничего нет", Modifier.padding(Metrics.gutter)) }
-        }
+        data.error?.let { error -> item { Text(error, Modifier.padding(Metrics.gutter)) } }
         items(data.artists, key = { it.id }) { user ->
             CloudRow(user.avatar, user.name, "Исполнитель") { open(ArtistPage(user.name, "soundcloud", user.id)) }
         }

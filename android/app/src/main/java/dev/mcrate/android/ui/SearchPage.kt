@@ -32,7 +32,6 @@ private const val SUGGESTION_LIMIT = 3
 internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues) {
     val coordinator = music.app.searchCoordinator
     val state by coordinator.state.collectAsState()
-    val sources by coordinator.sources.collectAsState()
     var query by rememberSaveable { mutableStateOf(state.query) }
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
@@ -60,7 +59,6 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
         SearchField(modifier.onFocusChanged { focused = it.isFocused }, query, { request(it, true) }, ::submit)
     }, suggestions = { SearchHints(hints) { request(it, false) } }) {
         if (query.isBlank() || query.trim() != state.query || state.source != "all") {
-            item { SearchHint("Найдите трек или исполнителя в ${sources.joinToString(" и ", transform = ::sourceName)}") }
             return@PullSearch
         }
         trackList(music, state.tracks, state.source)
@@ -113,7 +111,7 @@ private fun SearchSuggestion(text: String, select: () -> Unit) {
 private fun SearchFooter(state: SearchState, coordinator: SearchCoordinator, list: LazyListState, key: String) {
     Column(Modifier.fillMaxWidth().padding(Metrics.gap), horizontalAlignment = Alignment.CenterHorizontally) {
         if (state.loading) {
-            CircularProgressIndicator()
+            LoadingMark()
             return@Column
         }
         if (state.error != null) {
@@ -130,7 +128,7 @@ private fun SearchFooter(state: SearchState, coordinator: SearchCoordinator, lis
                     if (coordinator.state.value == state) coordinator.loadMore()
                 }
             }
-        } else if (state.tracks.isEmpty() && state.error == null) SearchHint("Ничего не найдено. Измените запрос")
+        } else if (state.tracks.isEmpty() && state.error == null) SearchHint("Ничего не найдено")
     }
 }
 

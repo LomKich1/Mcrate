@@ -28,7 +28,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
     Column(verticalArrangement = Arrangement.spacedBy(Metrics.inset)) {
         SectionTitle("SoundCloud")
         when {
-            state.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.busy -> LoadingRow()
             profile != null -> {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
                     Cover(profile.avatar, Modifier.size(56.dp), 28.dp)

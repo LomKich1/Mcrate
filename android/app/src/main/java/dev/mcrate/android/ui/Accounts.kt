@@ -56,6 +56,7 @@ internal fun AccountOptions() {
         }
     }
     SettingsGroup("YouTube", *rows.toTypedArray())
+    if (youtube.busy) LoadingRow()
     SoundCloudOptions((context as McrateApplication).soundCloud)
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false }, title = { Text("Отозвать доступ Mcrate?") },

@@ -24,20 +24,15 @@ internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingVal
     }
     val songs = state.tracks
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        when (route) {
-            Destination.Feed.Daily -> item { Text("По тому, что вы слушали сегодня", Modifier.padding(Metrics.gutter)) }
-            Destination.Feed.Weekly -> item { Text("По прослушиваниям за семь дней · обновление по понедельникам", Modifier.padding(Metrics.gutter)) }
-            else -> Unit
-        }
         when {
-            state.loading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            songs.isEmpty() -> item {
-                val hint = if (route is ArtistReleasePage) "В этом релизе нет доступных треков" else "Сначала послушайте музыку в Mcrate"
+            state.loading -> item { LoadingRow(Modifier.fillParentMaxSize()) }
+            state.error != null -> item {
                 Column(Modifier.padding(Metrics.gutter)) {
-                    Text(state.error ?: hint)
+                    Text(state.error.orEmpty())
                     TextButton(onClick = { attempt++ }) { Text("Повторить") }
                 }
             }
+            songs.isEmpty() -> item { Text("Нет доступных треков", Modifier.padding(Metrics.gutter)) }
             else -> {
                 item { FeedEntry {
                     Row(Modifier.padding(Metrics.gutter), horizontalArrangement = Arrangement.spacedBy(Metrics.gutter)) {
