@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mcrate_core::{MusicProvider, ProviderError, ProviderKind, StreamSource, Track};
-use mcrate_providers::SoundCloudProvider;
+use mcrate_providers::{SoundCloudProvider, YoutubeMusicProvider};
 use tokio::runtime::{Builder, Runtime};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -82,12 +82,14 @@ fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
 pub struct OnlineCatalog {
     runtime: Runtime,
     soundcloud: SoundCloudProvider,
+    youtube: YoutubeMusicProvider,
 }
 
 impl OnlineCatalog {
     fn provider(&self, kind: ProviderKind) -> Result<&dyn MusicProvider, CatalogError> {
         match kind {
             ProviderKind::SoundCloud => Ok(&self.soundcloud),
+            ProviderKind::YoutubeMusic => Ok(&self.youtube),
             _ => Err(CatalogError::Unavailable),
         }
     }
@@ -99,7 +101,8 @@ impl OnlineCatalog {
     pub fn open(cache_dir: String) -> Result<Arc<Self>, CatalogError> {
         let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| CatalogError::Network)?;
         let soundcloud = SoundCloudProvider::new()?.with_client_id_file(PathBuf::from(cache_dir).join("soundcloud_client_id.txt"));
-        Ok(Arc::new(Self { runtime, soundcloud }))
+        let youtube = YoutubeMusicProvider::new()?;
+        Ok(Arc::new(Self { runtime, soundcloud, youtube }))
     }
 
     pub fn search(&self, source: String, query: String) -> Result<Vec<SongInfo>, CatalogError> {
@@ -127,6 +130,15 @@ impl OnlineCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_id_from_two_services_remains_distinct() {
+        for provider in [ProviderKind::YoutubeMusic, ProviderKind::SoundCloud] {
+            let track = Track { id: "123".into(), provider, ..Track::default() };
+            assert_eq!(key(&SongInfo::from(&track).id).unwrap(), (provider, "123"));
+        }
+        assert!(key("local:https://example.org").is_err());
+    }
 
     #[test]
     fn transport_requires_https_and_does_not_expose_provider_details() {

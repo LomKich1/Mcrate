@@ -6,9 +6,11 @@ import uniffi.mcrate_ffi.SongInfo
 internal data class Song(
     val id: String, val title: String, val artist: String, val cover: String?, val duration: Long,
 ) {
-    val source: String get() = id.substringBefore(':')
+    val source: String get() = if (id.startsWith("youtube-music:")) "youtube" else id.substringBefore(':')
     fun info() = SongInfo(id, title, artist, cover, duration)
 }
+
+internal fun String.providerKey() = if (this == "youtube") "youtube-music" else this
 
 internal fun SongInfo.song() = Song(id, title, artist, cover, durationMs)
 

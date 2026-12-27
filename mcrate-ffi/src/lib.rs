@@ -8,6 +8,7 @@ use mcrate_core::queue_persist::{from_saved, to_saved};
 use mcrate_core::{PlayQueue, ProviderKind, QueueStore, Track};
 
 mod online;
+pub use online::OnlineCatalog;
 
 uniffi::setup_scaffolding!();
 
