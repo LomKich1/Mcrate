@@ -2595,6 +2595,9 @@ name = "mcrate-ffi"
 version = "0.1.0"
 dependencies = [
  "mcrate-core",
+ "mcrate-providers",
+ "thiserror 2.0.21",
+ "tokio",
  "uniffi",
 ]
 

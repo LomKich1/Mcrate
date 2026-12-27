@@ -434,6 +434,15 @@ impl SoundCloudProvider {
         Ok(parse_item(&json).map(|(_, cached)| CachedTrack { anonymous, ..cached }))
     }
 
+    /// После перезапуска у клиента есть только id из очереди. Не сохраняем временные ссылки на диск.
+    pub async fn restore_stream_info(&self, track_id: &str) -> ProviderResult<()> {
+        if self.cache.lock().unwrap().get(track_id).is_none() {
+            let info = self.fetch_track_streams(track_id, false).await?.ok_or(ProviderError::Unsupported)?;
+            self.cache.lock().unwrap().insert(track_id.to_owned(), info);
+        }
+        Ok(())
+    }
+
     /// Разбирает треки из списка JSON и запоминает данные об их потоках (без этого `get_stream` их не найдёт).
     /// Повторы по id убираются, порядок сохраняется.
     fn collect_tracks(&self, items: &[Value]) -> Vec<Track> {
@@ -1750,6 +1759,16 @@ mod tests {
             authorization: String::new(),
             anonymous: false,
         }
+    }
+
+    #[tokio::test]
+    async fn restored_stream_info_is_fetched_once_and_reused() {
+        let (base, seen) = serve(vec![track_json(7, "d").to_string()]);
+        let p = provider_at(&base);
+        p.restore_stream_info("7").await.unwrap();
+        p.restore_stream_info("7").await.unwrap();
+        assert!(p.cache.lock().unwrap().get("7").is_some());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

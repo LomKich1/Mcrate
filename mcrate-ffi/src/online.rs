@@ -1,0 +1,139 @@
+//! На границе с Kotlin остаются только метаданные, стабильный ключ и безопасный код ошибки.
+//! Сетевые вызовы выполняются с Dispatchers.IO, общий Tokio обслуживает сокеты и фоновые задачи.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mcrate_core::{MusicProvider, ProviderError, ProviderKind, StreamSource, Track};
+use mcrate_providers::SoundCloudProvider;
+use tokio::runtime::{Builder, Runtime};
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum CatalogError {
+    #[error("Сервис недоступен")]
+    Network,
+    #[error("Требуется вход или подтверждение на сайте сервиса")]
+    Authorization,
+    #[error("Трек защищён DRM")]
+    Protected,
+    #[error("Сервис не предоставил доступный поток или ответ")]
+    Unavailable,
+}
+
+impl From<ProviderError> for CatalogError {
+    fn from(value: ProviderError) -> Self {
+        match value {
+            ProviderError::Network(_) => Self::Network,
+            ProviderError::NotAuthorized | ProviderError::BotCheck => Self::Authorization,
+            ProviderError::Drm(_) => Self::Protected,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SongInfo {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<String>,
+    pub duration_ms: i64,
+}
+
+impl From<&Track> for SongInfo {
+    fn from(track: &Track) -> Self {
+        let cover = track.cover_url.clone().filter(|url| url.starts_with("https://") || track.provider == ProviderKind::Local);
+        Self {
+            id: format!("{}:{}", track.provider.key(), track.id),
+            title: track.title.clone(),
+            artist: track.artists.join(", "),
+            cover,
+            duration_ms: i64::from(track.duration_secs) * 1000,
+        }
+    }
+}
+
+pub(super) fn key(id: &str) -> Result<(ProviderKind, &str), CatalogError> {
+    let (source, id) = id.split_once(':').ok_or(CatalogError::Unavailable)?;
+    let kind = ProviderKind::from_key(source).ok_or(CatalogError::Unavailable)?;
+    if id.is_empty() || (kind == ProviderKind::Local && !id.starts_with("content://")) {
+        return Err(CatalogError::Unavailable);
+    }
+    Ok((kind, id))
+}
+
+/// Временный URL существует только пока Media3 готовит источник. Не добавлять Debug или сериализацию.
+#[derive(uniffi::Record)]
+pub struct AudioLocation {
+    pub url: String,
+    pub hls: bool,
+}
+
+fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
+    match source {
+        StreamSource::DirectUrl(url) if url.starts_with("https://") => Ok(AudioLocation { url, hls: false }),
+        StreamSource::HlsPlaylist(url) if url.starts_with("https://") => Ok(AudioLocation { url, hls: true }),
+        StreamSource::DrmCenc { .. } => Err(CatalogError::Protected),
+        _ => Err(CatalogError::Unavailable),
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct OnlineCatalog {
+    runtime: Runtime,
+    soundcloud: SoundCloudProvider,
+}
+
+impl OnlineCatalog {
+    fn provider(&self, kind: ProviderKind) -> Result<&dyn MusicProvider, CatalogError> {
+        match kind {
+            ProviderKind::SoundCloud => Ok(&self.soundcloud),
+            _ => Err(CatalogError::Unavailable),
+        }
+    }
+}
+
+#[uniffi::export]
+impl OnlineCatalog {
+    #[uniffi::constructor]
+    pub fn open(cache_dir: String) -> Result<Arc<Self>, CatalogError> {
+        let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| CatalogError::Network)?;
+        let soundcloud = SoundCloudProvider::new()?.with_client_id_file(PathBuf::from(cache_dir).join("soundcloud_client_id.txt"));
+        Ok(Arc::new(Self { runtime, soundcloud }))
+    }
+
+    pub fn search(&self, source: String, query: String) -> Result<Vec<SongInfo>, CatalogError> {
+        let provider = self.provider(ProviderKind::from_key(&source).ok_or(CatalogError::Unavailable)?)?;
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let tracks = self.runtime.block_on(provider.search(query.trim()))?;
+        Ok(tracks.iter().map(SongInfo::from).collect())
+    }
+
+    pub fn resolve(&self, id: String) -> Result<AudioLocation, CatalogError> {
+        let (kind, id) = key(&id)?;
+        let provider = self.provider(kind)?;
+        let track = Track { provider: kind, id: id.into(), ..Track::default() };
+        self.runtime.block_on(async {
+            if kind == ProviderKind::SoundCloud {
+                self.soundcloud.restore_stream_info(id).await?;
+            }
+            location(provider.get_stream(&track).await?)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_requires_https_and_does_not_expose_provider_details() {
+        assert!(location(StreamSource::HlsPlaylist("https://example.org/a".into())).unwrap().hls);
+        assert!(!location(StreamSource::DirectUrl("https://example.org/b".into())).unwrap().hls);
+        assert!(location(StreamSource::DirectUrl("http://example.org".into())).is_err());
+        let error = CatalogError::from(ProviderError::Network("private-data".into()));
+        assert!(!error.to_string().contains("private-data"));
+    }
+}

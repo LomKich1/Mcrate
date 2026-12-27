@@ -48,8 +48,10 @@ val sdk = androidComponents.sdkComponents.sdkDirectory
 val rustLibrary = tasks.register<Exec>("rustLibrary") {
     workingDir(workspace)
     inputs.files(fileTree(workspace) {
-        include("Cargo.toml", "Cargo.lock", "mcrate-core/Cargo.toml", "mcrate-ffi/Cargo.toml",
-            "mcrate-core/src/**/*.rs", "mcrate-ffi/src/**/*.rs")
+        include("Cargo.toml", "Cargo.lock")
+        for (crate in listOf("core", "net", "providers", "ffi")) {
+            include("mcrate-$crate/Cargo.toml", "mcrate-$crate/src/**/*.rs")
+        }
     })
     inputs.property("ndk", ndkRevision)
     val output = generated.get().dir("jniLibs").asFile
@@ -80,6 +82,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-session:1.11.2")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.2")
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

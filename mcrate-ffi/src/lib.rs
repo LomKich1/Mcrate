@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mcrate_core::queue_persist::{from_saved, to_saved};
 use mcrate_core::{PlayQueue, ProviderKind, QueueStore, Track};
 
+mod online;
+
 uniffi::setup_scaffolding!();
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
