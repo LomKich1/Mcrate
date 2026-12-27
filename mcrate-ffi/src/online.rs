@@ -80,7 +80,8 @@ fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
 
 #[derive(uniffi::Object)]
 pub struct OnlineCatalog {
-    runtime: Runtime,
+    pub(super) runtime: Runtime,
+    pub(super) lyrics: mcrate_lyrics::LyricsEngine,
     soundcloud: SoundCloudProvider,
     youtube: YoutubeMusicProvider,
 }
@@ -102,7 +103,8 @@ impl OnlineCatalog {
         let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| CatalogError::Network)?;
         let soundcloud = SoundCloudProvider::new()?.with_client_id_file(PathBuf::from(cache_dir).join("soundcloud_client_id.txt"));
         let youtube = YoutubeMusicProvider::new()?;
-        Ok(Arc::new(Self { runtime, soundcloud, youtube }))
+        let lyrics = crate::lyrics::engine(&runtime);
+        Ok(Arc::new(Self { runtime, lyrics, soundcloud, youtube }))
     }
 
     pub fn search(&self, source: String, query: String) -> Result<Vec<SongInfo>, CatalogError> {

@@ -8,7 +8,9 @@ use mcrate_core::queue_persist::{from_saved, to_saved};
 use mcrate_core::{History, Likes, PlayQueue, ProviderKind, QueueStore, Track};
 use online::{SongInfo, key};
 
+mod lyrics;
 mod online;
+mod shelves;
 pub use online::OnlineCatalog;
 
 uniffi::setup_scaffolding!();
@@ -24,10 +26,12 @@ pub struct CollectionState {
     pub local: Vec<SongInfo>,
     pub likes: Vec<SongInfo>,
     pub history: Vec<SongInfo>,
+    pub mixes: Vec<shelves::Shelf>,
 }
 
 struct Library {
     queue: PlayQueue<Track>,
+    documents: PlayQueue<Track>,
     likes: Likes,
     history: History,
 }
@@ -37,6 +41,7 @@ struct Library {
 pub struct MusicLibrary {
     state: Mutex<Library>,
     store: QueueStore,
+    documents: QueueStore,
 }
 
 fn track(info: SongInfo) -> Option<Track> {
@@ -63,6 +68,19 @@ impl MusicLibrary {
     }
 }
 
+fn extend_queue(queue: &mut PlayQueue<Track>, items: impl IntoIterator<Item = Track>, store: &QueueStore) {
+    let mut ids: std::collections::HashSet<_> = queue.snapshot().items.into_iter().map(|t| (t.provider, t.id)).collect();
+    let before = queue.revision();
+    for item in items {
+        if ids.insert((item.provider, item.id.clone())) {
+            queue.push(item);
+        }
+    }
+    if queue.revision() != before {
+        store.save(&to_saved(queue.snapshot()));
+    }
+}
+
 #[uniffi::export]
 impl MusicLibrary {
     #[uniffi::constructor]
@@ -75,7 +93,15 @@ impl MusicLibrary {
         }
         let likes = Likes::open(Some(dir.join("likes.txt")));
         let history = History::open(Some(dir.join("history.txt")));
-        Arc::new(Self { state: Mutex::new(Library { queue, likes, history }), store })
+        // До разделения хранилищ локальные документы существовали только в очереди.
+        let files = QueueStore::new(Some(dir.join("documents.txt")));
+        let mut documents = PlayQueue::new();
+        if let Some(saved) = files.load() {
+            documents.restore(from_saved(saved));
+        }
+        let old = queue.snapshot().items.into_iter().filter(|t| t.provider == ProviderKind::Local);
+        extend_queue(&mut documents, old, &files);
+        Arc::new(Self { state: Mutex::new(Library { queue, documents, likes, history }), store, documents: files })
     }
 
     pub fn playlist(&self) -> PlaylistState {
@@ -86,25 +112,39 @@ impl MusicLibrary {
 
     pub fn collection(&self) -> CollectionState {
         let state = self.lock();
-        let local = state.queue.snapshot().items.iter().filter(|t| t.provider == ProviderKind::Local).map(SongInfo::from).collect();
+        let documents = state.documents.snapshot().items;
+        let local = documents.iter().map(SongInfo::from).collect();
         let likes = state.likes.items().iter().map(SongInfo::from).collect();
         let history = state.history.items().iter().map(SongInfo::from).collect();
-        CollectionState { local, likes, history }
+        let mixes = shelves::build(&state, &documents);
+        CollectionState { local, likes, history, mixes }
     }
 
     pub fn append(&self, tracks: Vec<SongInfo>) {
         let mut state = self.lock();
-        let queue = &mut state.queue;
-        let mut ids: std::collections::HashSet<_> = queue.snapshot().items.into_iter().map(|t| (t.provider, t.id)).collect();
-        let before = queue.revision();
-        for item in tracks.into_iter().filter_map(track) {
-            if ids.insert((item.provider, item.id.clone())) {
-                queue.push(item);
+        let items: Vec<_> = tracks.into_iter().filter_map(track).collect();
+        extend_queue(&mut state.documents, items.iter().filter(|t| t.provider == ProviderKind::Local).cloned(), &self.documents);
+        extend_queue(&mut state.queue, items, &self.store);
+    }
+
+    /// При выборе трека заменяем очередь именно списком, из которого его открыли.
+    pub fn play_list(&self, tracks: Vec<SongInfo>, selected: u32) -> bool {
+        let selected = selected as usize;
+        let mut start = None;
+        let mut items = Vec::with_capacity(tracks.len());
+        for (index, song) in tracks.into_iter().enumerate() {
+            if let Some(item) = track(song) {
+                if index == selected {
+                    start = Some(items.len());
+                }
+                items.push(item);
             }
         }
-        if queue.revision() != before {
-            self.store.save(&to_saved(queue.snapshot()));
-        }
+        let Some(start) = start else { return false };
+        let mut state = self.lock();
+        state.queue.set(items, start);
+        self.store.save(&to_saved(state.queue.snapshot()));
+        true
     }
 
     pub fn select(&self, position: u32) {
@@ -145,6 +185,27 @@ mod tests {
     }
 
     #[test]
+    fn search_queue_keeps_documents_and_selected_index_across_restart() {
+        let dir = std::env::temp_dir().join(format!("mcrate-list-{}", std::process::id()));
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let local = song("local:content://music/1");
+        open().append(vec![local.clone()]);
+        std::fs::remove_file(dir.join("documents.txt")).unwrap(); // прежний формат
+        let library = open();
+        let list: Vec<_> = (1..=3).map(|i| song(&format!("soundcloud:{i}"))).collect();
+        assert!(library.play_list(list.clone(), 1));
+        assert!(!library.play_list(list.clone(), 9));
+        let fresh = open();
+        assert_eq!(fresh.collection().local, vec![local]);
+        assert_eq!(fresh.playlist().tracks, list);
+        assert_eq!(fresh.playlist().position, 1);
+        fresh.select(2);
+        fresh.played(list[2].id.clone());
+        assert_eq!(fresh.collection().mixes[0].tracks[0], list[2]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn documents_and_online_tracks_survive_restart_without_duplicates() {
         let dir = std::env::temp_dir().join(format!("mcrate-ffi-{}", std::process::id()));
         let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
@@ -168,7 +229,7 @@ mod tests {
         assert_eq!(fresh.collection().likes, vec![c.clone()]);
         fresh.toggle_like(c);
         assert!(open().collection().likes.is_empty());
-        for file in ["queue.txt", "history.txt", "likes.txt"] {
+        for file in ["queue.txt", "documents.txt", "history.txt", "likes.txt"] {
             std::fs::remove_file(dir.join(file)).unwrap();
         }
         std::fs::remove_dir(dir).unwrap();
