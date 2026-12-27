@@ -256,9 +256,7 @@ impl Theme {
         // `press_rect` не получает тему, поэтому вид нажатия лежит в памяти egui.
         ctx.data_mut(|data| data.insert_temp(classic_press_id(), (self.glass_active(), self.settings.reduce_motion)));
 
-        // Сглаживание шрифтов (antialiasing) для обеих тем: feathering на краях
-        // глифов + чуть мягче размер, чтобы Open Sans и Segoe UI не выглядели
-        // «пиксельными» на обычных и HiDPI экранах.
+        // Одинаковое сглаживание краёв в обеих темах на обычных и HiDPI-экранах.
         ctx.tessellation_options_mut(|opts| {
             opts.feathering = true;
             opts.feathering_size_in_pixels = 1.0;

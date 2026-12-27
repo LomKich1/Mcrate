@@ -337,7 +337,7 @@ impl McrateApp {
 
     /// Текст и иконки должны совпадать в окне, за стеклом и под размытием меню.
     fn install_fonts(glass: &egui_glass::GlassContext, blur: &crate::ui::backdrop_blur::BackdropBlur, settings: &GraphicsSettings) {
-        let mut font_defs = fonts::definitions(settings.design, settings.custom_font.as_ref());
+        let mut font_defs = fonts::definitions(settings.custom_font.as_ref());
         icons::add_to_definitions(&mut font_defs);
         blur.set_fonts(font_defs.clone());
         glass.set_fonts(font_defs);
@@ -355,8 +355,8 @@ impl McrateApp {
         if self.applied.as_ref() == Some(&self.settings) {
             return;
         }
-        // Шрифт зависит от дизайна. При первом применении (applied == None) он уже поставлен в `new`.
-        if self.applied.as_ref().is_some_and(|a| a.design != self.settings.design || a.custom_font != self.settings.custom_font) {
+        // У обеих тем общие шрифты. При первом применении они уже установлены в `new`.
+        if self.applied.as_ref().is_some_and(|a| a.custom_font != self.settings.custom_font) {
             Self::install_fonts(&self.glass, &self.blur, &self.settings);
         }
         self.theme = Theme::new(&self.settings);

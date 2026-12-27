@@ -1,4 +1,4 @@
-//! Базовый шрифт: Roboto в Material 3, системный Segoe UI в Liquid Glass.
+//! Обе темы используют Quicksand из Android-клиента. Для кириллицы подставляем Roboto.
 //! Пользовательский файл имеет приоритет, но не вытесняет запасные шрифты и иконки.
 //!
 //! Сглаживание (antialiasing / hinting) для обеих тем:
@@ -20,21 +20,19 @@ use serde::{Deserialize, Serialize};
 use skrifa::prelude::{FontRef, LocationRef, MetadataProvider, Size};
 use skrifa::raw::TableProvider;
 
-use crate::settings::{Design, GraphicsSettings};
+use crate::settings::GraphicsSettings;
 use crate::ui::settings::controls::{Row, Trailing, group_label, hint_text, settings_group};
 
-/// Open Sans Regular: основной текст Material 3 (веса Regular, 400).
-const OPENSANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/OpenSans-Regular.ttf");
-/// Open Sans Medium: выделенный текст Material 3 (вес 500 используют роли Label и Title).
-const OPENSANS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/OpenSans-Medium.ttf");
-
-/// Roboto (шрифт шкалы M3): те же начертания, для сравнения с Open Sans.
+/// Общие с Typography.kt файлы Quicksand 3.006. Для встраивания в exe не нужен Android SDK.
+const QUICKSAND_REGULAR: &[u8] = include_bytes!("../../android/app/src/main/res/font/quicksand_regular.ttf");
+/// Android выбирает Bold и для веса 600, поскольку отдельного Semibold в семействе нет.
+const QUICKSAND_BOLD: &[u8] = include_bytes!("../../android/app/src/main/res/font/quicksand_bold.ttf");
+/// Запасные начертания для символов, которых нет в Quicksand.
 const ROBOTO_REGULAR: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
+/// Подписи и выделенные элементы навигации.
 const ROBOTO_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Roboto-Medium.ttf");
-/// Roboto Bold (700): крупный текст песни.
+/// Заголовки и текст песни.
 const ROBOTO_BOLD: &[u8] = include_bytes!("../assets/fonts/Roboto-Bold.ttf");
-/// Шрифт Material 3: `true` Roboto, `false` Open Sans.
-const M3_USE_ROBOTO: bool = true;
 
 /// Имя семейства для выделенного текста (выбранный пункт панели).
 const SEMIBOLD_FAMILY: &str = "semibold";
@@ -125,7 +123,7 @@ fn select_font(ctx: &egui::Context, path: Option<PathBuf>) {
 /// Общий для обоих дизайнов блок настроек. Отмена диалога не меняет текущий выбор.
 pub(crate) fn font_settings(ui: &mut egui::Ui, theme: &crate::theme::Theme) {
     let current = theme.settings.custom_font.as_ref();
-    let name = current.and_then(|font| font.path.file_name()?.to_str()).unwrap_or("Шрифт темы");
+    let name = current.and_then(|font| font.path.file_name()?.to_str()).unwrap_or("Quicksand");
     group_label(ui, theme, "Шрифт");
     let mut rows = vec![Row::plain("Выбрать файл шрифта", Trailing::Chevron).with_subtitle(name)];
     if current.is_some() {
@@ -169,7 +167,7 @@ fn font_from_owned(bytes: Vec<u8>) -> FontData {
     FontData::from_owned(bytes).tweak(smooth_tweak())
 }
 
-/// Семейство полужирного шрифта. Определено всегда (см. `definitions`), поэтому использовать его безопасно и без Segoe UI.
+/// Семейство для выделенного текста в обеих темах.
 pub(crate) fn semibold() -> egui::FontFamily {
     egui::FontFamily::Name(SEMIBOLD_FAMILY.into())
 }
@@ -179,34 +177,36 @@ pub(crate) fn bold() -> egui::FontFamily {
     egui::FontFamily::Name("bold".into())
 }
 
-/// Roboto Bold в обоих дизайнах; обычные шрифты запасными для отсутствующих в нём знаков.
-fn add_bold(fonts: &mut egui::FontDefinitions) {
+/// В конце каждой цепочки оставляем встроенные шрифты egui для редких символов и эмодзи.
+fn add_family(fonts: &mut egui::FontDefinitions, family: FontFamily, faces: &[(&str, &'static [u8])]) {
     let mut list = Vec::new();
-    if valid_font(ROBOTO_BOLD) {
-        fonts.font_data.insert("roboto-bold".to_owned(), Arc::new(font_from_static(ROBOTO_BOLD)));
-        list.push("roboto-bold".to_owned());
+    for &(name, bytes) in faces {
+        if !fonts.font_data.contains_key(name) {
+            if !valid_font(bytes) {
+                eprintln!("Повреждён шрифт {name}, используется запасной");
+                continue;
+            }
+            fonts.font_data.insert(name.into(), Arc::new(font_from_static(bytes)));
+        }
+        list.push(name.to_owned());
     }
-    if let Some(base) = fonts.families.get(&egui::FontFamily::Proportional) {
-        list.extend(base.iter().cloned());
-    }
-    fonts.families.insert(bold(), list);
+    list.extend(fonts.families[&FontFamily::Proportional].iter().cloned());
+    fonts.families.insert(family, list);
 }
 
-/// Набор шрифтов собирается при старте, смене дизайна или файла.
-pub(crate) fn definitions(design: Design, custom: Option<&CustomFont>) -> egui::FontDefinitions {
+/// Сначала ищем нужное начертание, затем обычное. Смена дизайна не меняет метрики текста.
+pub(crate) fn definitions(custom: Option<&CustomFont>) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    match design {
-        Design::Material3 => add_opensans(&mut fonts),
-        Design::LiquidGlass => add_segoe(&mut fonts),
-    }
-    add_bold(&mut fonts);
+    add_family(&mut fonts, FontFamily::Proportional, &[("quicksand", QUICKSAND_REGULAR), ("roboto", ROBOTO_REGULAR)]);
+    add_family(&mut fonts, semibold(), &[("quicksand-bold", QUICKSAND_BOLD), ("roboto-medium", ROBOTO_MEDIUM)]);
+    add_family(&mut fonts, bold(), &[("quicksand-bold", QUICKSAND_BOLD), ("roboto-bold", ROBOTO_BOLD)]);
     if let Some(data) = custom.and_then(|font| font.data.as_ref()) {
         add_custom(&mut fonts, data);
     }
     fonts
 }
 
-/// Если у файла нет жирного начертания, сохраняем контраст заголовков за счёт Roboto Bold.
+/// Если у файла нет жирного начертания, сохраняем контраст заголовков за счёт Quicksand и Roboto.
 /// Отсутствующие в нём символы сначала ищем в пользовательском шрифте, потом в шрифтах темы.
 fn add_custom(fonts: &mut egui::FontDefinitions, data: &Arc<FontData>) {
     let Ok(font) = FontRef::from_index(data.bytes(), 0) else { return };
@@ -221,116 +221,54 @@ fn add_custom(fonts: &mut egui::FontDefinitions, data: &Arc<FontData>) {
             fonts.font_data.insert(name.into(), Arc::new(face));
             list.insert(0, name.into());
         } else {
-            let fallback = font.attributes().weight.value() < weight && !list.is_empty();
-            let index = if fallback { 1 } else { 0 };
+            let index = if font.attributes().weight.value() < weight {
+                list.iter().take_while(|name| matches!(name.as_str(), "quicksand-bold" | "roboto-medium" | "roboto-bold")).count()
+            } else {
+                0
+            };
             list.insert(index, "custom".into());
         }
     }
 }
 
-/// Open Sans первым в «Proportional» (встроенные шрифты egui остаются запасными для символов,
-/// которых нет в Open Sans), Open Sans Medium: в полужирном семействе.
-fn add_opensans(fonts: &mut egui::FontDefinitions) {
-    // Ключи «opensans» в `add_opensans_from` это имена мест под основной шрифт M3, какой бы файл в них ни лежал.
-    let (regular, medium) = if M3_USE_ROBOTO { (ROBOTO_REGULAR, ROBOTO_MEDIUM) } else { (OPENSANS_REGULAR, OPENSANS_MEDIUM) };
-    add_opensans_from(fonts, regular, medium);
-}
-
-/// `add_opensans` для заданных файлов шрифта. Повреждённый файл (не TTF/OTF) пропускается: egui при первом же тексте
-/// с таким шрифтом аварийно завершает программу, а без Medium полужирный текст просто рисуется обычным начертанием.
-fn add_opensans_from(fonts: &mut egui::FontDefinitions, regular: &'static [u8], medium_bytes: &'static [u8]) {
-    if valid_font(regular) {
-        fonts.font_data.insert("opensans".to_owned(), Arc::new(font_from_static(regular)));
-        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            list.insert(0, "opensans".to_owned());
-        }
-    } else {
-        eprintln!("Шрифт Open Sans Regular повреждён (assets/fonts/OpenSans-Regular.ttf), используется встроенный шрифт egui");
-    }
-    let mut medium = Vec::new();
-    if valid_font(medium_bytes) {
-        fonts.font_data.insert("opensans-medium".to_owned(), Arc::new(font_from_static(medium_bytes)));
-        medium.push("opensans-medium".to_owned());
-    } else {
-        eprintln!("Шрифт Open Sans Medium повреждён (assets/fonts/OpenSans-Medium.ttf), полужирный текст рисуется обычным начертанием");
-    }
-    if let Some(base) = fonts.families.get(&egui::FontFamily::Proportional) {
-        medium.extend(base.iter().cloned());
-    }
-    fonts.families.insert(semibold(), medium);
-}
-
-fn add_segoe(fonts: &mut egui::FontDefinitions) {
-    for path in [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\SegoeUI.ttf"] {
-        if let Some(data) = read_font(Path::new(path)) {
-            fonts.font_data.insert("segoe-ui".to_owned(), Arc::new(data));
-            // insert(0, ..) = ставим первым в списке «Proportional», остальные остаются запасными
-            if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                list.insert(0, "segoe-ui".to_owned());
-            }
-            break;
-        }
-    }
-    add_semibold(fonts);
-}
-
-/// Полужирное семейство: Segoe UI Semibold (или Bold) из папки Windows, а запасными стоят шрифты обычного текста.
-/// Семейство регистрируется даже без файла: egui падает, если запрошено семейство, которого нет в наборе.
-fn add_semibold(fonts: &mut egui::FontDefinitions) {
-    let mut list = Vec::new();
-    for path in [r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeuib.ttf"] {
-        if let Some(data) = read_font(Path::new(path)) {
-            fonts.font_data.insert("segoe-ui-semibold".to_owned(), Arc::new(data));
-            list.push("segoe-ui-semibold".to_owned());
-            break;
-        }
-    }
-    if let Some(base) = fonts.families.get(&egui::FontFamily::Proportional) {
-        list.extend(base.iter().cloned());
-    }
-    fonts.families.insert(semibold(), list);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Design;
+
+    const OPENSANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/OpenSans-Regular.ttf");
 
     const FAKE_TTF: &[u8] = &[0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0];
     const NEWLINES: &[u8] = &[0x0A; 64];
 
-    /// В Material 3 первым стоит Open Sans, а полужирное семейство определено (иначе egui падает).
     #[test]
-    fn material3_uses_opensans_first() {
-        let mut defs = egui::FontDefinitions::default();
-        add_opensans_from(&mut defs, OPENSANS_REGULAR, OPENSANS_MEDIUM);
-        assert_eq!(defs.families[&egui::FontFamily::Proportional][0], "opensans");
-        assert_eq!(defs.families[&semibold()][0], "opensans-medium");
+    fn android_faces_and_cyrillic_fallback_cover_each_weight() {
+        let defs = definitions(None);
+        for (family, latin, russian) in [
+            (FontFamily::Proportional, QUICKSAND_REGULAR, ROBOTO_REGULAR),
+            (semibold(), QUICKSAND_BOLD, ROBOTO_MEDIUM),
+            (bold(), QUICKSAND_BOLD, ROBOTO_BOLD),
+        ] {
+            let faces = &defs.families[&family];
+            for (text, expected) in [("Mcrate 123", latin), ("МузыкаЁёЯя", russian)] {
+                for ch in text.chars() {
+                    let selected = faces
+                        .iter()
+                        .map(|name| defs.font_data[name].bytes())
+                        .find(|bytes| FontRef::from_index(bytes, 0).unwrap().charmap().map(ch).is_some());
+                    assert!(selected == Some(expected), "{family:?}: {ch}");
+                }
+            }
+        }
     }
 
-    /// Повреждённый Medium не роняет программу: полужирное семейство остаётся, но без этого файла.
     #[test]
-    fn corrupt_medium_is_skipped_and_semibold_falls_back_to_regular() {
+    fn corrupt_faces_keep_builtin_fonts() {
         let mut defs = egui::FontDefinitions::default();
-        add_opensans_from(&mut defs, OPENSANS_REGULAR, FAKE_TTF);
-        assert!(!defs.font_data.contains_key("opensans-medium"));
-        assert_eq!(defs.families[&semibold()][0], "opensans");
-    }
-
-    /// Оба файла повреждены: остаются встроенные шрифты egui, семейства определены.
-    #[test]
-    fn corrupt_regular_keeps_builtin_fonts() {
-        let mut defs = egui::FontDefinitions::default();
-        add_opensans_from(&mut defs, NEWLINES, NEWLINES);
-        assert!(!defs.font_data.contains_key("opensans"));
-        assert!(!defs.families[&semibold()].is_empty());
-    }
-
-    /// Liquid Glass не получает Open Sans, но полужирное семейство есть и там.
-    #[test]
-    fn glass_has_no_opensans_but_has_semibold() {
-        let defs = definitions(Design::LiquidGlass, None);
-        assert!(!defs.font_data.contains_key("opensans"));
-        assert!(defs.families.contains_key(&semibold()));
+        let base = defs.families[&FontFamily::Proportional].clone();
+        add_family(&mut defs, semibold(), &[("bad", FAKE_TTF), ("empty", NEWLINES)]);
+        assert_eq!(defs.families[&semibold()], base);
+        assert!(!defs.font_data.contains_key("bad"));
     }
 
     #[test]
@@ -379,13 +317,12 @@ mod tests {
         let mut custom = CustomFont { path: "assets/fonts/OpenSans-Regular.ttf".into(), data: None };
         custom.load();
         for design in [Design::Material3, Design::LiquidGlass] {
-            let base = definitions(design, None);
-            let mut defs = definitions(design, Some(&custom));
+            let base = definitions(None);
+            let mut defs = definitions(Some(&custom));
             let body = &defs.families[&FontFamily::Proportional];
             assert_eq!(body[0], "custom");
             assert_eq!(body[1..], base.families[&FontFamily::Proportional]);
-            assert_eq!(defs.families[&bold()][0], "roboto-bold");
-            assert_eq!(defs.families[&bold()][1], "custom");
+            assert_eq!(defs.families[&bold()][..3], ["quicksand-bold", "roboto-bold", "custom"]);
             assert_eq!(defs.families[&FontFamily::Monospace], base.families[&FontFamily::Monospace]);
             crate::icons::add_to_definitions(&mut defs);
             let ctx = egui::Context::default();
@@ -423,7 +360,7 @@ mod tests {
         let path = PathBuf::from("assets/fonts/Roboto-Bold.ttf");
         let mut font = CustomFont { path: path.clone(), data: None };
         font.load();
-        let defs = definitions(Design::Material3, Some(&font));
+        let defs = definitions(Some(&font));
         assert_eq!(defs.families[&bold()][0], "custom");
         let settings = GraphicsSettings { custom_font: Some(font), ..Default::default() };
         eframe::set_value(&mut store, crate::settings::STORAGE_KEY, &settings);
@@ -435,6 +372,6 @@ mod tests {
         assert_eq!(restored.data.as_ref().unwrap().bytes(), ROBOTO_BOLD);
         restored.path.set_file_name("missing.ttf");
         restored.load();
-        assert_eq!(definitions(Design::Material3, Some(&restored)), definitions(Design::Material3, None));
+        assert_eq!(definitions(Some(&restored)), definitions(None));
     }
 }
