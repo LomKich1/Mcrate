@@ -24,6 +24,8 @@ class AppearanceTest {
     fun navigationAndBothThemes() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         onNodeWithText("Mcrate").assertIsDisplayed()
+        onNodeWithTag("genres").performScrollTo().performTouchInput { swipeLeft(); swipeLeft() }
+        onNodeWithContentDescription("Главная").assertIsSelected()
         design()
         onNode(hasText("Liquid Glass") and hasClickAction()).performClick()
         if (Build.VERSION.SDK_INT >= 33) {
@@ -43,8 +45,11 @@ class AppearanceTest {
         onNodeWithText("YouTube Music").performClick()
         onNodeWithTag("navbar").performTouchInput { swipe(center, centerRight - androidx.compose.ui.geometry.Offset(10f, 0f)) }
         onNodeWithText("Любимые").performClick()
-        onNodeWithText("История").performClick()
-        onRoot().performTouchInput { swipeRight() }
+        back()
+        onNodeWithText("Недавно слушали").performClick()
+        back()
+        // В центре страницы может оказаться горизонтальная полка; листаем за пределами неё.
+        onRoot().performTouchInput { swipe(percentOffset(.1f, .23f), percentOffset(.9f, .23f)) }
         onNodeWithText("Трек или исполнитель").assertIsDisplayed()
         design()
         onNodeWithText("Material 3 Expressive").performClick()

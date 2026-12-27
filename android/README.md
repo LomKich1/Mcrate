@@ -27,11 +27,15 @@ foreach ($pkg in 'platforms;android-37.1', 'build-tools;37.0.0', 'ndk;28.2.13676
 Из корня репозитория:
 
 ```powershell
-.\tools\build_android.ps1              # собрать debug APK
-.\tools\build_android.ps1 -Install     # установить и открыть на одном USB-устройстве
-.\tools\build_android.ps1 -SmokeTest   # отдельный пакет, без изменения пользовательской очереди
+.\tools\build_android.ps1                    # собрать debug APK
+.\tools\build_android.ps1 -Install           # установить и открыть debug на одном USB-устройстве
+.\tools\build_android.ps1 -Release           # собрать локальный release APK
+.\tools\build_android.ps1 -Release -Install  # обновить приложение поверх debug и открыть
+.\tools\build_android.ps1 -SmokeTest         # только debug, отдельный тестовый пакет
 ```
 
-Альтернатива: `cd android` и `./gradlew :app:assembleDebug` с настроенным `ANDROID_HOME`. Gradle собирает `.so` через `cargo ndk` и генерирует Kotlin-код в `app/build/`. Глобальный Gradle, Android Studio и эмулятор не требуются. APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
+Альтернатива: `cd android` и `./gradlew :app:assembleDebug` или `./gradlew :app:assembleRelease` с настроенным `ANDROID_HOME`. Глобальный Gradle, Android Studio и эмулятор не требуются. APK: `android/app/build/outputs/apk/debug/app-debug.apk` и `android/app/build/outputs/apk/release/app-release.apk`.
+
+**Release только для локальной установки, не для публикации.** Для обновления без удаления данных нужен тот же локальный debug-ключ, которым подписан установленный `dev.mcrate.android`. Gradle берёт его из стандартной конфигурации `debug`. Release использует R8, удаление неиспользуемых ресурсов и `cargo ndk … build --release`. Для каждого варианта Gradle генерирует Kotlin-код UniFFI из соответствующей `.so` в отдельном каталоге. `-SmokeTest` использует `app/build/smoke/` и несовместим с `-Release` и `-Install`.
 
 `cd android; ./gradlew :glass:testDebugUnitTest` проверяет геометрию углов и размеры пирамиды. На устройстве `-SmokeTest` проверяет настройки, жесты, смену дизайна, а на API 33+ — пиксели живого фона, фильтрацию, геометрию круга и блик под пальцем. Сетевой тест по умолчанию пропускается. Скрипт генерирует два беззвучных WAV в кэше `dev.mcrate.android.smoke`. Проверяет загрузку Rust-библиотеки, открытие `content://`, фактический запуск Media3, автоматический переход после сворачивания Activity и чтение сохранённой позиции новой очередью. При успехе скрипт удаляет оба тестовых пакета. Это не проверка качества звука или выбора реальных документов.

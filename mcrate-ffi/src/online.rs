@@ -96,6 +96,35 @@ impl OnlineCatalog {
     }
 }
 
+/// Подсказки из текущей выдачи: не отправляем введённый текст ещё одному сервису.
+#[uniffi::export]
+pub fn suggestions(query: String, tracks: Vec<SongInfo>) -> Vec<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return vec![];
+    }
+    let mut seen = std::collections::HashSet::from([needle.clone()]);
+    let mut options = Vec::new();
+    for track in tracks.iter().take(20) {
+        for text in [&track.artist, &track.title] {
+            let label = text.trim();
+            let key = label.to_lowercase();
+            if !label.is_empty() && label.chars().count() <= 60 && seen.insert(key.clone()) {
+                let rank = if key.starts_with(&needle) {
+                    0
+                } else if key.contains(&needle) {
+                    1
+                } else {
+                    2
+                };
+                options.push((rank, label.to_string()));
+            }
+        }
+    }
+    options.sort_by_key(|(rank, _)| *rank);
+    options.into_iter().take(6).map(|(_, text)| text).collect()
+}
+
 #[uniffi::export]
 impl OnlineCatalog {
     #[uniffi::constructor]
@@ -132,6 +161,14 @@ impl OnlineCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_prioritise_prefix_and_exclude_repetitions() {
+        let song =
+            SongInfo { id: "soundcloud:1".into(), title: "Волна".into(), artist: "Радио".into(), cover: None, duration_ms: 0 };
+        assert_eq!(suggestions(" вол ".into(), vec![song.clone(), song.clone()]), ["Волна", "Радио"]);
+        assert_eq!(suggestions("ВОЛНА".into(), vec![song]), ["Радио"]);
+    }
 
     #[test]
     fn same_id_from_two_services_remains_distinct() {

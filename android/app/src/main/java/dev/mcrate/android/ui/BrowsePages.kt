@@ -5,6 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -27,12 +31,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-internal class PageActions(val add: () -> Unit, val theme: () -> Unit, val collection: (CollectionKind) -> Unit)
+internal class PageActions(val add: () -> Unit, val theme: () -> Unit, val collection: (CollectionKind?) -> Unit)
 
 internal enum class CollectionKind(val title: String, val icon: ImageVector, val empty: String) {
     Local("Локальные", Icons.Rounded.LibraryMusic, "Добавьте аудиофайлы с устройства"),
     Likes("Любимые", Icons.Rounded.Favorite, "Нажмите на сердечко рядом с треком"),
-    History("История", Icons.Rounded.History, "Здесь появятся прослушанные треки");
+    History("Недавно слушали", Icons.Rounded.History, "Здесь появятся прослушанные треки");
 
     fun songs(library: LibraryState) = when (this) {
         Local -> library.tracks
@@ -43,14 +47,39 @@ internal enum class CollectionKind(val title: String, val icon: ImageVector, val
 
 @Composable
 internal fun CollectionPage(
-    music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind,
+    music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind?,
 ) {
-    val tracks = category.songs(music.library)
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
-        item { PageHeader("Коллекция", actions) }
-        item {
-            ChoiceBar(CollectionKind.entries, category, { it.title }, actions.collection)
+    if (category == null) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
+            item { PageHeader("Коллекция", actions) }
+            item {
+                val colors = MaterialTheme.colorScheme
+                Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = Metrics.gap)
+                    .pressAction(action = actions.add).background(colors.primaryContainer).padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.LibraryAdd, null, tint = colors.onPrimaryContainer)
+                    Text("Добавить музыку", Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleMedium,
+                        color = colors.onPrimaryContainer, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                }
+            }
+            items(listOf(CollectionKind.Likes, CollectionKind.Local, CollectionKind.History)) { kind ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gap).pressAction { actions.collection(kind) }
+                    .heightIn(min = 60.dp).padding(horizontal = Metrics.gap), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(kind.icon, null)
+                    Text(kind.title, Modifier.padding(horizontal = 16.dp).weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(kind.songs(music.library).size.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                }
+            }
+            if (music.library.history.isNotEmpty()) item {
+                AlbumShelf(music.library.history.distinctBy { it.id }.take(12), music)
+            }
         }
+        return
+    }
+    val tracks = category.songs(music.library)
+    LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), contentPadding = padding) {
+        item { PageHeader(category.title, actions, back = { actions.collection(null) }) }
         if (tracks.isEmpty()) item {
             EmptyState(category.icon, category.empty) {
                 if (category == CollectionKind.Local) Button(onClick = actions.add) { Text("Добавить музыку") }
@@ -70,21 +99,24 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
     var query by rememberSaveable { mutableStateOf(state.query) }
     var source by rememberSaveable { mutableStateOf(state.source.takeIf { it in providers } ?: providers.first()) }
     val focus = LocalFocusManager.current
-    fun submit() {
-        val text = query.trim()
-        if (text.isBlank()) return
-        focus.clearFocus()
+    fun request(text: String, typing: Boolean) {
+        query = text
+        if (!typing) focus.clearFocus()
         list.requestScrollToItem(0)
-        music.app.searchTracks(text, source)
+        music.app.searchTracks(text, source, typing)
+    }
+    fun submit() {
+        focus.clearFocus()
+        if (state.error != null || state.query != query.trim() || state.source != source) request(query, false)
     }
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
         item { PageHeader("Поиск", actions) }
-        item { SearchBox(query, { query = it }, ::submit) }
+        item { SearchBox(query, { request(it, true) }, ::submit) }
         item {
             ChoiceBar(providers, source, ::sourceName) { provider ->
                 if (source != provider) {
                     source = provider
-                    submit()
+                    request(query, false)
                 }
             }
         }
@@ -104,6 +136,15 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
             }
             state.tracks.isEmpty() -> item { EmptyState(Icons.Rounded.Search, "Ничего не найдено. Измените запрос") }
             else -> {
+                if (state.suggestions.isNotEmpty()) item {
+                    LazyRow(Modifier.shelfInput(), contentPadding = PaddingValues(horizontal = Metrics.gutter),
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
+                        items(state.suggestions) { text ->
+                            SuggestionChip(onClick = { request(text, false) }, shape = CircleShape,
+                                label = { Text(text, maxLines = 1) })
+                        }
+                    }
+                }
                 item { CountText("Найдено: ${state.tracks.size}") }
                 trackList(music, state.tracks, source)
             }
@@ -117,9 +158,9 @@ private fun SearchBox(query: String, change: (String) -> Unit, submit: () -> Uni
         modifier = Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(bottom = Metrics.gap),
         shape = CircleShape,
         placeholder = { Text("Трек или исполнитель", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { IconButton(onClick = submit, enabled = query.isNotBlank()) { Icon(Icons.Rounded.Search, "Найти") } },
+        leadingIcon = { PlainAction("Найти", submit, enabled = query.isNotBlank()) { Icon(Icons.Rounded.Search, null) } },
         trailingIcon = {
-            if (query.isNotEmpty()) IconButton(onClick = { change("") }) { Icon(Icons.Rounded.Clear, "Очистить") }
+            if (query.isNotEmpty()) PlainAction("Очистить", { change("") }) { Icon(Icons.Rounded.Clear, null) }
         },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit() }),

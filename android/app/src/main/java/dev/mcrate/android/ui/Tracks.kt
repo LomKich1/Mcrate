@@ -8,6 +8,16 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -20,7 +30,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -57,41 +66,50 @@ internal fun timestamp(ms: Long): String {
 
 /// Единый список для поиска, главной и всех видов коллекции. История может повторять mediaId.
 internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String) {
-    itemsIndexed(tracks, key = { index, song -> "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { _, song ->
+    itemsIndexed(tracks, key = { index, song -> "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
         val colors = MaterialTheme.colorScheme
         val current = song.id == music.playback.item?.mediaId
-        val highlight = if (current) colors.primary.copy(.11f) else Color.Transparent
-        Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.inset).pressAction("Слушать") { music.app.play(song) }
-            .clip(RoundedCornerShape(Metrics.gutter)).background(highlight)
-            .padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
-            verticalAlignment = Alignment.CenterVertically) {
+        val source = remember { MutableInteractionSource() }
+        val progress = pressProgress(source)
+        val inner = androidx.compose.ui.unit.lerp(4.dp, Metrics.gutter, progress.value.coerceIn(0f, 1f))
+        val top = if (index == 0) Metrics.gutter else inner
+        val bottom = if (index == tracks.lastIndex) Metrics.gutter else inner
+        Card(onClick = { music.app.playList(tracks, index) }, interactionSource = source,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp).squish(progress),
+            shape = RoundedCornerShape(top, top, bottom, bottom),
+            colors = CardDefaults.cardColors(containerColor = if (current) colors.primaryContainer else colors.surfaceContainer)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
+                verticalAlignment = Alignment.CenterVertically) {
             Cover(song.cover, Modifier.size(Metrics.artwork))
             SongLabel(song.title, song.artist.ifBlank { sourceName(song.source) },
                 Modifier.weight(1f).padding(horizontal = Metrics.gap), current)
             if (current && music.playback.active) Icon(Icons.Rounded.Equalizer, "Играет", tint = colors.primary)
             else if (song.duration > 0) Text(timestamp(song.duration), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant, maxLines = 1)
-            if (song.source == "youtube") OpenYouTube(song)
+            if (song.source == "youtube" || (current && music.playback.error && song.source != "local")) OpenService(song)
             LikeButton(music, song)
+            }
         }
     }
 }
 
 /// Внешний проигрыватель — отдельное действие, обычное касание строки запускает Media3.
 @Composable
-private fun OpenYouTube(song: Song) {
+internal fun OpenService(song: Song) {
     val context = LocalContext.current
-    IconButton(onClick = {
-        val uri = Uri.Builder().scheme("https").authority("music.youtube.com").appendPath("watch")
+    PlainAction("Открыть в ${sourceName(song.source)}", {
+        val uri = if (song.source == "soundcloud") Uri.Builder().scheme("https").authority("soundcloud.com")
+            .appendPath("search").appendPath("sounds").appendQueryParameter("q", "${song.artist} ${song.title}").build()
+        else Uri.Builder().scheme("https").authority("music.youtube.com").appendPath("watch")
             .appendQueryParameter("v", song.id.substringAfter(':')).build()
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "Нет приложения для открытия YouTube Music", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Нет приложения для открытия ссылки", Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
-            Toast.makeText(context, "Открытие YouTube Music запрещено", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Открытие ссылки запрещено", Toast.LENGTH_SHORT).show()
         }
-    }) { Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Открыть в YouTube Music") }
+    }) { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null) }
 }
 
 @Composable
@@ -110,12 +128,28 @@ internal fun SongLabel(title: String, artist: String, modifier: Modifier, curren
 @Composable
 internal fun LikeButton(music: Music, song: Song) {
     val liked = song.id in music.likedIds
-    val scale by animateFloatAsState(if (liked && !LocalReduceMotion.current) 1.12f else 1f, label = "Сердце")
-    IconToggleButton(checked = liked, onCheckedChange = { music.app.toggleLike(song) }) {
-        Icon(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-            if (liked) "Убрать из любимых" else "Добавить в любимые",
-            Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-            tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+    val input = remember { MutableInteractionSource() }
+    val press = pressProgress(input)
+    val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val fill by animateFloatAsState(if (liked) 1f else 0f, if (LocalReduceMotion.current) androidx.compose.animation.core.snap()
+        else MaterialTheme.motionScheme.fastEffectsSpec(), label = "Лайк")
+    // Симметричные кривые из widgets/buttons.rs. Сжимается сердце, но не область касания.
+    val path = remember { Path().apply {
+        moveTo(0f, -5f)
+        cubicTo(3.5f, -10f, 9f, -8f, 9f, -3.5f)
+        cubicTo(9f, 0f, 5.5f, 3.5f, 0f, 8f)
+        cubicTo(-5.5f, 3.5f, -9f, 0f, -9f, -3.5f)
+        cubicTo(-9f, -8f, -3.5f, -10f, 0f, -5f)
+        close()
+    } }
+    Canvas(Modifier.size(Metrics.touch).semantics {
+        contentDescription = if (liked) "Убрать из любимых" else "Добавить в любимые"
+    }.toggleable(liked, interactionSource = input, indication = null, role = Role.Checkbox) { music.app.toggleLike(song) }) {
+        val scale = density * (1f - .2f * press.value)
+        withTransform({ translate(center.x, center.y); scale(scale, scale, Offset.Zero) }) {
+            drawPath(path, color, alpha = fill)
+            drawPath(path, color, style = Stroke(2f))
+        }
     }
 }
 
@@ -123,8 +157,7 @@ internal fun LikeButton(music: Music, song: Song) {
 @Composable
 internal fun Cover(url: String?, modifier: Modifier, radius: Dp = Metrics.gap) {
     val colors = MaterialTheme.colorScheme
-    Box(modifier.clip(RoundedCornerShape(radius)).background(
-        Brush.linearGradient(listOf(colors.primaryContainer, colors.secondaryContainer))),
+    Box(modifier.clip(RoundedCornerShape(radius)).background(colors.secondaryContainer),
         contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(.52f), tint = colors.onPrimaryContainer)
         if (!url.isNullOrBlank()) AsyncImage(model = url, contentDescription = null,

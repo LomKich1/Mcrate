@@ -54,8 +54,8 @@ private fun Preference(row: Setting, first: Boolean, last: Boolean) {
     val shape = RoundedCornerShape(top, top, bottom, bottom)
     val input = when {
         row.action == null -> Modifier
-        row.checked != null -> Modifier.toggleable(row.checked, interactionSource = source, role = Role.Switch) { row.action() }
-        else -> Modifier.clickable(interactionSource = source, role = Role.Button, onClick = row.action)
+        row.checked != null -> Modifier.toggleable(row.checked, interactionSource = source, indication = pressRipple(), role = Role.Switch) { row.action() }
+        else -> Modifier.clickable(interactionSource = source, indication = pressRipple(), role = Role.Button, onClick = row.action)
     }
     Row(Modifier.fillMaxWidth().squish(progress).clip(shape).background(colors.surfaceContainer).then(input)
         .heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -93,7 +93,7 @@ internal fun Choices(title: String, options: List<String>, selected: Int, choose
                 val end = if (index == options.lastIndex) 28.dp else radius.coerceAtLeast(0.dp)
                 val source = remember { MutableInteractionSource() }
                 Box(Modifier.weight(1f).squish(pressProgress(source)).clip(RoundedCornerShape(start, end, end, start))
-                    .background(background).selectable(active, interactionSource = source, role = Role.RadioButton) { choose(index) }
+                    .background(background).selectable(active, interactionSource = source, indication = pressRipple(), role = Role.RadioButton) { choose(index) }
                     .heightIn(min = Metrics.touch).padding(6.dp), contentAlignment = Alignment.Center) {
                     Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                         color = if (active) colors.onPrimary else colors.onSurface,

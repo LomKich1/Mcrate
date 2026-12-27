@@ -1,8 +1,6 @@
 package dev.mcrate.android
 
-import android.graphics.Bitmap
 import android.os.Build
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,8 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.*
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -20,7 +17,6 @@ import dev.mcrate.glass.Glass
 import dev.mcrate.glass.GlassEdge
 import dev.mcrate.glass.GlassStyle
 import dev.mcrate.glass.LiveBackdrop
-import kotlin.math.sqrt
 
 /// Настройки по умолчанию GraphicsSettings и коэффициенты из theme/glass.rs.
 private val Appearance.glassBlur get() = (this[Optic.Blur] * .8f).dp
@@ -54,7 +50,7 @@ internal fun Backdrop(content: @Composable () -> Unit, overlay: @Composable BoxS
     val page: @Composable () -> Unit = {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
             val a = LocalAppearance.current
-            if (a.photo != null) PhotoBackground(a) else if (a.glass) Wallpaper()
+            if (a.photo != null) PhotoBackground(a)
             content()
         }
     }
@@ -64,45 +60,13 @@ internal fun Backdrop(content: @Composable () -> Unit, overlay: @Composable BoxS
     } else Box(Modifier.fillMaxSize()) { page(); overlay() }
 }
 
-/// Градиент размытия страницы под плавающими элементами, без дополнительной плёнки.
+/// Шейдер стекла размывает нижний край страницы под плавающими элементами.
 @Composable
 internal fun BoxScope.PageEdge(height: Dp) {
     if (Build.VERSION.SDK_INT >= 33 && liveGlass()) {
         Glass(Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().height(height),
             GlassStyle(blur = pageBlur), edge = GlassEdge.Bottom)
     }
-}
-
-/// Обои ПК: смешивание в гамме sRGB, затем центральная обрезка с сохранением пропорций.
-private data class Blob(val x: Float, val y: Float, val radius: Float, val color: Color, val strength: Float)
-
-@Composable
-private fun Wallpaper() {
-    val p = MaterialTheme.colorScheme
-    val bitmap = remember(p) {
-        val blobs = listOf(
-            Blob(.18f, .28f, .55f, p.primary, .38f), Blob(.82f, .22f, .50f, p.tertiaryContainer, .42f),
-            Blob(.55f, .88f, .60f, p.secondaryContainer, .36f), Blob(.92f, .80f, .35f, p.primaryContainer, .30f),
-        )
-        val w = 512
-        val h = 320
-        val pixels = IntArray(w * h) { i ->
-            var c = p.surfaceContainerLowest
-            for (b in blobs) {
-                val x = ((i % w).toFloat() / w - b.x) * 1.6f
-                val y = (i / w).toFloat() / h - b.y
-                val t = 1f - sqrt(x*x + y*y) / b.radius
-                if (t > 0f) {
-                    val k = t*t*(3f - 2f*t) * b.strength
-                    c = Color(c.red + (b.color.red - c.red)*k, c.green + (b.color.green - c.green)*k,
-                        c.blue + (b.color.blue - c.blue)*k)
-                }
-            }
-            c.toArgb()
-        }
-        Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
-    }
-    Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
 }
 
 @Composable

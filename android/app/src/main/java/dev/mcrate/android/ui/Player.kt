@@ -3,7 +3,11 @@ package dev.mcrate.android
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -21,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import dev.mcrate.glass.Glass
 import androidx.compose.ui.graphics.graphicsLayer
@@ -72,94 +75,91 @@ internal fun rememberPlayback(player: Player?): Playback {
 }
 
 @Composable
-internal fun MiniPlayer(music: Music, player: Player, expand: () -> Unit) {
+internal fun MiniPlayer(motion: PlayerMotion, music: Music, player: Player, expand: () -> Unit) {
     val state = music.playback
-    val shape = RoundedCornerShape(Metrics.cardRadius)
-    FloatingSurface(Modifier.fillMaxWidth().height(miniHeight), shape) {
-        Box(Modifier.fillMaxSize().clickable(onClickLabel = "Открыть плеер", onClick = expand)) {
-            val glass = LocalGlass.current
-            Row(Modifier.fillMaxSize().padding(horizontal = if (glass) 24.dp else Metrics.gap), verticalAlignment = Alignment.CenterVertically) {
-                PlayButton(player, state, large = false)
-                Column(Modifier.weight(1f).padding(horizontal = Metrics.gap)) {
-                    PlayerTitle(music, Modifier.fillMaxWidth())
-                    Timeline(player, state, compact = true)
-                }
-                NextButton(player, state)
-                music.current?.let { LikeButton(music, it) }
-            }
+    val title = music.current?.title ?: state.item?.mediaMetadata?.title?.toString().orEmpty()
+    val shape = RoundedCornerShape(miniHeight / 2)
+    val layer = Modifier.fillMaxWidth().height(miniHeight).testTag("miniPlayer").pullPlayer(motion).graphicsLayer {
+        translationY = -motion.progress * 240.dp.toPx()
+        alpha = (1f - motion.progress * 1.28f).coerceIn(0f, 1f)
+    }
+    FloatingSurface(layer, shape) {
+        Row(Modifier.fillMaxSize().clip(shape).clickable(onClickLabel = "Открыть плеер", onClick = expand)
+            .padding(horizontal = Metrics.gap), verticalAlignment = Alignment.CenterVertically) {
+            RingButton(player, state)
+            Text(title.ifBlank { "Без названия" }, Modifier.weight(1f).padding(horizontal = Metrics.gap),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            NextButton(player, state)
+            music.current?.let { LikeButton(music, it) }
         }
     }
 }
 
 @Composable
-internal fun PlayerOverlay(visible: Boolean, music: Music, player: Player, close: () -> Unit) {
-    val reduced = LocalReduceMotion.current
-    AnimatedVisibility(visible, enter = if (reduced) EnterTransition.None else fadeIn(),
-        exit = if (reduced) ExitTransition.None else fadeOut()) {
-        val progress by transition.animateFloat(label = "Раскрытие плеера") { if (it == EnterExitState.Visible) 1f else 0f }
-        // Surface перехватывает касания, чтобы они не попадали в список под плеером.
-        Surface(Modifier.fillMaxSize().graphicsLayer {
-            val p = if (reduced) 1f else progress.coerceIn(0f, 1f)
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, .86f)
-            scaleX = .92f + .08f * p
-            scaleY = .1f + .9f * p
-            shape = RoundedCornerShape((1f - p) * size.width / 2f)
-            clip = true
+private fun RingButton(player: Player, state: Playback) {
+    var progress by remember(player, state.item) { mutableFloatStateOf(0f) }
+    LaunchedEffect(player, state) {
+        do {
+            val duration = player.duration
+            progress = if (duration > 0) (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
+            delay(125)
+        } while (state.active || state.buffering)
+    }
+    val ring = Modifier.size(56.dp)
+    Box(ring, contentAlignment = Alignment.Center) {
+        if (state.buffering) CircularProgressIndicator(ring, strokeWidth = 3.dp)
+        else CircularProgressIndicator({ progress }, ring, strokeWidth = 3.dp,
+            trackColor = MaterialTheme.colorScheme.onSurface.copy(.14f), gapSize = 0.dp)
+        PlayButton(player, state, large = false)
+    }
+}
+
+@Composable
+internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, close: () -> Unit) {
+    Surface(Modifier.fillMaxSize().testTag("fullPlayer").semantics { dismiss { close(); true } }
+        .nestedScroll(motion.scroll).pullPlayer(motion).graphicsLayer {
+            val p = motion.progress
+            translationY = size.height * .22f * (1f - p)
+            alpha = playerSmooth(p)
         }) {
-            val colors = MaterialTheme.colorScheme
-            val controls: @Composable () -> Unit = {
-                PlayerPage(music, player, close)
-            }
-            if (LocalGlass.current) {
-                // Отдельная страница: под ручкой и кнопками не должна просвечивать библиотека.
-                Backdrop(content = {}) { controls() }
-            } else {
-                val backdrop = Brush.verticalGradient(listOf(colors.primaryContainer.copy(.8f), colors.surface.copy(.97f)))
-                Box(Modifier.fillMaxSize().background(backdrop)) { controls() }
+        Backdrop(content = {}) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.padding(vertical = 14.dp).size(38.dp, 4.dp)
+                    .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+                PlayerBody(music, player)
             }
         }
-    }
-}
-
-@Composable
-private fun PlayerPage(music: Music, player: Player, close: () -> Unit) {
-    Column(Modifier.fillMaxSize().safeDrawingPadding(),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.widthIn(max = Metrics.pageWidth).fillMaxWidth().padding(Metrics.inset),
-            verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = close) { Icon(Icons.Rounded.KeyboardArrowDown, "Свернуть плеер") }
-            Text("Сейчас играет", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Spacer(Modifier.width(Metrics.touch))
-        }
-        PlayerBody(music, player)
     }
 }
 
 /// При повороте обложка и управление располагаются рядом; крупный шрифт не отрезает кнопки.
 @Composable
 private fun PlayerBody(music: Music, player: Player) {
+    var lyrics by rememberSaveable { mutableStateOf(false) }
     val scale by animateFloatAsState(if (music.playback.active || LocalReduceMotion.current) 1f else .91f, label = "Винил")
     BoxWithConstraints(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().padding(horizontal = Metrics.gutter)) {
         val landscape = maxWidth > maxHeight && maxWidth >= 520.dp
         val side = if (landscape) minOf(maxWidth * .4f, maxHeight - Metrics.gutter)
             else minOf(maxWidth, maxHeight * .54f, 420.dp)
         val artwork: @Composable () -> Unit = {
-            PlayerCover(music, Modifier.size(side.coerceAtLeast(0.dp)).graphicsLayer { scaleX = scale; scaleY = scale },
+            val song = music.current
+            if (lyrics && song != null) LyricsPane(music.app, song, player, Modifier.size(side.coerceAtLeast(0.dp)))
+            else PlayerCover(music, Modifier.size(side.coerceAtLeast(0.dp)).graphicsLayer { scaleX = scale; scaleY = scale },
                 if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
         }
         if (landscape) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gutter)) {
                 artwork()
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player) }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player, lyrics) { lyrics = !lyrics } }
             }
         } else {
             Column(Modifier.widthIn(max = Metrics.playerWidth).align(Alignment.Center).fillMaxSize()
                 .verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly) {
                 artwork()
-                PlayerControls(music, player)
+                PlayerControls(music, player, lyrics) { lyrics = !lyrics }
             }
         }
     }
@@ -178,18 +178,25 @@ private fun PlayerTitle(music: Music, modifier: Modifier, large: Boolean = false
 }
 
 @Composable
-private fun PlayerControls(music: Music, player: Player) {
+private fun PlayerControls(music: Music, player: Player, lyrics: Boolean, toggleText: () -> Unit) {
     val state = music.playback
     Column(Modifier.fillMaxWidth().padding(vertical = Metrics.gap), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlayerTitle(music, Modifier.weight(1f), large = true)
-            music.current?.let { LikeButton(music, it) }
+            music.current?.let { song ->
+                if (state.error && song.source != "local") OpenService(song)
+                PlainAction(if (lyrics) "Обложка" else "Текст трека", toggleText) {
+                    Icon(if (lyrics) Icons.Rounded.Album else Icons.Rounded.Lyrics, null,
+                        tint = if (lyrics) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                }
+                LikeButton(music, song)
+            }
         }
-        Timeline(player, state, compact = false, knownDuration = music.current?.duration)
+        Timeline(player, state, knownDuration = music.current?.duration)
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-            IconToggleButton(state.shuffle, { player.shuffleModeEnabled = it },
+            PlainAction(if (state.shuffle) "Отключить перемешивание" else "Перемешать", { player.shuffleModeEnabled = !state.shuffle },
                 enabled = player.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE)) {
-                Icon(Icons.Rounded.Shuffle, "Перемешать")
+                Icon(Icons.Rounded.Shuffle, null, tint = if (state.shuffle) MaterialTheme.colorScheme.primary else LocalContentColor.current)
             }
             SkipButton(false, state.previous) { player.seekToPrevious() }
             PlayButton(player, state, large = true)
@@ -211,20 +218,21 @@ private fun RepeatButton(player: Player, mode: Int) {
         Player.REPEAT_MODE_ONE -> "Повтор трека"
         else -> "Повтор выключен"
     }
-    IconToggleButton(mode != Player.REPEAT_MODE_OFF, onCheckedChange = {
+    PlainAction(label, {
         player.repeatMode = when (mode) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
     }, enabled = player.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE)) {
-        Icon(if (mode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, label)
+        Icon(if (mode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, null,
+            tint = if (mode == Player.REPEAT_MODE_OFF) LocalContentColor.current else MaterialTheme.colorScheme.primary)
     }
 }
 
 @Composable
 private fun PlayButton(player: Player, state: Playback, large: Boolean) {
-    val radius by animateDpAsState(if (state.active) 16.dp else 42.dp,
+    val radius by animateDpAsState(if (state.active && large) 16.dp else 42.dp,
         if (LocalReduceMotion.current) snap() else spring(), label = "Форма кнопки")
     val input = remember { MutableInteractionSource() }
     val motion = playerButtonMotion(input, primary = true)
@@ -256,7 +264,7 @@ private fun PlayButton(player: Player, state: Playback, large: Boolean) {
 
 /// Не двигаем ползунок за пальцем таймером. При смене mediaId незавершённый жест сбрасывается.
 @Composable
-private fun Timeline(player: Player, state: Playback, compact: Boolean, knownDuration: Long? = null) {
+private fun Timeline(player: Player, state: Playback, knownDuration: Long? = null) {
     val id = state.item?.mediaId
     var duration by remember(player, id) { mutableLongStateOf(player.duration) }
     var position by remember(player, id) { mutableLongStateOf(player.currentPosition) }
@@ -270,14 +278,7 @@ private fun Timeline(player: Player, state: Playback, compact: Boolean, knownDur
         } while (state.active || state.buffering)
     }
     val fraction = drag ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-    if (compact) {
-        Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.Center) {
-            if (state.buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else if (LocalGlass.current) GlassTimeline(fraction, duration > 0)
-            else PlayerWave(fraction, state.active, duration > 0)
-        }
-    } else {
-        Column {
+    Column {
             val enabled = duration > 0 && state.seekable
             val input = remember { MutableInteractionSource() }
             Box(Modifier.fillMaxWidth().height(Metrics.touch)) {
@@ -299,6 +300,5 @@ private fun Timeline(player: Player, state: Playback, compact: Boolean, knownDur
                 val length = duration.takeIf { it > 0 } ?: knownDuration?.takeIf { it > 0 } ?: -1L
                 Text(timestamp(length), style = MaterialTheme.typography.labelLarge)
             }
-        }
     }
 }

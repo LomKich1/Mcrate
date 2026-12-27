@@ -39,7 +39,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 recorded = false
-                if (mediaItem != null) app.select(player.currentMediaItemIndex)
+                if (mediaItem != null) app.select(player.currentMediaItemIndex, lastRequest)
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
@@ -63,18 +63,19 @@ class PlaybackService : MediaSessionService() {
 
     /** Добавление документов не сбрасывает текущий трек. Явный выбор запускаем после обновления списка. */
     private fun updateTimeline(update: QueueUpdate) {
+        if (update.index !in update.songs.indices) return
+        val play = update.request != lastRequest
         val count = player.mediaItemCount
-        val added = update.songs.drop(count).map(::source)
-        if (count == 0 && added.isNotEmpty()) {
-            player.setMediaSources(added, update.index, 0L)
-        } else if (added.isNotEmpty()) {
-            player.addMediaSources(added)
-        }
-        if (update.request != lastRequest && update.index in update.songs.indices) {
+        if (play || count == 0) {
             lastRequest = update.request
-            player.seekToDefaultPosition(update.index)
-            player.prepare()
-            player.play()
+            recorded = false
+            player.setMediaSources(update.songs.map(::source), update.index, 0L)
+            if (play) {
+                player.prepare()
+                player.play()
+            }
+        } else if (count < update.songs.size) {
+            player.addMediaSources(update.songs.drop(count).map(::source))
         }
     }
 

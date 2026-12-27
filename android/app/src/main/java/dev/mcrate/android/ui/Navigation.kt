@@ -1,6 +1,5 @@
 package dev.mcrate.android
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
@@ -18,9 +17,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,26 +69,31 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
                     val input = remember { MutableInteractionSource() }
                     val progress = (1f - abs(position - tab.ordinal)).coerceIn(0f, 1f)
                     Box(Modifier.weight(1f).fillMaxHeight().squish(pressProgress(input)).clip(CircleShape)
-                        .selectable(active, interactionSource = input, role = Role.Tab) { navigate(tab) },
-                        contentAlignment = Alignment.Center) { NavItem(tab, active, progress, glass) }
+                        .selectable(active, interactionSource = input, indication = pressRipple(), role = Role.Tab) { navigate(tab) },
+                        contentAlignment = Alignment.Center) { NavItem(tab, progress, glass) }
                 }
             }
         }
     }
 }
 
+/// Подпись измеряется всегда: её прозрачность и положение иконки следуют за маркером.
 @Composable
-private fun NavItem(tab: Tab, active: Boolean, progress: Float, glass: Boolean) {
+private fun NavItem(tab: Tab, progress: Float, glass: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val target = if (!active) colors.onSurfaceVariant else if (glass) colors.primary else colors.onPrimary
-    val tint by animateColorAsState(target, if (LocalReduceMotion.current) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "Активная вкладка")
+    val tint = lerp(colors.onSurfaceVariant, if (glass) colors.primary else colors.onPrimary, progress)
+    val label = if (glass) 1f else progress
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(tab.icon, if (active) null else tab.title, Modifier.graphicsLayer {
+        Icon(tab.icon, tab.title, Modifier.graphicsLayer {
             scaleX = .92f + .08f * progress
             scaleY = scaleX
         }, tint = tint)
-        if (glass || active) Text(tab.title, color = tint, style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(tab.title, modifier = Modifier.clearAndSetSemantics {}.layout { measurable, constraints ->
+            val text = measurable.measure(constraints)
+            layout(text.width, (text.height * label).roundToInt()) { text.place(0, 0) }
+        }.graphicsLayer { alpha = label },
+            color = tint, style = MaterialTheme.typography.labelMedium,
+            fontWeight = androidx.compose.ui.text.font.lerp(FontWeight.Medium, FontWeight.Bold, progress),
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

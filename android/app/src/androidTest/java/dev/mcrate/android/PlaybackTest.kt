@@ -36,12 +36,13 @@ class PlaybackTest {
             val future = MediaController.Builder(context, token).setApplicationLooper(context.mainLooper).buildAsync()
             val player = future.get(10, TimeUnit.SECONDS)
             try {
-                // В пакете после ручной проверки могут остаться другие треки. Играем только тестовую пару.
-                val start = app.playlists.value!!.songs.indexOfFirst { it.id == tracks.first().id }
-                check(start >= 0)
-                await { player.mediaItemCount > start + 1 && player.getMediaItemAt(start + 1).mediaId == tracks.last().id }
-                screen.onActivity { player.seekToDefaultPosition(start); player.prepare(); player.play() }
-                await { player.isPlaying && player.currentMediaItemIndex == start }
+                // Имитируем выбор в выдаче: заменяем произвольную старую очередь целым списком.
+                await { player.mediaItemCount >= 2 }
+                val selected = listOf(tracks[1], tracks[0], tracks[1])
+                val start = 1
+                screen.onActivity { app.playList(selected.map { it.song() }, start) }
+                await { player.isPlaying && player.mediaItemCount == selected.size && player.currentMediaItemIndex == start &&
+                    player.currentMediaItem?.mediaId == tracks.first().id }
                 screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
                 await { player.isPlaying && player.currentMediaItemIndex == start + 1 }
                 instrumentation.runOnMainSync { player.pause() }
@@ -50,7 +51,7 @@ class PlaybackTest {
                 while (SystemClock.elapsedRealtime() < deadline) {
                     val persisted = MusicLibrary.open(context.filesDir.path).use {
                         val state = it.playlist()
-                        state.position == (start + 1).toUInt() && state.tracks.drop(start).take(2) == tracks &&
+                        state.position == (start + 1).toUInt() && state.tracks == selected &&
                             it.collection().history.take(2) == tracks.reversed()
                     }
                     if (persisted) return

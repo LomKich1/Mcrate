@@ -16,7 +16,7 @@ internal fun SongInfo.song() = Song(id, title, artist, cover, durationMs)
 
 internal data class SearchState(
     val tracks: List<Song> = emptyList(), val loading: Boolean = false, val error: String? = null,
-    val query: String = "", val source: String = "soundcloud",
+    val query: String = "", val source: String = "soundcloud", val suggestions: List<String> = emptyList(),
 )
 
 internal fun CatalogException.userMessage(): String = when (this) {

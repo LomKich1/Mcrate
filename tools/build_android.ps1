@@ -1,5 +1,6 @@
-param([switch]$Install, [switch]$SmokeTest)
+param([switch]$Install, [switch]$SmokeTest, [switch]$Release)
 $ErrorActionPreference = 'Stop'
+if ($Release -and $SmokeTest) { throw '-SmokeTest is only available for debug builds.' }
 if ($Install -and $SmokeTest) { throw 'Choose either -Install or -SmokeTest.' }
 if (!$env:ANDROID_HOME) { $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk" }
 if (!(Test-Path "$env:ANDROID_HOME\ndk\28.2.13676358")) { throw 'Install Android NDK 28.2.13676358 first.' }
@@ -12,11 +13,13 @@ function Invoke-Checked($program, [string[]]$arguments) {
 
 Push-Location "$PSScriptRoot\..\android"
 try {
-    $tasks = @(':app:assembleDebug')
+    $variant = if ($Release) { 'Release' } else { 'Debug' }
+    $tasks = @(":app:assemble$variant")
     if ($SmokeTest) { $tasks += @('-PsmokeTest', ':app:assembleDebugAndroidTest') }
     Invoke-Checked '.\gradlew.bat' $tasks
     $outputs = if ($SmokeTest) { 'app\build\smoke\outputs' } else { 'app\build\outputs' }
-    $apk = "$outputs\apk\debug\app-debug.apk"
+    $apkDir = $variant.ToLowerInvariant()
+    $apk = "$outputs\apk\$apkDir\app-$apkDir.apk"
     if ($Install -or $SmokeTest) { Invoke-Checked $adb @('-d', 'install', '-r', $apk) }
     if ($Install) { Invoke-Checked $adb @('-d', 'shell', 'am', 'start', '-W', '-n', 'dev.mcrate.android/.MainActivity') }
     if ($SmokeTest) {

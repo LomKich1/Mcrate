@@ -8,7 +8,6 @@ val workspace = rootDir.parentFile
 val smokeTest = providers.gradleProperty("smokeTest").isPresent
 // Тестовый APK не должен перезаписывать обычную сборку, даже если тест прерван.
 if (smokeTest) layout.buildDirectory.set(layout.projectDirectory.dir("build/smoke"))
-val generated = layout.buildDirectory.dir("generated/rust")
 
 android {
     namespace = "dev.mcrate.android"
@@ -26,6 +25,14 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        // Только для локального обновления поверх debug, не для публикации.
+        signingConfig = signingConfigs.getByName("debug")
+    }
+
     if (smokeTest) {
         sourceSets.getByName("debug").apply {
             manifest.srcFile("src/smoke/AndroidManifest.xml")
@@ -33,47 +40,58 @@ android {
         }
     }
     buildFeatures { compose = true }
-    sourceSets.getByName("main").jniLibs.directories.add(generated.get().dir("jniLibs").asFile.path)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
-androidComponents.onVariants { variant ->
-    variant.sources.kotlin?.addStaticSourceDirectory(generated.get().dir("kotlin").asFile.path)
+androidComponents.beforeVariants { variant ->
+    if (smokeTest && variant.buildType != "debug") variant.enable = false
 }
 
 val sdk = androidComponents.sdkComponents.sdkDirectory
-val rustLibrary = tasks.register<Exec>("rustLibrary") {
-    workingDir(workspace)
-    inputs.files(fileTree(workspace) {
-        include("Cargo.toml", "Cargo.lock")
-        for (crate in listOf("core", "net", "providers", "ffi")) {
-            include("mcrate-$crate/Cargo.toml", "mcrate-$crate/src/**/*.rs")
-        }
-    })
-    inputs.property("ndk", ndkRevision)
-    val output = generated.get().dir("jniLibs").asFile
-    outputs.dir(output)
-    environment("ANDROID_NDK_HOME", sdk.get().dir("ndk/$ndkRevision").asFile.absolutePath)
-    commandLine("cargo", "ndk", "-t", "arm64-v8a", "-P", "26", "-o", output,
-        "build", "--locked", "-p", "mcrate-ffi", "--lib")
+val rustInputs = fileTree(workspace) {
+    include("Cargo.toml", "Cargo.lock")
+    for (crate in listOf("core", "net", "providers", "lyrics", "ffi")) {
+        include("mcrate-$crate/Cargo.toml", "mcrate-$crate/src/**/*.rs")
+    }
 }
 
-val rustBindings = tasks.register<Exec>("rustBindings") {
-    dependsOn(rustLibrary)
-    workingDir(workspace)
-    val library = generated.get().file("jniLibs/arm64-v8a/libmcrate_ffi.so").asFile
-    val output = generated.get().dir("kotlin").asFile
-    inputs.file(library)
-    inputs.file(workspace.resolve("mcrate-ffi/src/bindgen.rs"))
-    outputs.dir(output)
-    commandLine("cargo", "run", "--locked", "-p", "mcrate-ffi", "--features", "bindgen", "--bin", "mcrate-bindgen",
-        "--", "generate", "--library", library, "--language", "kotlin", "--out-dir", output, "--no-format")
-}
+androidComponents.onVariants { variant ->
+    val release = variant.buildType == "release"
+    val suffix = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val generated = layout.buildDirectory.dir("generated/rust/${variant.name}").get()
+    val jniLibs = generated.dir("jniLibs").asFile
+    val kotlinDir = generated.dir("kotlin").asFile
+    val rustLibrary = tasks.register<Exec>("rustLibrary$suffix") {
+        workingDir(workspace)
+        inputs.files(rustInputs)
+        inputs.property("ndk", ndkRevision)
+        inputs.property("release", release)
+        outputs.dir(jniLibs)
+        environment("ANDROID_NDK_HOME", sdk.get().dir("ndk/$ndkRevision").asFile.absolutePath)
+        commandLine("cargo", "ndk", "-t", "arm64-v8a", "-P", "26", "-o", jniLibs,
+            "build", "--locked", "-p", "mcrate-ffi", "--lib")
+        if (release) args("--release")
+    }
 
-tasks.named("preBuild") { dependsOn(rustBindings) }
+    // Генератор работает на ПК в одном профиле, но читает библиотеку своего варианта до удаления символов AGP.
+    val rustBindings = tasks.register<Exec>("rustBindings$suffix") {
+        dependsOn(rustLibrary)
+        workingDir(workspace)
+        val library = jniLibs.resolve("arm64-v8a/libmcrate_ffi.so")
+        inputs.file(library)
+        inputs.file(workspace.resolve("mcrate-ffi/src/bindgen.rs"))
+        outputs.dir(kotlinDir)
+        commandLine("cargo", "run", "--locked", "-p", "mcrate-ffi", "--features", "bindgen", "--bin", "mcrate-bindgen",
+            "--", "generate", "--library", library, "--language", "kotlin", "--out-dir", kotlinDir, "--no-format")
+    }
+
+    variant.sources.jniLibs?.addStaticSourceDirectory(jniLibs.path)
+    variant.sources.kotlin?.addStaticSourceDirectory(kotlinDir.path)
+    variant.lifecycleTasks.registerPreBuild(rustBindings)
+}
 
 dependencies {
     implementation(project(":glass"))

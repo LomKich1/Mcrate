@@ -1,23 +1,32 @@
 package dev.mcrate.android
 
 import android.app.Activity
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import kotlin.math.abs
+import kotlin.math.pow
 
 /// Общая сетка экранов и плавающих элементов.
 internal object Metrics {
@@ -67,7 +76,6 @@ internal fun McrateTheme(content: @Composable (openTheme: () -> Unit) -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context) { context.preferences() }
     var appearance by remember(preferences) { mutableStateOf(preferences.appearance()) }
-    var open by rememberSaveable { mutableStateOf(false) }
     val view = LocalView.current
     val density = LocalDensity.current
     val colors = when (appearance.palette) {
@@ -88,37 +96,132 @@ internal fun McrateTheme(content: @Composable (openTheme: () -> Unit) -> Unit) {
         MaterialExpressiveTheme(colorScheme = colors, typography = mcrateType) {
             Surface(Modifier.fillMaxSize()) {
                 val focus = LocalFocusManager.current
-                Box(if (open) Modifier.clearAndSetSemantics {} else Modifier) {
-                    content { focus.clearFocus(); open = true }
-                }
-                SettingsReveal(open) {
-                    SettingsScreen({ open = false }) { updated ->
-                        appearance = updated
-                        preferences.save(updated)
-                    }
+                SettingsHost(underlay = { open ->
+                    content { focus.clearFocus(); open() }
+                }) { updated ->
+                    appearance = updated
+                    preferences.save(updated)
                 }
             }
         }
     }
 }
 
-/// Значок в правом верхнем углу раскрывается в экран; список под ним не теряет позицию.
+/// Параметры перехода Files → Groups из ScreenPush в ScheduleApp.
+private const val OpenMs = 300
+private const val CloseMs = 220
+private val OpenEasing = CubicBezierEasing(.20f, .40f, .30f, 1f)
+private const val Parallax = .30f
+private const val UnderlayScale = .92f
+private const val DimMax = .85f
+private val PushRadius = 32.dp
+private const val DismissFraction = .35f
+private const val FlickVelocity = 800f
+
+/// Сохраняем только открытый раздел: после поворота не повторяем анимацию входа.
 @Composable
-private fun SettingsReveal(open: Boolean, content: @Composable () -> Unit) {
-    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
-    val progress by animateFloatAsState(if (open) 1f else 0f, if (LocalReduceMotion.current) snap() else spec,
-        label = "Раскрытие настроек")
-    if (open || progress > 0f) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-            Surface(Modifier.fillMaxSize().graphicsLayer {
-                val t = progress.coerceIn(0f, 1f)
-                transformOrigin = TransformOrigin(.91f, .085f)
-                scaleX = .10f + .90f * t
-                scaleY = .05f + .95f * t
-                alpha = (t * 2f).coerceAtMost(1f)
-                shape = RoundedCornerShape(50 * (1f - t) / 100f * size.minDimension)
-                clip = true
-            }) { content() }
+internal fun <T : Any> SettingsPush(
+    underlay: @Composable (open: (T) -> Unit) -> Unit,
+    screen: @Composable (T, close: () -> Unit) -> Unit,
+) {
+    var destination by rememberSaveable { mutableStateOf<T?>(null) }
+    var visible by remember { mutableStateOf(destination) }
+    val reduced = LocalReduceMotion.current
+    val motion = remember { SettingsMotion(visible != null) }
+    val open = destination != null
+    val close = { destination = null }
+    LaunchedEffect(open, reduced, motion.dragging) {
+        if (!motion.dragging || !open) {
+            motion.settle(open, reduced)
+            if (!open) visible = null
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        val page = visible
+        val semantics = if (page != null) Modifier.clearAndSetSemantics {} else Modifier
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val shown = motion.shown
+            scaleX = 1f - (1f - UnderlayScale) * shown
+            scaleY = scaleX
+            translationX = -Parallax * size.width * shown
+        }.then(semantics)) {
+            underlay { next ->
+                if (visible == null) {
+                    visible = next
+                    destination = next
+                }
+            }
+        }
+        if (page != null) {
+            BackHandler(onBack = close)
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = DimMax * motion.shown.pow(.65f) }
+                .background(Color.Black).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
+            Box(Modifier.fillMaxSize().swipeBack(motion, open, close).graphicsLayer {
+                val shown = motion.shown
+                translationX = size.width * (1f - shown)
+                val radius = PushRadius.toPx() * ((1f - shown) * 4f).coerceIn(0f, 1f)
+                clip = radius > .5f
+                if (clip) shape = RoundedCornerShape(radius)
+            }) { screen(page, close) }
+        }
+    }
+}
+
+/// Одно положение управляет обоими слоями, поэтому при отмене жеста затемнение не скачет.
+private class SettingsMotion(restored: Boolean) {
+    private val progress = Animatable(if (restored) 1f else 0f)
+    private var drag by mutableFloatStateOf(0f)
+    var dragging by mutableStateOf(false)
+    val shown get() = (progress.value - drag).coerceIn(0f, 1f)
+
+    fun move(distance: Float) {
+        dragging = true
+        drag = distance.coerceIn(0f, 1f)
+    }
+
+    suspend fun settle(open: Boolean, reduced: Boolean) {
+        val current = shown
+        val target = if (open) 1f else 0f
+        val returning = drag > 0f && open
+        progress.snapTo(current)
+        drag = 0f
+        when {
+            reduced || current == target -> progress.snapTo(target)
+            returning -> progress.animateTo(target, spring(dampingRatio = 1f, stiffness = 632f, visibilityThreshold = .0005f))
+            open -> progress.animateTo(target, tween((OpenMs * (1f - current)).toInt().coerceAtLeast(120), easing = OpenEasing))
+            else -> progress.animateTo(target, tween((CloseMs * current).toInt().coerceAtLeast(100), easing = FastOutLinearInEasing))
+        }
+    }
+}
+
+/// Слушаем после дочерних элементов: слайдер и вертикальная прокрутка получают жест первыми.
+private fun Modifier.swipeBack(motion: SettingsMotion, open: Boolean, close: () -> Unit) = pointerInput(motion, open) {
+    if (!open) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (motion.shown != 1f || size.width == 0) return@awaitEachGesture
+        val velocity = VelocityTracker()
+        velocity.addPosition(down.uptimeMillis, down.position)
+        val slop = viewConfiguration.touchSlop
+        try {
+            while (true) {
+                val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed) break
+                val delta = change.position - down.position
+                velocity.addPosition(change.uptimeMillis, change.position)
+                if (!change.pressed) {
+                    if (motion.dragging && (1f - motion.shown > DismissFraction || velocity.calculateVelocity().x > FlickVelocity)) close()
+                    break
+                }
+                if (!motion.dragging) {
+                    if (abs(delta.x) <= slop && abs(delta.y) <= slop) continue
+                    if (delta.x <= abs(delta.y)) break
+                }
+                change.consume()
+                motion.move((delta.x - slop) / size.width)
+            }
+        } finally {
+            motion.dragging = false
         }
     }
 }

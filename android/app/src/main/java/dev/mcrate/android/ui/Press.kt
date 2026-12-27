@@ -4,9 +4,19 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -42,8 +52,37 @@ internal fun Modifier.squish(progress: State<Float>) = graphicsLayer {
     scaleY = scaleX
 }
 
+/// Как у Card из ScheduleApp: граница волны задаётся до clickable, а не после него.
 @Composable
-internal fun Modifier.pressAction(label: String? = null, action: () -> Unit): Modifier {
+internal fun Modifier.pressAction(
+    label: String? = null,
+    shape: Shape = RoundedCornerShape(Metrics.gutter),
+    action: () -> Unit,
+): Modifier {
     val source = remember { MutableInteractionSource() }
-    return squish(pressProgress(source)).clickable(interactionSource = source, onClickLabel = label, onClick = action)
+    return squish(pressProgress(source)).clip(shape).clickable(
+        interactionSource = source, indication = pressRipple(), onClickLabel = label, onClick = action,
+    )
+}
+
+/// Стандартная волна Material 3 с системным эффектом нажатия.
+@Composable
+internal fun pressRipple() = if (LocalReduceMotion.current) null else ripple(bounded = true)
+
+/// Иконка без подложки: подпись и доступная область касания принадлежат самой кнопке.
+@Composable
+internal fun PlainAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
+    Box(modifier.sizeIn(minWidth = Metrics.touch, minHeight = Metrics.touch)
+        .semantics { contentDescription = label }
+        .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.squish(pressProgress(source))) { content() }
+    }
 }

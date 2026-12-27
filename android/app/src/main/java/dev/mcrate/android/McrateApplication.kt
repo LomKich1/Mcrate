@@ -10,8 +10,11 @@ import uniffi.mcrate_ffi.MusicLibrary
 import uniffi.mcrate_ffi.OnlineCatalog
 import uniffi.mcrate_ffi.SongInfo
 
+internal data class Mix(val title: String, val songs: List<Song>)
+
 internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
+    val mixes: List<Mix> = emptyList(),
 )
 
 internal data class QueueUpdate(val songs: List<Song>, val index: Int, val request: Long)
@@ -36,18 +39,26 @@ class McrateApplication : Application() {
     internal fun clearMessage() { notice.value = null }
     internal fun report(text: String) { notice.value = text }
     internal fun resolve(id: String) = catalog.resolve(id)
+    internal suspend fun lyrics(song: Song) = withContext(Dispatchers.IO) { catalog.songText(song.info()) }
 
-    internal fun searchTracks(query: String, source: String) {
+    /// Жанровая полка не меняет ни запрос, ни результаты на вкладке поиска.
+    internal suspend fun discover(genre: String) = withContext(searches) {
+        catalog.search("soundcloud", genre).map { it.song() }
+    }
+
+    internal fun searchTracks(query: String, source: String, typing: Boolean = false) {
         searching?.cancel()
         val state = SearchState(query = query.trim(), source = source)
         results.value = state.copy(loading = state.query.isNotEmpty())
         if (state.query.isEmpty()) return
         searching = scope.launch {
             try {
-                val tracks = withContext(searches) {
-                    catalog.search(source.providerKey(), state.query).map { it.song() }
+                // При продолжении ввода отменяется задержка, а устаревший ответ не попадёт в выдачу.
+                if (typing) delay(280)
+                results.value = withContext(searches) {
+                    val tracks = catalog.search(source.providerKey(), state.query)
+                    state.copy(tracks = tracks.map { it.song() }, suggestions = uniffi.mcrate_ffi.suggestions(state.query, tracks))
                 }
-                results.value = state.copy(tracks = tracks)
             } catch (error: CatalogException) {
                 ensureActive()
                 results.value = state.copy(error = error.userMessage())
@@ -57,16 +68,14 @@ class McrateApplication : Application() {
 
     private fun refreshCollection() {
         val data = store.collection()
-        collection.value = LibraryState(data.local.map { it.song() }, data.likes.map { it.song() }, data.history.map { it.song() })
+        collection.value = LibraryState(data.local.map { it.song() }, data.likes.map { it.song() }, data.history.map { it.song() },
+            data.mixes.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) })
     }
 
-    private fun publish(playId: String? = null) {
+    private fun publish(play: Boolean = false) {
         val state = store.playlist()
-        val songs = state.tracks.map { it.song() }
-        val index = if (playId == null) state.position.toInt() else songs.indexOfFirst { it.id == playId }
-        if (index < 0) return
-        if (playId != null) request++
-        updates.value = QueueUpdate(songs, index, request)
+        if (play) request++
+        updates.value = QueueUpdate(state.tracks.map { it.song() }, state.position.toInt(), request)
     }
 
     internal suspend fun restore() = withContext(io) {
@@ -74,10 +83,11 @@ class McrateApplication : Application() {
         publish()
     }
 
-    internal fun play(song: Song) {
+    internal fun play(song: Song) = playList(listOf(song), 0)
+
+    internal fun playList(songs: List<Song>, index: Int) {
         scope.launch(io) {
-            store.append(listOf(song.info()))
-            publish(song.id)
+            if (store.playList(songs.map { it.info() }, index.toUInt())) publish(play = true)
         }
     }
 
@@ -88,8 +98,9 @@ class McrateApplication : Application() {
         }
     }
 
-    internal fun select(index: Int) {
-        scope.launch(io) { store.select(index.toUInt()) }
+    internal fun select(index: Int, generation: Long) {
+        // Событие старой сессии не должно сдвигать только что выбранный список.
+        scope.launch(io) { if (generation == request) store.select(index.toUInt()) }
     }
 
     internal fun played(id: String) {

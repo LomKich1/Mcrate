@@ -4,10 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
-import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,7 +14,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -31,50 +28,48 @@ private enum class Section(val title: String) {
 }
 internal typealias Change = (Appearance) -> Unit
 
+/// Библиотека и каждый родительский раздел остаются в композиции со своей прокруткой.
+@Composable
+internal fun SettingsHost(underlay: @Composable (open: () -> Unit) -> Unit, change: Change) {
+    SettingsPush<Section>(underlay = { open -> underlay { open(Section.Root) } }) { section, close ->
+        SettingsScreen(section, close, change)
+    }
+}
+
+@Composable
+private fun SettingsScreen(section: Section, close: () -> Unit, change: Change) {
+    SettingsPush<Section>(underlay = { open ->
+        SettingsPage(section, close) {
+            val a = LocalAppearance.current
+            when (section) {
+                Section.Root -> MainOptions(a, change, open)
+                Section.Design -> DesignOptions(a, change) { open(Section.Glass) }
+                Section.Background -> BackgroundOptions(a, change)
+                Section.Effects -> EffectOptions(a, change)
+                Section.Glass -> GlassOptions(a, change)
+                Section.About -> AboutOptions()
+            }
+        }
+    }) { child, back -> SettingsScreen(child, back, change) }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun SettingsScreen(close: () -> Unit, change: Change) {
-    var page by rememberSaveable { mutableStateOf(Section.Root) }
-    val scroll = rememberScrollState()
-    fun back() {
-        when (page) {
-            Section.Root -> close()
-            Section.Glass -> page = Section.Design
-            else -> page = Section.Root
-        }
-    }
-    BackHandler { back() }
-    val reduced = LocalReduceMotion.current
-    AnimatedContent(page, transitionSpec = {
-        if (reduced) EnterTransition.None togetherWith ExitTransition.None else {
-            val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-            (slideInHorizontally { dir * it / 5 } + fadeIn()) togetherWith (fadeOut() + slideOutHorizontally { -dir * it / 5 })
-        }
-    }, label = "Раздел настроек") { section ->
-        val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-        Scaffold(modifier = Modifier.nestedScroll(behavior.nestedScrollConnection), topBar = {
-            LargeFlexibleTopAppBar(title = { Text(section.title, fontWeight = FontWeight.Bold,
-                style = androidx.compose.ui.text.lerp(MaterialTheme.typography.headlineLarge, MaterialTheme.typography.titleLarge,
-                    behavior.state.collapsedFraction)) },
-                colors = TopAppBarDefaults.topAppBarColors(titleContentColor = MaterialTheme.colorScheme.primary),
-                navigationIcon = {
-                    FilledTonalIconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад") }
-                }, scrollBehavior = behavior)
-        }) { padding ->
-            val state = if (section == Section.Root) scroll else rememberScrollState()
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-                Column(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().verticalScroll(state)
-                    .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    val a = LocalAppearance.current
-                    when (section) {
-                        Section.Root -> MainOptions(a, change) { page = it }
-                        Section.Design -> DesignOptions(a, change) { page = Section.Glass }
-                        Section.Background -> BackgroundOptions(a, change)
-                        Section.Effects -> EffectOptions(a, change)
-                        Section.Glass -> GlassOptions(a, change)
-                        Section.About -> AboutOptions()
-                    }
-                }
+private fun SettingsPage(section: Section, close: () -> Unit, content: @Composable () -> Unit) {
+    val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(modifier = Modifier.nestedScroll(behavior.nestedScrollConnection), topBar = {
+        LargeFlexibleTopAppBar(title = { Text(section.title, fontWeight = FontWeight.Bold,
+            style = androidx.compose.ui.text.lerp(MaterialTheme.typography.headlineLarge, MaterialTheme.typography.titleLarge,
+                behavior.state.collapsedFraction)) },
+            colors = TopAppBarDefaults.topAppBarColors(titleContentColor = MaterialTheme.colorScheme.primary),
+            navigationIcon = {
+                PlainAction("Назад", close) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
+            }, scrollBehavior = behavior)
+    }) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                content()
             }
         }
     }

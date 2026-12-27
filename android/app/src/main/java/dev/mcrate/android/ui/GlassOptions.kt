@@ -12,7 +12,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
@@ -40,7 +39,9 @@ internal fun GlassOptions(a: Appearance, change: Change) {
         val p = MaterialTheme.colorScheme
         Box(Modifier.fillMaxWidth().height(116.dp).clip(RoundedCornerShape(Metrics.cardRadius))) {
             LiveBackdrop(style.blur, a.quality, content = {
-                Spacer(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(p.primary, p.surface, p.tertiary, p.surface))))
+                Box(Modifier.fillMaxSize().background(p.primaryContainer)) {
+                    if (a.photo != null) PhotoBackground(a)
+                }
             }) {
                 Glass(Modifier.align(Alignment.Center).fillMaxWidth(.75f).height(64.dp), style)
                 Text("Mcrate", Modifier.align(Alignment.Center), style = MaterialTheme.typography.headlineSmall)
