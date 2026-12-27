@@ -193,14 +193,6 @@ impl OnlineCatalog {
         library.lock().recommendations.apply(result)
     }
 
-    pub fn genre_tracks(&self, genre: String) -> Result<Vec<SongInfo>, CatalogError> {
-        let songs = self
-            .runtime
-            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(12), self.soundcloud.tracks_by_tag(&genre)).await })
-            .map_err(|_| CatalogError::Network)??;
-        Ok(songs.iter().map(SongInfo::from).collect())
-    }
-
     pub fn artist_tracks(&self, id: String) -> Result<Vec<SongInfo>, CatalogError> {
         let songs = self.runtime.block_on(self.soundcloud.artist_top_tracks(&id))?;
         Ok(songs.iter().map(SongInfo::from).collect())

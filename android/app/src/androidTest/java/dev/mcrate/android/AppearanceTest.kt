@@ -1,6 +1,10 @@
 package dev.mcrate.android
 
 import android.os.Build
+import androidx.activity.compose.setContent
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,14 +24,49 @@ class AppearanceTest {
 
     private fun back() = compose.onNodeWithContentDescription("Назад").performClick()
 
+    /// Не запускаем воспроизведение и не меняем сохранённую очередь пользователя.
+    @Test
+    fun playerTakesSystemBackBeforeNestedPage() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val player = runOnUiThread {
+            ExoPlayer.Builder(activity).build().apply { setMediaItem(MediaItem.fromUri("content://fixture/back")) }
+        }
+        fun systemBack() {
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            waitForIdle()
+        }
+        fun verify(title: String) {
+            onNodeWithTag("miniPlayer").performClick()
+            onNodeWithTag("fullPlayer").assertIsDisplayed()
+            systemBack()
+            onNodeWithTag("fullPlayer").assertDoesNotExist()
+            onNodeWithText(title).assertIsDisplayed()
+            onNodeWithContentDescription("Назад").assertIsDisplayed()
+            systemBack()
+            onNodeWithContentDescription("Назад").assertDoesNotExist()
+        }
+        try {
+            runOnUiThread { activity.setContent { LibraryScreen(player, false) {} } }
+            onNodeWithTag("homeFeed").performScrollToKey("drops")
+            onNodeWithText("Дневной дроп").performClick()
+            verify("По тому, что вы слушали сегодня")
+            onNodeWithContentDescription("Коллекция").performClick()
+            onNodeWithText("Любимые").performClick()
+            verify("Любимые")
+            onNodeWithText("Медиатека").assertIsDisplayed()
+        } finally { runOnUiThread { activity.setContent {}; player.release() } }
+        Unit
+    }
+
     @Test
     fun navigationAndBothThemes() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val header = onNodeWithText("Mcrate").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val home = onNodeWithTag("homeFeed")
-        home.performScrollToNode(hasText("House"))
-        check(onNodeWithText("Mcrate").fetchSemanticsNode().boundsInRoot == header)
+        onNodeWithText("БЫСТРЫЙ ВЫБОР").assertDoesNotExist()
+        onNodeWithText("По жанрам").assertDoesNotExist()
         home.performScrollToKey("drops")
+        check(onNodeWithText("Mcrate").fetchSemanticsNode().boundsInRoot == header)
         onNodeWithText("Дневной дроп").performClick()
         onNodeWithText("По тому, что вы слушали сегодня").assertIsDisplayed()
         onRoot().performTouchInput { swipeRight() }

@@ -26,6 +26,28 @@ class MotionTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun recentlyPlayedExpandsTheNextCover() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val songs = List(10) { Song("local:content://fixture/$it", "Песня $it", "Автор", null, 2000L) }
+        val app = activity.application as McrateApplication
+        val music = Music(app, LibraryState(history = songs), Playback(), null, emptySet())
+        runOnUiThread {
+            activity.setContent {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(350.dp)) { RecentCarousel(songs, music) }
+                }
+            }
+        }
+        onNodeWithText("Песня 0").assertIsDisplayed()
+        onNodeWithTag("recentShelf").performTouchInput {
+            swipe(percentOffset(.76f, .5f), percentOffset(.38f, .5f), 350)
+        }
+        onNodeWithText("Песня 1").assertIsDisplayed()
+        onNodeWithText("Песня 0").assertIsNotDisplayed()
+        Unit
+    }
+
+    @Test
     fun hintsCollapseAfterEditing() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val hints = mutableStateOf(listOf("Тест 1", "Тест 2", "Тест 3"))

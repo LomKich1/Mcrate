@@ -1,4 +1,4 @@
-//! Подборки строятся общим ядром. Первая — быстрый выбор, остальные — миксы главной.
+//! Подборки и миксы главной строятся общим ядром.
 use crate::{Library, SongInfo};
 use mcrate_core::{FeedSources, Subscriptions, Track, build_feed, quick_pick};
 use mcrate_core::{ProviderKind, TagCache, genres::now_secs, taste_profile};
@@ -104,19 +104,20 @@ pub(super) fn build(state: &Library, library: &[Track]) -> (Vec<Shelf>, Vec<Shel
     let src =
         FeedSources { history: &state.history, likes: &state.likes, subscriptions: &subscriptions, library, candidates: &candidates, now };
     let feed = build_feed(&src, &|t| state.recommendations.tags.tags_of(t));
-    let mut quick = quick_pick(src.history, src.likes, &subscriptions, now, 20);
-    if quick.is_empty() {
-        quick.extend(library.iter().take(20).cloned());
-    }
-    let mut shelves = vec![Shelf { title: "Быстрый выбор".into(), tracks: quick.iter().map(SongInfo::from).collect() }];
     let shelf = |mix: mcrate_core::Mix| Shelf { title: mix.title, tracks: mix.tracks.iter().map(SongInfo::from).collect() };
-    shelves.extend(feed.mixes.into_iter().map(shelf));
+    let mut shelves: Vec<_> = feed.mixes.into_iter().map(shelf).collect();
     let mut picks: Vec<_> = feed.picks.into_iter().map(shelf).collect();
     if picks.is_empty() && !feed.recent.is_empty() {
         picks.push(Shelf { title: "Снова в эфире".into(), tracks: feed.recent.iter().map(SongInfo::from).collect() });
     }
-    if !quick.is_empty() && shelves.len() == 1 {
-        shelves.push(Shelf { title: "Мой микс".into(), tracks: quick.iter().map(SongInfo::from).collect() });
+    if shelves.is_empty() {
+        let mut songs = quick_pick(src.history, src.likes, &subscriptions, now, 20);
+        if songs.is_empty() {
+            songs.extend(library.iter().take(20).cloned());
+        }
+        if !songs.is_empty() {
+            shelves.push(Shelf { title: "Мой микс".into(), tracks: songs.iter().map(SongInfo::from).collect() });
+        }
     }
     (shelves, picks)
 }

@@ -15,7 +15,6 @@ internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingVal
         value = try {
             val songs = when (route) {
                 is Destination.Selection -> route.mix.songs
-                is Destination.Genre -> music.app.discover(route.title)
                 Destination.Feed.Daily, Destination.Feed.Weekly -> music.app.dropTracks(route == Destination.Feed.Weekly)
                 else -> error("Неизвестная подборка")
             }
@@ -32,7 +31,7 @@ internal fun DiscoveryPage(music: Music, route: Destination, padding: PaddingVal
         when {
             state.loading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             songs.isEmpty() -> item {
-                val hint = if (route is Destination.Genre) "Нет треков" else "Сначала послушайте музыку в Mcrate"
+                val hint = "Сначала послушайте музыку в Mcrate"
                 Column(Modifier.padding(Metrics.gutter)) {
                     Text(state.error ?: hint)
                     TextButton(onClick = { attempt++ }) { Text("Повторить") }

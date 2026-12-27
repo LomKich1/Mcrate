@@ -45,11 +45,6 @@ class McrateApplication : Application() {
     internal fun resolve(id: String) = catalog.resolve(id)
     internal suspend fun lyrics(song: Song) = withContext(Dispatchers.IO) { catalog.songText(song.info()) }
 
-    /// Жанровая полка не меняет ни запрос, ни результаты на вкладке поиска.
-    internal suspend fun discover(genre: String) = withContext(searches) {
-        catalog.genreTracks(genre).map { it.song() }
-    }
-
     internal fun searchTracks(query: String, source: String) = searchCoordinator.searchTracks(query, source)
     internal suspend fun artistTracks(id: String) = withContext(searches) { catalog.artistTracks(id).map { it.song() } }
 

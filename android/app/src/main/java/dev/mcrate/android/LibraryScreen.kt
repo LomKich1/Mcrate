@@ -61,10 +61,11 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
         val showPlayer = expanded && connected
         val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val motion = rememberPlayerMotion(showPlayer) { expanded = it }
-        BackHandler(pager.currentPage != Tab.Home.ordinal || pager.isScrollInProgress) { navigate(Tab.Home) }
+        BackHandler(!showPlayer && (pager.currentPage != Tab.Home.ordinal || pager.isScrollInProgress)) { navigate(Tab.Home) }
         val dockVisible = !keyboard && (motion.progress < 1f || (!showPlayer && motion.dragging))
         Box(Modifier.fillMaxSize()) {
             BrowseStack(music, onAdd, openTheme, pager, if (keyboard) Metrics.gutter else dockClearance(connected),
+                backEnabled = !showPlayer,
                 dock = { root ->
                     if (dockVisible) Dock(pager, navigate, motion, root) {
                         if (connected) MiniPlayer(motion, music, player) { expanded = true }
@@ -74,7 +75,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
                     Browse(pager, failed, padding) { tab, insets ->
                         pages.SaveableStateProvider(tab.name) {
                             when (tab) {
-                                Tab.Home -> HomePage(music, rememberLazyListState(), insets, actions) { navigate(Tab.Search) }
+                                Tab.Home -> HomePage(music, rememberLazyListState(), insets, actions)
                                 Tab.Search -> SearchPage(music, rememberLazyListState(), insets)
                                 Tab.Collection -> CollectionPage(music, collection, insets, actions)
                             }
@@ -82,7 +83,9 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
                     }
                 }
             }
-            BackHandler(expanded) { expanded = false }
+            // Вложенные экраны могут зарегистрировать обработчики позднее плеера.
+            // Пока он сверху, они отключены независимо от порядка регистрации.
+            BackHandler(showPlayer) { expanded = false }
             if (connected && (motion.progress > 0f || showPlayer)) {
                 PlayerOverlay(motion, music, player) { expanded = false }
             }

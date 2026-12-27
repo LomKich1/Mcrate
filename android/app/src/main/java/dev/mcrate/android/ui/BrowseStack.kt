@@ -16,7 +16,6 @@ import androidx.compose.ui.unit.dp
 internal sealed interface Destination {
     val title: String
     data class Category(val kind: CollectionKind) : Destination { override val title = kind.title }
-    data class Genre(override val title: String) : Destination
     data class Selection(val mix: Mix) : Destination { override val title = mix.title }
     enum class Feed(override val title: String) : Destination {
         Daily("Дневной дроп"), Weekly("Недельный дроп"),
@@ -27,12 +26,12 @@ internal sealed interface Destination {
 @Composable
 internal fun BrowseStack(
     music: Music, add: () -> Unit, settings: () -> Unit, pager: PagerState, bottom: Dp,
-    route: Destination? = null, back: (() -> Unit)? = null,
+    backEnabled: Boolean, route: Destination? = null, back: (() -> Unit)? = null,
     dock: @Composable BoxScope.(Boolean) -> Unit,
     root: @Composable (PageActions, PaddingValues) -> Unit,
 ) {
     val focus = LocalFocusManager.current
-    SettingsPush<Destination>(parallax = false, underlay = { push ->
+    SettingsPush<Destination>(parallax = false, backEnabled = backEnabled, underlay = { push ->
         val actions = PageActions(add, settings) { next ->
             focus.clearFocus()
             if (next != route) push(next)
@@ -68,5 +67,5 @@ internal fun BrowseStack(
             }
             dock(route == null)
         }
-    }) { next, close -> BrowseStack(music, add, settings, pager, bottom, next, close, dock, root) }
+    }) { next, close -> BrowseStack(music, add, settings, pager, bottom, backEnabled, next, close, dock, root) }
 }

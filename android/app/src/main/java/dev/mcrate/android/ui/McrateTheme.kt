@@ -121,7 +121,7 @@ private const val FlickVelocity = 800f
 /// Сохраняем только открытый раздел: после поворота не повторяем анимацию входа.
 @Composable
 internal fun <T : Any> SettingsPush(
-    parallax: Boolean = true,
+    parallax: Boolean = true, backEnabled: Boolean = true,
     underlay: @Composable (open: (T) -> Unit) -> Unit,
     screen: @Composable (T, close: () -> Unit) -> Unit,
 ) {
@@ -157,10 +157,10 @@ internal fun <T : Any> SettingsPush(
             }
         }
         if (page != null) {
-            BackHandler(onBack = close)
+            BackHandler(enabled = backEnabled, onBack = close)
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = DimMax * motion.shown.pow(.65f) }
                 .background(Color.Black).pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
-            Box(Modifier.fillMaxSize().swipeBack(motion, open, close).graphicsLayer {
+            Box(Modifier.fillMaxSize().swipeBack(motion, open && backEnabled, close).graphicsLayer {
                 val shown = motion.shown
                 translationX = size.width * (1f - shown)
                 val radius = PushRadius.toPx() * ((1f - shown) * 4f).coerceIn(0f, 1f)

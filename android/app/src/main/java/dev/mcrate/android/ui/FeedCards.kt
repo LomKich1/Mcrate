@@ -123,36 +123,53 @@ internal fun DropCards(music: Music, open: (Destination) -> Unit) {
     }
 }
 
-/// Маска Material 3 сжимает соседнюю карточку, а авторы и кнопка проявляются только в раскрытой.
+private data class ShelfCard(val title: String, val subtitle: String, val cover: String?)
+
 @Composable
 internal fun MixCarousel(groups: List<Mix>, music: Music, open: (Destination) -> Unit) {
-    if (groups.isEmpty()) return
-    val state = rememberCarouselState { groups.size }
+    val cards = remember(groups) { groups.map { mix ->
+        val authors = mix.songs.map { it.artist }.filter { it.isNotBlank() }.distinct().take(3).joinToString(", ")
+        ShelfCard(mix.title, authors.ifBlank { "Треков: ${mix.songs.size}" }, mix.songs.firstNotNullOfOrNull { it.cover })
+    } }
+    FeedCarousel("mixShelf", cards, { open(Destination.Selection(groups[it])) }) { music.app.playList(groups[it].songs, 0) }
+}
+
+@Composable
+internal fun RecentCarousel(songs: List<Song>, music: Music) {
+    val cards = remember(songs) { songs.map { ShelfCard(it.title, it.artist.ifBlank { sourceName(it.source) }, it.cover) } }
+    val play: (Int) -> Unit = { music.app.playList(songs, it) }
+    FeedCarousel("recentShelf", cards, play, play)
+}
+
+/// Маска Material 3 сжимает соседнюю карточку, а подпись и кнопка проявляются только в раскрытой.
+@Composable
+private fun FeedCarousel(tag: String, cards: List<ShelfCard>, open: (Int) -> Unit, play: (Int) -> Unit) {
+    if (cards.isEmpty()) return
+    val state = rememberCarouselState { cards.size }
     val reduced = LocalReduceMotion.current
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(24.dp)
     HorizontalMultiBrowseCarousel(state, preferredItemWidth = 184.dp, itemSpacing = Metrics.gap,
-        modifier = Modifier.fillMaxWidth().height(184.dp).shelfInput().testTag("mixShelf"),
+        modifier = Modifier.fillMaxWidth().height(184.dp).shelfInput().testTag(tag),
         contentPadding = PaddingValues(horizontal = Metrics.gutter)) { index ->
-        val mix = groups[index]
+        val card = cards[index]
         val info = carouselItemDrawInfo
         val full by remember(info) { derivedStateOf { info.maxSize > 0 && info.size >= info.maxSize * .84f } }
         val alpha by animateFloatAsState(if (full) 1f else 0f,
-            if (reduced) snap() else tween(260, easing = FastOutSlowInEasing), label = "Подпись микса")
+            if (reduced) snap() else tween(260, easing = FastOutSlowInEasing), label = "Подпись карточки")
         Box(Modifier.fillMaxSize().maskClip(shape).pressAction(shape = shape) {
-            if (full || reduced) open(Destination.Selection(mix)) else scope.launch { state.animateScrollToItem(index) }
+            if (full || reduced) open(index) else scope.launch { state.animateScrollToItem(index) }
         }) {
-            Cover(mix.songs.firstNotNullOfOrNull { it.cover }, Modifier.fillMaxSize(), 0.dp)
+            Cover(card.cover, Modifier.fillMaxSize(), 0.dp)
             if (alpha > .01f) Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }) {
-                val authors = remember(mix) { mix.songs.map { it.artist }.filter { it.isNotBlank() }.distinct().take(3).joinToString(", ") }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color.Black.copy(.64f))
                     .padding(start = 12.dp, top = 10.dp, end = 58.dp, bottom = 10.dp)) {
-                    Text(mix.title, color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall,
+                    Text(card.title, color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(authors.ifBlank { "Треков: ${mix.songs.size}" }, color = Color.White.copy(.82f),
+                    Text(card.subtitle, color = Color.White.copy(.82f),
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (full) FeedPlay(mix.title) { music.app.playList(mix.songs, 0) }
+                if (full) FeedPlay(card.title) { play(index) }
             }
         }
     }
