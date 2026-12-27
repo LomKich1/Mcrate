@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
@@ -46,6 +47,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
     val pages = rememberSaveableStateHolder()
     val collection = rememberLazyListState()
     var category by rememberSaveable { mutableStateOf<CollectionKind?>(null) }
+    var detail by remember { mutableStateOf<Detail?>(null) }
     val shelfTouch = remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -65,24 +67,35 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, onAdd: () -> Unit) 
         BackHandler(expanded || pager.currentPage != Tab.Home.ordinal || pager.isScrollInProgress) {
             when {
                 expanded -> expanded = false
+                pager.currentPage == Tab.Collection.ordinal && detail != null -> detail = null
                 pager.currentPage == Tab.Collection.ordinal && category != null -> category = null
                 else -> navigate(Tab.Home)
             }
         }
-        val actions = PageActions(onAdd, openTheme) { category = it }
+        val actions = PageActions(onAdd, openTheme) { category = it; detail = null }
+        val openDetail: (Detail?) -> Unit = { next ->
+            detail = next
+            if (next != null) {
+                category = next.kind
+                if (pager.currentPage != Tab.Collection.ordinal) navigate(Tab.Collection)
+            }
+        }
         Backdrop(content = {
-            CompositionLocalProvider(LocalShelfTouch provides shelfTouch) {
+            CompositionLocalProvider(LocalShelfTouch provides shelfTouch, LocalDetail provides openDetail) {
                 Browse(pager, failed, if (keyboard) Metrics.gutter else dockClearance(connected)) { tab, padding ->
                     pages.SaveableStateProvider(tab.name) {
                         when (tab) {
                             Tab.Home -> HomePage(music, rememberLazyListState(), padding, actions) { navigate(Tab.Search) }
                             Tab.Search -> SearchPage(music, rememberLazyListState(), padding, actions)
-                            Tab.Collection -> CollectionPage(music, collection, padding, actions, category)
+                            Tab.Collection -> CollectionPage(music, collection, padding, actions, category, detail)
                         }
                     }
                 }
             }
         }) {
+            // Список виден под статус-баром, но часы читаются даже на ярких обложках.
+            Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
+                .background(MaterialTheme.colorScheme.surface.copy(.55f)))
             val dockVisible = !keyboard && (motion.progress < 1f || (!showPlayer && motion.dragging))
             if (dockVisible) PageEdge(dockClearance(connected))
             if (connected && (motion.progress > 0f || showPlayer)) {
@@ -142,10 +155,12 @@ private fun Browse(
     pager: PagerState, failed: Boolean, bottom: androidx.compose.ui.unit.Dp,
     content: @Composable (Tab, PaddingValues) -> Unit,
 ) {
-    val padding = PaddingValues(bottom = bottom)
-    Column(Modifier.safeDrawingPadding().fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    val safe = WindowInsets.safeDrawing
+    val padding = PaddingValues(top = if (failed) 0.dp else safe.asPaddingValues().calculateTopPadding(), bottom = bottom)
+    Column(Modifier.windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+        .fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (failed) Text("Не удалось подключиться к плееру. Откройте приложение снова.",
-            Modifier.padding(Metrics.gap), color = MaterialTheme.colorScheme.error)
+            Modifier.statusBarsPadding().padding(Metrics.gap), color = MaterialTheme.colorScheme.error)
         HorizontalPager(
             state = pager,
             userScrollEnabled = !LocalShelfTouch.current.value,

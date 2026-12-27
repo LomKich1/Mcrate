@@ -65,7 +65,7 @@ internal fun timestamp(ms: Long): String {
 }
 
 /// Единый список для поиска, главной и всех видов коллекции. История может повторять mediaId.
-internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String) {
+internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String, playlist: ULong? = null) {
     itemsIndexed(tracks, key = { index, song -> "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
         val colors = MaterialTheme.colorScheme
         val current = song.id == music.playback.item?.mediaId
@@ -81,13 +81,14 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
             Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
                 verticalAlignment = Alignment.CenterVertically) {
             Cover(song.cover, Modifier.size(Metrics.artwork))
-            SongLabel(song.title, song.artist.ifBlank { sourceName(song.source) },
+            val subtitle = if (section == "all") listOf(sourceName(song.source), song.artist).filter { it.isNotBlank() }.joinToString(" · ")
+                else song.artist.ifBlank { sourceName(song.source) }
+            SongLabel(song.title, subtitle,
                 Modifier.weight(1f).padding(horizontal = Metrics.gap), current)
             if (current && music.playback.active) Icon(Icons.Rounded.Equalizer, "Играет", tint = colors.primary)
             else if (song.duration > 0) Text(timestamp(song.duration), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant, maxLines = 1)
-            if (song.source == "youtube" || (current && music.playback.error && song.source != "local")) OpenService(song)
-            LikeButton(music, song)
+            TrackMenu(music, song, playlist)
             }
         }
     }

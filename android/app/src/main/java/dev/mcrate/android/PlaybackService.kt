@@ -17,6 +17,7 @@ class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val app get() = application as McrateApplication
     private val factory by lazy { DefaultMediaSourceFactory(this) }
+    private val playbackCache by lazy { PlaybackCache(applicationContext) }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
     private var lastRequest = 0L
@@ -82,10 +83,15 @@ class PlaybackService : MediaSessionService() {
     private fun source(song: Song): MediaSource {
         val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
             .setArtworkUri(song.cover?.let(Uri::parse)).build()
-        val local = song.source == "local"
+        val saved = app.offlineFile(song.id)
+        val uri = when {
+            saved != null -> Uri.fromFile(saved)
+            song.source == "local" -> Uri.parse(song.id.substringAfter(':'))
+            else -> null
+        }
         val item = MediaItem.Builder().setMediaId(song.id).setMediaMetadata(metadata)
-            .setUri(if (local) song.id.substringAfter(':') else "mcrate://${song.source}/track").build()
-        return if (local) factory.createMediaSource(item) else OnlineSource(item, factory, app::resolve)
+            .setUri(uri ?: Uri.parse("mcrate://${song.source}/track")).build()
+        return if (uri != null) factory.createMediaSource(item) else OnlineSource(item, playbackCache, app::resolve)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session

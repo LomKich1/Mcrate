@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import kotlinx.coroutines.delay
 import uniffi.mcrate_ffi.CatalogException
-import uniffi.mcrate_ffi.LineInfo
 import uniffi.mcrate_ffi.SongText
 
 /// Поиск выполняется по явному открытию текста, без отправки пути к локальному файлу.

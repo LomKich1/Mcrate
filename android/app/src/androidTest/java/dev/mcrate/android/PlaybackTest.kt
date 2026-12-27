@@ -30,7 +30,10 @@ class PlaybackTest {
         check(context.packageName == "dev.mcrate.android.smoke") { "Запускайте через -SmokeTest" }
         val tracks = listOf(silence(context, "one", 2), silence(context, "two", 5))
         val app = context.applicationContext as McrateApplication
-        runBlocking { app.addDocuments(tracks) }
+        runBlocking { app.addDocuments(tracks); app.offline.ready() }
+        val original = tracks.first().song()
+        instrumentation.runOnMainSync { app.offline.save(original) }
+        await { app.offlineFile(original.id)?.length() == 64044L && app.library.value.downloaded.any { it.id == original.id } }
         ActivityScenario.launch(MainActivity::class.java).use { screen ->
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
             val future = MediaController.Builder(context, token).setApplicationLooper(context.mainLooper).buildAsync()
@@ -87,6 +90,6 @@ class PlaybackTest {
         file.parentFile!!.mkdirs()
         file.writeBytes(data.array())
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fixtures", file)
-        return SongInfo("local:$uri", name, "", null, seconds * 1000L)
+        return SongInfo("local:$uri", name, "", null, seconds * 1000L, null, null)
     }
 }

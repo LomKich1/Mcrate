@@ -5,16 +5,16 @@ import android.net.Uri
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import uniffi.mcrate_ffi.CatalogException
 import uniffi.mcrate_ffi.MusicLibrary
 import uniffi.mcrate_ffi.OnlineCatalog
 import uniffi.mcrate_ffi.SongInfo
 
-internal data class Mix(val title: String, val songs: List<Song>)
+internal data class Mix(val title: String, val songs: List<Song>, val id: ULong? = null)
 
 internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
-    val mixes: List<Mix> = emptyList(),
+    val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
+    val artists: List<Mix> = emptyList(), val downloaded: List<Song> = emptyList(),
 )
 
 internal data class QueueUpdate(val songs: List<Song>, val index: Int, val request: Long)
@@ -28,13 +28,16 @@ class McrateApplication : Application() {
     private val searches = Dispatchers.IO.limitedParallelism(2)
     private val updates = MutableStateFlow<QueueUpdate?>(null)
     private val collection = MutableStateFlow(LibraryState())
-    private val results = MutableStateFlow(SearchState())
+    internal val searchCoordinator by lazy { SearchCoordinator(scope, { catalog }, searches) }
+    internal val offline by lazy { OfflineTracks(this, scope, { catalog }) { song, saved ->
+        withContext(io) { store.setDownloaded(song.info(), saved); refreshCollection() }
+    } }
+    internal fun offlineFile(id: String) = offline.existing(id)
     private val notice = MutableStateFlow<String?>(null)
-    private var searching: Job? = null
     private var request = 0L
     internal val playlists = updates.asStateFlow()
     internal val library = collection.asStateFlow()
-    internal val search = results.asStateFlow()
+    internal val search get() = searchCoordinator.state
     internal val message = notice.asStateFlow()
     internal fun clearMessage() { notice.value = null }
     internal fun report(text: String) { notice.value = text }
@@ -46,30 +49,28 @@ class McrateApplication : Application() {
         catalog.search("soundcloud", genre).map { it.song() }
     }
 
-    internal fun searchTracks(query: String, source: String, typing: Boolean = false) {
-        searching?.cancel()
-        val state = SearchState(query = query.trim(), source = source)
-        results.value = state.copy(loading = state.query.isNotEmpty())
-        if (state.query.isEmpty()) return
-        searching = scope.launch {
-            try {
-                // При продолжении ввода отменяется задержка, а устаревший ответ не попадёт в выдачу.
-                if (typing) delay(280)
-                results.value = withContext(searches) {
-                    val tracks = catalog.search(source.providerKey(), state.query)
-                    state.copy(tracks = tracks.map { it.song() }, suggestions = uniffi.mcrate_ffi.suggestions(state.query, tracks))
-                }
-            } catch (error: CatalogException) {
-                ensureActive()
-                results.value = state.copy(error = error.userMessage())
-            }
+    internal fun searchTracks(query: String, source: String) = searchCoordinator.searchTracks(query, source)
+    internal suspend fun artistTracks(id: String) = withContext(searches) { catalog.artistTracks(id).map { it.song() } }
+
+    internal fun createPlaylist(name: String, song: Song?) = modify { createPlaylist(name, song?.info()) }
+    internal fun deletePlaylist(id: ULong) = modify { deletePlaylist(id) }
+    internal fun renamePlaylist(id: ULong, name: String) = modify { renamePlaylist(id, name) }
+    internal fun editPlaylist(id: ULong, song: Song, add: Boolean) = modify { changePlaylist(id, song.info(), add) }
+
+    private fun modify(update: MusicLibrary.() -> Boolean) {
+        scope.launch(io) {
+            if (store.update()) refreshCollection() else report("Плейлист не изменён. Проверьте название и список треков.")
         }
     }
 
     private fun refreshCollection() {
         val data = store.collection()
         collection.value = LibraryState(data.local.map { it.song() }, data.likes.map { it.song() }, data.history.map { it.song() },
-            data.mixes.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) })
+            data.mixes.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
+            data.playlists.map { p -> Mix(p.name, p.songs.map { it.song() }, p.id) },
+            data.albums.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
+            data.artists.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
+            data.downloads.map { it.song() }.filter { offlineFile(it.id) != null })
     }
 
     private fun publish(play: Boolean = false) {
@@ -79,6 +80,7 @@ class McrateApplication : Application() {
     }
 
     internal suspend fun restore() = withContext(io) {
+        offline.ready()
         refreshCollection()
         publish()
     }
@@ -117,6 +119,7 @@ class McrateApplication : Application() {
     }
 
     internal suspend fun addDocuments(tracks: List<SongInfo>) = withContext(io) {
+        offline.ready()
         store.append(tracks)
         refreshCollection()
         publish()

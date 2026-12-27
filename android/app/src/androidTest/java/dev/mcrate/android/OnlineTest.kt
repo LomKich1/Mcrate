@@ -20,6 +20,27 @@ class OnlineTest {
     private val context = instrumentation.targetContext
     private val app get() = context.applicationContext as McrateApplication
 
+    /// Только метаданные: не запрашивает аудио и не меняет очередь. Допускается отказ одного сервиса.
+    @Test
+    fun searchContinuesWithoutReplacingVisibleResults() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("pages") == "true")
+        check(context.packageName == "dev.mcrate.android.smoke")
+        instrumentation.runOnMainSync { app.searchTracks("Vivaldi", "all") }
+        waitFor("Таймаут первой страницы") { !app.search.value.loading }
+        val before = app.search.value
+        check(before.tracks.isNotEmpty() && before.suggestions.isNotEmpty())
+        instrumentation.runOnMainSync {
+            check(app.searchCoordinator.autoLoadMore && app.searchCoordinator.canLoadMore())
+            app.searchCoordinator.loadMore()
+        }
+        waitFor("Таймаут продолжения") { !app.search.value.loading }
+        val after = app.search.value.tracks
+        println("Страницы поиска: ${before.tracks.size} → ${after.size}, источники: ${after.groupingBy { it.source }.eachCount()}")
+        assertTrue(after.size > before.tracks.size)
+        assertEquals(before.tracks, after.take(before.tracks.size))
+        assertEquals(after.size, after.distinctBy { it.id }.size)
+    }
+
     @Test
     fun catalogToMutedPlayer() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")

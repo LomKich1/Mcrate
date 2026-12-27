@@ -159,14 +159,21 @@ impl OnlineCatalog {
         if query.trim().is_empty() {
             return Ok(SearchPageResult { tracks: vec![], next: None });
         }
-        let (songs, next) = match source.as_str() {
-            "soundcloud" => {
-                let offset = cursor.as_deref().unwrap_or("0").parse().map_err(|_| CatalogError::Unavailable)?;
-                self.runtime.block_on(self.soundcloud.search_page(query.trim(), offset))?
+        // Не задерживаем продолжение общей выдачи, если один из сервисов не отвечает.
+        let page = async {
+            match source.as_str() {
+                "soundcloud" => {
+                    let offset = cursor.as_deref().unwrap_or("0").parse().map_err(|_| ProviderError::Unsupported)?;
+                    self.soundcloud.search_page(query.trim(), offset).await
+                }
+                "youtube-music" => self.youtube.search_page(query.trim(), cursor.as_deref()).await,
+                _ => Err(ProviderError::Unsupported),
             }
-            "youtube-music" => self.runtime.block_on(self.youtube.search_page(query.trim(), cursor.as_deref()))?,
-            _ => return Err(CatalogError::Unavailable),
         };
+        let (songs, next) = self
+            .runtime
+            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(12), page).await })
+            .map_err(|_| CatalogError::Network)??;
         Ok(SearchPageResult {
             tracks: songs.iter().map(SongInfo::from).collect(),
             next: next.filter(|n| !n.is_empty() && Some(n) != cursor.as_ref()),

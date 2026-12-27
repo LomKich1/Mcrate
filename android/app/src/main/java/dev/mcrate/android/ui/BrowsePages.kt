@@ -1,204 +1,169 @@
 package dev.mcrate.android
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import uniffi.mcrate_ffi.CatalogException
 
 internal class PageActions(val add: () -> Unit, val theme: () -> Unit, val collection: (CollectionKind?) -> Unit)
 
-internal enum class CollectionKind(val title: String, val icon: ImageVector, val empty: String) {
-    Local("Локальные", Icons.Rounded.LibraryMusic, "Добавьте аудиофайлы с устройства"),
-    Likes("Любимые", Icons.Rounded.Favorite, "Нажмите на сердечко рядом с треком"),
-    History("Недавно слушали", Icons.Rounded.History, "Здесь появятся прослушанные треки");
+internal enum class CollectionKind(val title: String, val icon: ImageVector) {
+    Likes("Любимые", Icons.Rounded.Favorite), Lists("Плейлисты", Icons.AutoMirrored.Rounded.QueueMusic),
+    Albums("Альбомы", Icons.Rounded.Album), Artists("Исполнители", Icons.Rounded.Person),
+    History("Недавно слушали", Icons.Rounded.History), Downloads("Скачанные", Icons.Rounded.DownloadDone),
+    Local("Локальные", Icons.Rounded.FolderOpen), Queue("Очередь", Icons.AutoMirrored.Rounded.PlaylistPlay);
 
-    fun songs(library: LibraryState) = when (this) {
-        Local -> library.tracks
-        Likes -> library.likes
-        History -> library.history
+    fun groups(data: LibraryState) = when (this) {
+        Lists -> data.playlists
+        Albums -> data.albums
+        Artists -> data.artists
+        else -> null
+    }
+    fun songs(data: LibraryState, queue: List<Song>) = when (this) {
+        Likes -> data.likes
+        History -> data.history
+        Downloads -> data.downloaded
+        Local -> data.tracks
+        Queue -> queue
+        else -> emptyList()
     }
 }
+
+internal data class Detail(val kind: CollectionKind, val mix: Mix)
+internal val LocalDetail = staticCompositionLocalOf<(Detail?) -> Unit> { {} }
 
 @Composable
 internal fun CollectionPage(
-    music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind?,
+    music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions, category: CollectionKind?, detail: Detail?,
 ) {
-    if (category == null) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
+    val data = music.library
+    val timeline by music.app.playlists.collectAsState()
+    val queue = timeline?.songs.orEmpty()
+    when {
+        category == null -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
             item { PageHeader("Коллекция", actions) }
             item {
-                val colors = MaterialTheme.colorScheme
-                Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = Metrics.gap)
-                    .pressAction(action = actions.add).background(colors.primaryContainer).padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.LibraryAdd, null, tint = colors.onPrimaryContainer)
-                    Text("Добавить музыку", Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleMedium,
-                        color = colors.onPrimaryContainer, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                val rows = CollectionKind.entries.map { kind ->
+                    val amount = kind.groups(data)?.size ?: kind.songs(data, queue).size
+                    Setting(kind.icon, kind.title, amount.toString()) { actions.collection(kind) }
                 }
-            }
-            items(listOf(CollectionKind.Likes, CollectionKind.Local, CollectionKind.History)) { kind ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gap).pressAction { actions.collection(kind) }
-                    .heightIn(min = 60.dp).padding(horizontal = Metrics.gap), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(kind.icon, null)
-                    Text(kind.title, Modifier.padding(horizontal = 16.dp).weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Text(kind.songs(music.library).size.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SettingsGroup("Медиатека", *rows.take(4).toTypedArray())
+                    SettingsGroup("Моя музыка", *rows.drop(4).toTypedArray())
                 }
-            }
-            if (music.library.history.isNotEmpty()) item {
-                AlbumShelf(music.library.history.distinctBy { it.id }.take(12), music)
             }
         }
-        return
-    }
-    val tracks = category.songs(music.library)
-    LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), contentPadding = padding) {
-        item { PageHeader(category.title, actions, back = { actions.collection(null) }) }
-        if (tracks.isEmpty()) item {
-            EmptyState(category.icon, category.empty) {
-                if (category == CollectionKind.Local) Button(onClick = actions.add) { Text("Добавить музыку") }
+        detail != null -> key(detail) { DetailPage(music, detail, actions, padding) }
+        else -> key(category) {
+            val groups = category.groups(data)
+            val open = LocalDetail.current
+            var create by remember { mutableStateOf(false) }
+            if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+                item { PageHeader(category.title, actions, back = { actions.collection(null) }) }
+                if (category == CollectionKind.Local) item { LibraryAction("Выбрать аудиофайлы", actions.add) }
+                if (category == CollectionKind.Lists) item { LibraryAction("Создать плейлист") { create = true } }
+                if (groups != null) {
+                    itemsIndexed(groups) { i, group -> GroupCard(group, i, groups.size) { open(Detail(category, group)) } }
+                    if (groups.isEmpty()) item { EmptyLibrary(category) }
+                } else {
+                    val songs = category.songs(data, queue)
+                    if (songs.isEmpty()) item { EmptyLibrary(category) }
+                    else trackList(music, songs, category.name)
+                }
             }
-        } else {
-            item { CountText("Треков: ${tracks.size}") }
-            trackList(music, tracks, category.name)
         }
     }
 }
 
-private val providers = listOf("soundcloud", "youtube")
+@Composable
+private fun LibraryAction(label: String, action: () -> Unit) {
+    FilledTonalButton(onClick = action, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
+        Text(label)
+    }
+}
 
 @Composable
-internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues, actions: PageActions) {
-    val state by music.app.search.collectAsState()
-    var query by rememberSaveable { mutableStateOf(state.query) }
-    var source by rememberSaveable { mutableStateOf(state.source.takeIf { it in providers } ?: providers.first()) }
-    val focus = LocalFocusManager.current
-    fun request(text: String, typing: Boolean) {
-        query = text
-        if (!typing) focus.clearFocus()
-        list.requestScrollToItem(0)
-        music.app.searchTracks(text, source, typing)
+private fun EmptyLibrary(category: CollectionKind) {
+    val text = when (category) {
+        CollectionKind.Local -> "Добавьте аудиофайлы с устройства"
+        CollectionKind.Albums -> "Здесь появятся альбомы из метаданных треков"
+        CollectionKind.Artists -> "Здесь появятся исполнители из медиатеки"
+        CollectionKind.Lists -> "Добавить трек в плейлист можно через меню ⋯"
+        CollectionKind.Downloads -> "Выберите «Скачать» в меню трека"
+        CollectionKind.Likes -> "Отметьте понравившийся трек в меню ⋯"
+        else -> "Запустите трек, чтобы он появился здесь"
     }
-    fun submit() {
-        focus.clearFocus()
-        if (state.error != null || state.query != query.trim() || state.source != source) request(query, false)
+    Text(text, Modifier.padding(Metrics.gutter), color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) {
+    val top = if (index == 0) 22.dp else 4.dp
+    val bottom = if (index == count - 1) 22.dp else 4.dp
+    Card(onClick = open, shape = androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Cover(mix.songs.firstOrNull()?.cover, Modifier.size(Metrics.artwork))
+            SongLabel(mix.title, "Треков: ${mix.songs.size}", Modifier.weight(1f))
+            Icon(Icons.Rounded.ChevronRight, null)
+        }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
-        item { PageHeader("Поиск", actions) }
-        item { SearchBox(query, { request(it, true) }, ::submit) }
+}
+
+@Composable
+private fun DetailPage(music: Music, detail: Detail, actions: PageActions, padding: PaddingValues) {
+    val back = LocalDetail.current
+    val id = detail.mix.id
+    val mix = music.library.playlists.firstOrNull { id != null && it.id == id } ?: detail.mix
+    val artistId = if (detail.kind == CollectionKind.Artists) mix.songs.firstOrNull { it.source == "soundcloud" }?.artistId else null
+    var editing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var extra by remember { mutableStateOf(emptyList<Song>()) }
+    var busy by remember { mutableStateOf(artistId != null) }
+    LaunchedEffect(artistId) {
+        if (artistId != null) try { extra = music.app.artistTracks(artistId) }
+        catch (_: CatalogException) { music.app.report("Не удалось получить треки автора из SoundCloud") }
+        finally { busy = false }
+    }
+    if (editing && id != null) PlaylistName(mix.title, { editing = false }) { music.app.renamePlaylist(id, it) }
+    if (deleting && id != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Удалить «${mix.title}»?") },
+        text = { Text("Сами треки останутся в медиатеке.") },
+        confirmButton = { TextButton(onClick = { music.app.deletePlaylist(id); back(null) }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } })
+    val tracks = remember(mix, extra) { (mix.songs + extra).distinctBy { it.id } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+        item { PageHeader(detail.kind.title, actions, back = { back(null) }) }
         item {
-            ChoiceBar(providers, source, ::sourceName) { provider ->
-                if (source != provider) {
-                    source = provider
-                    request(query, false)
+            Row(Modifier.fillMaxWidth().padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+                Cover(tracks.firstOrNull()?.cover, Modifier.size(96.dp), if (artistId != null) 48.dp else 18.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(mix.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (detail.kind == CollectionKind.Albums) Text(tracks.firstOrNull()?.artist.orEmpty())
+                    if (tracks.isNotEmpty()) Button(onClick = { music.app.playList(tracks, 0) }) { Text("Слушать") }
                 }
             }
         }
-        when {
-            query.isBlank() || query.trim() != state.query || source != state.source -> item {
-                EmptyState(Icons.Rounded.Headphones, "Найдите трек или исполнителя в ${sourceName(source)}")
-            }
-            state.loading -> item {
-                Box(Modifier.fillMaxWidth().padding(Metrics.cardRadius), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
-            state.error != null -> item {
-                EmptyState(Icons.Rounded.CloudOff, state.error ?: "Не удалось выполнить поиск") {
-                    FilledTonalButton(onClick = ::submit) { Text("Повторить") }
-                }
-            }
-            state.tracks.isEmpty() -> item { EmptyState(Icons.Rounded.Search, "Ничего не найдено. Измените запрос") }
-            else -> {
-                if (state.suggestions.isNotEmpty()) item {
-                    LazyRow(Modifier.shelfInput(), contentPadding = PaddingValues(horizontal = Metrics.gutter),
-                        horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
-                        items(state.suggestions) { text ->
-                            SuggestionChip(onClick = { request(text, false) }, shape = CircleShape,
-                                label = { Text(text, maxLines = 1) })
-                        }
-                    }
-                }
-                item { CountText("Найдено: ${state.tracks.size}") }
-                trackList(music, state.tracks, source)
+        if (id != null) item {
+            Row(Modifier.padding(horizontal = 16.dp)) {
+                TextButton(onClick = { editing = true }) { Text("Переименовать") }
+                TextButton(onClick = { deleting = true }) { Text("Удалить") }
             }
         }
-    }
-}
-
-@Composable
-private fun SearchBox(query: String, change: (String) -> Unit, submit: () -> Unit) {
-    TextField(value = query, onValueChange = change, singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(bottom = Metrics.gap),
-        shape = CircleShape,
-        placeholder = { Text("Трек или исполнитель", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { PlainAction("Найти", submit, enabled = query.isNotBlank()) { Icon(Icons.Rounded.Search, null) } },
-        trailingIcon = {
-            if (query.isNotEmpty()) PlainAction("Очистить", { change("") }) { Icon(Icons.Rounded.Clear, null) }
-        },
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { submit() }),
-        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
-}
-
-@Composable
-private fun <T> ChoiceBar(options: List<T>, selected: T, label: (T) -> String, select: (T) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        options.forEachIndexed { index, option ->
-            val active = option == selected
-            val fill by animateColorAsState(if (active) colors.primary else colors.surfaceContainerHigh, label = "Выбор")
-            val left = if (index == 0 || active) Metrics.cardRadius else Metrics.inset
-            val right = if (index == options.lastIndex || active) Metrics.cardRadius else Metrics.inset
-            Box(Modifier.weight(1f).heightIn(min = Metrics.touch).clip(RoundedCornerShape(left, right, right, left))
-                .background(fill).selectable(active, role = Role.Tab) { select(option) }, Alignment.Center) {
-                Text(label(option), color = if (active) colors.onPrimary else colors.onSurface,
-                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CountText(text: String) {
-    Text(text, Modifier.padding(horizontal = Metrics.gutter, vertical = Metrics.gap),
-        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
-}
-
-@Composable
-private fun EmptyState(icon: ImageVector, hint: String, action: @Composable () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter, vertical = Metrics.touch),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-        Icon(icon, null, Modifier.size(Metrics.artwork), tint = MaterialTheme.colorScheme.primary)
-        Text(hint, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        action()
+        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (tracks.isEmpty()) item { EmptyLibrary(detail.kind) }
+        trackList(music, tracks, detail.kind.name, id)
     }
 }

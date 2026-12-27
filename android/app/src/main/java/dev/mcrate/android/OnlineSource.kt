@@ -3,7 +3,6 @@ package dev.mcrate.android
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.source.CompositeMediaSource
@@ -24,7 +23,7 @@ internal class StreamFailure(val reason: String) : IOException(reason)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class OnlineSource(
     private val item: MediaItem,
-    private val factory: MediaSource.Factory,
+    private val cache: PlaybackCache,
     private val resolve: (String) -> AudioLocation,
 ) : CompositeMediaSource<Unit>() {
     private var request: Job? = null
@@ -38,10 +37,7 @@ internal class OnlineSource(
         val playback = Handler(checkNotNull(Looper.myLooper())).asCoroutineDispatcher()
         request = CoroutineScope(playback).launch {
             try {
-                val stream = withContext(Dispatchers.IO) { resolve(item.mediaId) }
-                val resolved = item.buildUpon().setUri(stream.url)
-                    .setMimeType(if (stream.hls) MimeTypes.APPLICATION_M3U8 else null).build()
-                val source = factory.createMediaSource(resolved)
+                val source = withContext(Dispatchers.IO) { cache.source(item, resolve) }
                 child = source
                 prepareChildSource(Unit, source)
             } catch (error: CatalogException) {

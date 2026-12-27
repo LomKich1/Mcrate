@@ -42,7 +42,7 @@ class AppearanceTest {
         back(); back()
         onNodeWithContentDescription("Поиск").performClick()
         onNodeWithText("Трек или исполнитель").assertIsDisplayed()
-        onNodeWithText("YouTube Music").performClick()
+        onNodeWithText("YouTube Music").assertDoesNotExist()
         onNodeWithTag("navbar").performTouchInput { swipe(center, centerRight - androidx.compose.ui.geometry.Offset(10f, 0f)) }
         onNodeWithText("Любимые").performClick()
         back()
