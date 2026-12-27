@@ -205,6 +205,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn catalog_provider_keys_roundtrip() {
+        for (kind, key) in [(ProviderKind::Deezer, "deezer"), (ProviderKind::Yandex, "yandex"), (ProviderKind::Vk, "vk")] {
+            let saved = encode_track(&track("42", kind));
+            assert_eq!(saved.split('\t').next(), Some(key));
+            assert_eq!(decode_track(&saved).unwrap().provider, kind);
+        }
+    }
+
+    #[test]
     fn special_characters_roundtrip() {
         let t = Track {
             id: "C:\\музыка\\a\tb.mp3".into(),
@@ -234,12 +243,18 @@ pub(crate) mod tests {
 
     #[test]
     fn cover_url_roundtrips_and_is_written_only_when_present() {
-        let mut t = track("sc1", ProviderKind::SoundCloud);
-        assert_eq!(encode_track(&t).split('\t').count(), 5, "без обложки строка прежняя, из пяти полей");
-        t.cover_url = Some("https://i1.sndcdn.com/artworks-x-t500x500.jpg?a=1\tb".into());
-        let line = encode_track(&t);
-        assert_eq!(line.split('\t').count(), 6);
-        assert_eq!(decode_track(&line).unwrap().cover_url, t.cover_url, "адрес с табуляцией должен пережить запись");
+        // У SoundCloud седьмое поле обязательно: там хранится происхождение имени исполнителя.
+        for kind in [ProviderKind::Deezer, ProviderKind::Yandex, ProviderKind::Vk, ProviderKind::SoundCloud] {
+            let mut t = track("1", kind);
+            let plain = encode_track(&t);
+            let has_meta = kind == ProviderKind::SoundCloud;
+            assert_eq!(plain.split('\t').count(), if has_meta { 7 } else { 5 });
+            assert_eq!(decode_track(&plain).unwrap().cover_url, None);
+            t.cover_url = Some("https://example.test/cover.jpg?a=1\tb".into());
+            let line = encode_track(&t);
+            assert_eq!(line.split('\t').count(), if has_meta { 7 } else { 6 });
+            assert_eq!(decode_track(&line).unwrap().cover_url, t.cover_url, "адрес с табуляцией должен пережить запись");
+        }
     }
 
     #[test]
@@ -313,7 +328,8 @@ pub(crate) mod tests {
 
     #[test]
     fn old_lines_read_with_empty_meta() {
-        for old in ["soundcloud\t247\t123456\tГруппа крови\tКино", "soundcloud\t247\t123456\tГруппа крови\tКино\thttps://x/a.jpg"] {
+        for old in ["soundcloud\t247\t123456\tГруппа крови\tКино", "soundcloud\t247\t123456\tГруппа крови\tКино\thttps://x/a.jpg"]
+        {
             let t = decode_track(old).unwrap();
             assert!(t.artist_refs.is_empty() && t.album.is_none() && t.genres.is_empty());
             assert!(t.artist_is_uploader, "старые SoundCloud-записи не содержат сведений о происхождении артиста");
@@ -326,7 +342,9 @@ pub(crate) mod tests {
         let line = encode_track(&t);
         let (head, meta) = line.rsplit_once('\t').unwrap();
         let sep = ARTIST_SEP;
-        let broken = format!("{head}\tзвёзды{sep}x\u{1e}будущее\u{1e}поле{sep}a\u{1e}нет-такого-сервиса\u{1e}1\u{1e}Имя{sep}a\u{1e}local{sep}{meta}");
+        let broken = format!(
+            "{head}\tзвёзды{sep}x\u{1e}будущее\u{1e}поле{sep}a\u{1e}нет-такого-сервиса\u{1e}1\u{1e}Имя{sep}a\u{1e}local{sep}{meta}"
+        );
         // `звёзды` и `x…` неизвестного вида; «a без имени» и «a с чужим сервисом» повреждены: остаются только записи из `meta`.
         let back = decode_track(&broken).unwrap();
         assert_eq!(back.artist_refs, t.artist_refs);

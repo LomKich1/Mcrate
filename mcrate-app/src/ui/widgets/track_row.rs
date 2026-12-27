@@ -213,7 +213,7 @@ fn track_row_body(
         press_content(ui, shift, |ui| paint_cells(ui, theme, rect, &extra, cells));
     }
     paint_row_text(ui, theme, rect, cover.right(), track, (&metrics, extra.title_right, is_current, shift, row_id));
-    paint_row_buttons(ui, theme, rect, track, (metrics.show_like, shift), (row_id, hover));
+    paint_row_buttons(ui, theme, rect, track, (metrics.like_x(rect.right()), shift), (row_id, hover));
 
     let area = segment_area.unwrap_or_else(|| LayerArea { rect: body, corner: theme.shape_radius(ShapeRole::Large).into() });
     ripple::press_sparkles(ui, theme, ripple_slot, &resp, area);
@@ -264,13 +264,13 @@ fn paint_row_cover(ui: &mut Ui, theme: &Theme, cover: Rect, track: &Track, show_
     }
 }
 
-/// Короткий код источника трека. Остальные коды добавляются вместе с провайдерами:
-/// Yandex -> "YM", VK -> "VK", Spotify -> "SP".
+/// Для Deezer показываем лимит превью, чтобы его не приняли за полную запись.
 fn provider_badge(provider: mcrate_core::ProviderKind) -> Option<&'static str> {
     match provider {
         mcrate_core::ProviderKind::SoundCloud => Some("SC"),
-        mcrate_core::ProviderKind::Yandex => None, // TODO: Some("YM") после подключения Yandex Music.
-        mcrate_core::ProviderKind::Vk => None,     // TODO: Some("VK") после подключения VK Music.
+        mcrate_core::ProviderKind::Deezer => Some("30с"),
+        mcrate_core::ProviderKind::Yandex => Some("YM"),
+        mcrate_core::ProviderKind::Vk => Some("VK"),
         mcrate_core::ProviderKind::Spotify => None, // TODO: Some("SP") после подключения Spotify.
         mcrate_core::ProviderKind::YoutubeMusic => Some("YT"),
         mcrate_core::ProviderKind::Local => Some("ПК"),
@@ -363,7 +363,7 @@ fn paint_row_duration(ui: &Ui, theme: &Theme, at: Pos2, track: &Track) {
     );
 }
 
-/// Кнопки у правого края строки: «три точки» (меню трека) и левее неё сердечко «Нравится» (`show_like`).
+/// Справа: сердечко «Нравится», длительность и «три точки».
 /// Нажатия только просят приложение что-то сделать (`track_menu::request_menu`, `request_like`),
 /// само действие выполняется там. `shift`: сдвиг содержимого при нажатии на строку, кнопки едут к центру строки вместе с остальным.
 /// Меню и пустое сердце видны, пока строка под курсором (`hover`: 0..1) или одна из кнопок в фокусе клавиатуры;
@@ -373,7 +373,7 @@ fn paint_row_buttons(
     theme: &Theme,
     rect: Rect,
     track: &Track,
-    (show_like, shift): (bool, PressShift),
+    (like_x, shift): (Option<f32>, PressShift),
     (row_id, hover): (Id, f32),
 ) {
     let focus_id = row_id.with("button_focus");
@@ -388,8 +388,8 @@ fn paint_row_buttons(
         request_menu(ui.ctx(), track, MenuAnchor::Button(more.rect), row_id);
     }
     let mut has_focus = more.has_focus();
-    if show_like {
-        let like_center = pos2(more_center.x - MORE_SIZE / 2.0 - LIKE_SIZE / 2.0, rect.center().y);
+    if let Some(x) = like_x {
+        let like_center = pos2(x, rect.center().y);
         let liked = is_liked(ui.ctx(), track);
         let like = place_in_row(ui, (like_center, LIKE_SIZE, shift), |ui| {
             ui.multiply_opacity(if liked { 1.0 } else { shown });

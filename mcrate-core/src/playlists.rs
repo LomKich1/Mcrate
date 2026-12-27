@@ -80,6 +80,8 @@ pub struct Playlists {
     ignored: Vec<(ProviderKind, String)>,
     /// Избранные плейлисты.
     favorites: HashSet<u64>,
+    /// Закрепление в медиатеке не меняет избранное.
+    pinned: HashSet<u64>,
     /// Куда сохранять; `None` = только в памяти.
     path: Option<PathBuf>,
 }
@@ -90,7 +92,8 @@ impl Playlists {
         let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let (items, next_id, ignored) = parse(&text);
         let favorites = text.lines().filter_map(|line| line.strip_prefix("favorite\t")?.parse().ok()).collect();
-        Self { items, next_id, ignored, favorites, path }
+        let pinned = text.lines().filter_map(|line| line.strip_prefix("pinned\t")?.parse().ok()).collect();
+        Self { items, next_id, ignored, favorites, pinned, path }
     }
 
     /// Все плейлисты в порядке создания.
@@ -100,6 +103,20 @@ impl Playlists {
 
     pub fn get(&self, id: u64) -> Option<&Playlist> {
         self.items.iter().find(|p| p.id == id)
+    }
+
+    pub fn is_pinned(&self, id: u64) -> bool {
+        self.pinned.contains(&id)
+    }
+
+    pub fn toggle_pin(&mut self, id: u64) {
+        if !self.pinned.remove(&id) {
+            if self.get(id).is_none() {
+                return;
+            }
+            self.pinned.insert(id);
+        }
+        self.save();
     }
 
     pub fn is_favorite(&self, id: u64) -> bool {
@@ -154,6 +171,8 @@ impl Playlists {
     /// иначе очередная сверка принесла бы его обратно.
     pub fn delete(&mut self, id: u64) -> bool {
         let Some(at) = self.items.iter().position(|p| p.id == id) else { return false };
+        self.pinned.remove(&id);
+        self.favorites.remove(&id);
         if let Some(link) = self.items.remove(at).remote
             && !self.is_ignored(link.provider, &link.remote_id)
         {
@@ -250,6 +269,9 @@ impl Playlists {
         save_or_log(&self.path, "плейлисты", &{
             let mut text = serialize(&self.items, self.next_id, &self.ignored);
             // Строки в конце: старые версии незнакомое пропускают.
+            for id in &self.pinned {
+                text.push_str(&format!("pinned\t{id}\n"));
+            }
             for id in self.favorites.iter().filter(|id| self.get(**id).is_some()) {
                 text.push_str(&format!("favorite\t{id}\n"));
             }
@@ -591,6 +613,26 @@ mod tests {
     #[test]
     fn no_file_means_no_playlists() {
         assert!(Playlists::open(Some(temp_file("playlists", "missing"))).list().is_empty());
+    }
+
+    #[test]
+    fn pin_follows_id_until_unpinned_or_deleted() {
+        let path = temp_file("playlists", "pin");
+        let mut lists = Playlists::open(Some(path.clone()));
+        let first = lists.create("a").unwrap();
+        let second = lists.create("a").unwrap();
+        lists.toggle_pin(first);
+        lists.rename(first, "b");
+        let mut lists = Playlists::open(Some(path.clone()));
+        assert!(lists.is_pinned(first));
+        assert!(!lists.is_pinned(second));
+        assert!(!lists.is_favorite(first));
+        lists.toggle_pin(first);
+        assert!(!lists.is_pinned(first));
+        lists.toggle_pin(first);
+        lists.delete(first);
+        assert!(!Playlists::open(Some(path.clone())).is_pinned(first));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

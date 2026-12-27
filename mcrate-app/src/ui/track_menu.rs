@@ -182,7 +182,11 @@ impl McrateApp {
     /// Выполняет запрошенный лайк и выкладывает актуальное множество лайков для строк. Раз за кадр, до отрисовки экранов.
     pub(crate) fn sync_row_state(&mut self, ctx: &Context) {
         // Щелчок по названию или автору в строке списка или на экране «Сейчас играет» (`widgets/track_links.rs`).
-        match crate::ui::widgets::take_link(ctx) {
+        let link = crate::ui::widgets::take_link(ctx);
+        if link.is_some() {
+            self.close_home_search();
+        }
+        match link {
             Some(crate::ui::widgets::LinkRequest::Artist(artist)) => self.open_artist(artist),
             Some(crate::ui::widgets::LinkRequest::Album(album)) => self.open_album(album),
             None => {}
@@ -232,7 +236,7 @@ impl McrateApp {
         }
         let Some(open) = &self.track_menu else { return };
         // Пока распадается одна строка, не запускаем второе удаление: это сохраняет стабильную геометрию виртуального списка.
-        let removal = if thanos::has_active_removal(ctx) {
+        let removal = if self.search_menu.visible || thanos::has_active_removal(ctx) {
             None
         } else {
             match self.view {
@@ -242,7 +246,7 @@ impl McrateApp {
                 _ => None,
             }
         };
-        let downloadable = open.track.provider != ProviderKind::Local && self.view != View::CollectionDownloaded;
+        let downloadable = open.track.provider != ProviderKind::Local && (self.search_menu.visible || self.view != View::CollectionDownloaded);
         let items = menu_items(downloadable, has_link(&open.track), removal);
         // В Liquid Glass рамка без заливки: под пунктами настоящее стекло.
         let glassy = theme.glass_active();

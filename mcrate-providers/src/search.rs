@@ -136,6 +136,23 @@ impl UnifiedSearch {
         self
     }
 
+    /// Замена сессии без перезапуска. Ответы старого запроса после смены аккаунта игнорируются.
+    pub fn set_remote(&mut self, kind: ProviderKind, provider: Option<Arc<dyn MusicProvider>>) {
+        let Some(source) = self.sources.iter_mut().find(|s| s.kind == kind) else { return };
+        source.backend = provider.map_or_else(
+            || Backend::Unavailable("Подключите сервис в разделе «Настройки → Интеграции → Доступ по OAuth».".into()),
+            Backend::Remote,
+        );
+        self.restart();
+        if !self.query.is_empty() {
+            self.start_remote();
+        }
+    }
+
+    pub fn remote_enabled(&self, kind: ProviderKind) -> bool {
+        self.sources.iter().any(|s| s.kind == kind && matches!(s.backend, Backend::Remote(_)))
+    }
+
     /// Сообщить текст поля поиска. Можно звать каждый кадр: тот же запрос ничего не меняет.
     /// Мгновенные источники отвечают сразу, сетевые начнут через `REMOTE_DELAY` (см. `poll`).
     pub fn set_query(&mut self, text: &str, now: Instant) {
@@ -573,6 +590,23 @@ mod tests {
         search.set_scope(SearchScope::All);
         wait_until(&mut search, |s| !s.is_busy());
         assert_eq!(sorted_ids(&search), ["l1", "l2", "s", "v"], "порядок ответов сетевых источников не задан");
+    }
+
+    #[test]
+    fn changing_catalog_session_updates_the_open_query_and_clears_old_results() {
+        let rt = runtime();
+        let kind = ProviderKind::Vk;
+        let mut search = UnifiedSearch::new(rt.handle().clone()).with_unavailable(kind, "no token".into());
+        search.set_scope(SearchScope::Only(kind));
+        search.submit("q");
+        assert!(!search.remote_enabled(kind));
+        search.set_remote(kind, Some(Arc::new(Fake::new(kind, &["first"]))));
+        assert!(search.remote_enabled(kind));
+        wait_until(&mut search, |s| !s.is_busy());
+        assert_eq!(ids(&search), ["first"]);
+        search.set_remote(kind, None);
+        assert!(search.results().is_empty());
+        assert!(matches!(status(&search, kind), SourceStatus::Unavailable(_)));
     }
 
     #[test]

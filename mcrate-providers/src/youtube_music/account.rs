@@ -13,7 +13,7 @@ use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
-use super::{WEB_REMIX_VERSION, YoutubeMusicProvider, is_video_id, parse_item};
+use super::{YoutubeMusicProvider, context_body, is_video_id, parse_item};
 
 /// Сайт, от имени которого подписываются запросы (входит в строку для SHA-1).
 const ORIGIN: &str = "https://music.youtube.com";
@@ -62,11 +62,6 @@ fn authorization_header(sapisid: &str, now_secs: u64) -> String {
 
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-/// Тело запроса к InnerTube с контекстом клиента сайта (дальше в него добавляют свои поля).
-fn context_body() -> Value {
-    json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": "ru" }, "user": {} } })
 }
 
 /// Токен продолжения кладём в адрес как есть, поэтому пропускаем только символы, которые в нём бывают.
@@ -234,7 +229,7 @@ impl YoutubeMusicProvider {
     async fn post_browse(&self, query: &str, body: &Value, auth: Option<&Auth>) -> ProviderResult<Value> {
         match auth {
             Some(auth) => self.post_auth("browse", query, body, auth).await,
-            None => self.post_json(&format!("{}/browse?prettyPrint=false{query}", self.music_api), body, None).await,
+            None => self.post_json(&format!("{}/browse?prettyPrint=false{query}", self.music_api), body).await,
         }
     }
 }
@@ -484,6 +479,34 @@ mod tests {
 
     fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
         request.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn player_uses_music_api_without_account_cookie_and_recovers_after_refusal() {
+        use mcrate_core::{MusicProvider, StreamSource};
+
+        let denied = json!({ "playabilityStatus": { "status": "UNPLAYABLE" } });
+        let playable = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "adaptiveFormats": [ { "mimeType": "audio/mp4", "url": "https://example.test/audio" } ] }
+        });
+        let (base, seen) = serve(vec![denied.to_string(), playable.to_string()]);
+        let p = provider_at(&base);
+        p.set_token(Some(COOKIE));
+        let mut track = Track { id: "aaaaaaaaaaa".into(), provider: ProviderKind::YoutubeMusic, ..Track::default() };
+        assert!(matches!(p.get_stream(&track).await, Err(ProviderError::UnexpectedResponse(_))));
+        track.id = "bbbbbbbbbbb".into();
+        assert!(matches!(p.get_stream(&track).await, Ok(StreamSource::DirectUrl(url)) if url == "https://example.test/audio"));
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert!(request.starts_with("POST /player?"));
+            assert_eq!((header(request, "cookie"), header(request, "authorization")), (None, None));
+            let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["context"]["client"]["clientName"], "WEB_REMIX");
+            assert!(body.get("contentCheckOk").is_none() && body.get("racyCheckOk").is_none());
+        }
+        assert!(requests[1].contains("\"videoId\":\"bbbbbbbbbbb\""));
     }
 
     #[tokio::test]

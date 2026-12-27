@@ -147,6 +147,8 @@ impl HomeVisual {
 #[serde(default)]
 pub struct GraphicsSettings {
     pub design: Design,
+    /// Пользовательский шрифт для обоих дизайнов; при общем сбросе возвращается шрифт темы.
+    pub(crate) custom_font: Option<crate::fonts::CustomFont>,
     /// Выбранная цветовая тема.
     pub theme: ThemePreset,
     /// Только для темы «Свой цвет»: тёмная (true) или светлая (false) схема.
@@ -168,6 +170,8 @@ pub struct GraphicsSettings {
     pub window_backdrop: WindowBackdrop,
     /// Своя картинка фона; `None`: обычный фон темы.
     pub background: Option<crate::app_background::BackgroundStyle>,
+    /// Размывать края контента поверх фотографии в Material 3. Не меняет саму фотографию.
+    pub photo_edge_blur: bool,
     /// Фон центральной панели (см. `PaneFill`).
     pub pane_fill: PaneFill,
 }
@@ -176,6 +180,7 @@ impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
             design: Design::LiquidGlass,
+            custom_font: None,
             theme: ThemePreset::Dark,
             dark: true,
             accent: [0x4F, 0x7C, 0xFF],
@@ -187,6 +192,7 @@ impl Default for GraphicsSettings {
             home_visual: HomeVisual::Wave,
             window_backdrop: WindowBackdrop::Off,
             background: None,
+            photo_edge_blur: true,
             pane_fill: PaneFill::Solid,
         }
     }
@@ -229,16 +235,6 @@ impl Language {
     }
 }
 
-/// Качество потока при воспроизведении. Пока только настройка: движок (`PlaybackEngine`)
-/// выбор не читает, а UI по правилам дорожки B в `mcrate-audio` ничего не меняет.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum StreamQuality {
-    Low,
-    Medium,
-    High,
-    Lossless,
-}
-
 /// Размер текста: на самом деле масштаб всего интерфейса (размеры шрифтов зашиты в десятках
 /// мест, поэтому меняем `zoom_factor` окна, а не шрифты по отдельности).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -269,43 +265,18 @@ impl TextSize {
     }
 }
 
-/// Качество рисования волны. Пока только настройка: волна (`ui/wave.rs`) её не читает.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WaveQuality {
-    Low,
-    Medium,
-    High,
-}
-
-impl WaveQuality {
-    pub const ALL: [WaveQuality; 3] = [Self::Low, Self::Medium, Self::High];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Low => "Низкое",
-            Self::Medium => "Среднее",
-            Self::High => "Высокое",
-        }
-    }
-}
-
 /// Варианты кроссфейда в секундах (0 = выключен). Порядок совпадает с чипами на экране.
 pub const CROSSFADE_OPTIONS: [u8; 5] = [0, 1, 3, 5, 10];
 
 /// Общие пользовательские настройки (не оформление). Хранятся отдельно от `GraphicsSettings`:
 /// их изменение не должно пересобирать тему и палитру каждый раз.
 /// `#[serde(default)]`: поле, которого нет в старом файле, получает значение по умолчанию.
-/// Приватность пока только сохраняется. Из настроек воспроизведения движок читает нормализацию
-/// громкости, кроссфейд и бесшовность (см. `playback_settings`); остальное пока только хранится.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Preferences {
     pub language: Language,
     /// Показывать всплывающие сообщения (toast) внутри приложения.
     pub notifications: bool,
-    /// Скачивать обновления автоматически (пока только переключатель: механизма обновлений нет).
-    pub auto_update: bool,
-    pub stream_quality: StreamQuality,
     // ---- воспроизведение ----
     /// Длина кроссфейда в секундах (одно из `CROSSFADE_OPTIONS`).
     pub crossfade_secs: u8,
@@ -313,16 +284,9 @@ pub struct Preferences {
     pub normalize_volume: bool,
     pub autoplay: bool,
     pub background_play: bool,
-    // ---- приватность ----
-    pub public_profile: bool,
-    pub show_listening: bool,
-    pub share_stats: bool,
-    pub personal_recs: bool,
-    pub disable_analytics: bool,
     // ---- персонализация ----
     pub text_size: TextSize,
     pub cover_morph: bool,
-    pub wave_quality: WaveQuality,
     // ---- раскладка окна ----
     /// Ширина левой рейки вместе с отступами, выбранная перетаскиванием; `None`: по размеру окна (`window_layout::rail_target`).
     pub rail_width: Option<f32>,
@@ -339,21 +303,13 @@ impl Default for Preferences {
         Self {
             language: Language::Russian,
             notifications: true,
-            auto_update: true,
-            stream_quality: StreamQuality::High,
             crossfade_secs: 3,
             gapless: true,
             normalize_volume: true,
             autoplay: false,
             background_play: true,
-            public_profile: true,
-            show_listening: false,
-            share_stats: true,
-            personal_recs: true,
-            disable_analytics: false,
             text_size: TextSize::Medium,
             cover_morph: true,
-            wave_quality: WaveQuality::High,
             rail_width: None,
             side_panel_width: None,
             volume: mcrate_audio::DEFAULT_VOLUME,

@@ -46,7 +46,7 @@ const INDEX_RIGHT: f32 = 26.0;
 /// Диаметр кнопки «три точки» (меню действий трека) и её отступ от правого края строки.
 pub(super) const MORE_SIZE: f32 = 36.0;
 pub(super) const MORE_INSET_RIGHT: f32 = 6.0;
-/// Диаметр сердечка «Нравится» слева от кнопки «три точки».
+/// Диаметр сердечка «Нравится» перед длительностью.
 pub(super) const LIKE_SIZE: f32 = 36.0;
 /// Уже этого ширина строки сердечка нет: название осталось бы без места (кнопка «Нравится» есть и в меню трёх точек).
 const LIKE_MIN_ROW_WIDTH: f32 = 360.0;
@@ -60,8 +60,6 @@ pub(super) struct RowMetrics {
     pub show_index: bool,
     pub cover_size: f32,
     pub show_like: bool,
-    /// Сколько места справа занято кнопками (длительность стоит левее них).
-    pub buttons_slot: f32,
 }
 
 impl RowMetrics {
@@ -69,13 +67,7 @@ impl RowMetrics {
         // На узкой панели убираем номер и уменьшаем обложку, чтобы название и длительность не конкурировали за место.
         let compact = !glass && row_width < 520.0;
         let show_like = row_width >= LIKE_MIN_ROW_WIDTH;
-        Self {
-            compact,
-            show_index: glass || row_width >= 460.0,
-            cover_size: if glass || compact { 40.0 } else { 48.0 },
-            show_like,
-            buttons_slot: BUTTONS_SLOT + if show_like { LIKE_SIZE } else { 0.0 },
-        }
+        Self { compact, show_index: glass || row_width >= 460.0, cover_size: if glass || compact { 40.0 } else { 48.0 }, show_like }
     }
 
     /// Левый край обложки от левого края строки.
@@ -90,12 +82,17 @@ impl RowMetrics {
 
     /// Правый край текста длительности.
     pub(super) fn duration_x(&self, row_right: f32) -> f32 {
-        row_right - self.buttons_slot - if self.compact { 6.0 } else { 10.0 }
+        row_right - BUTTONS_SLOT - if self.compact { 6.0 } else { 10.0 }
     }
 
     /// Правая граница, до которой дотягиваются название и дополнительные колонки.
     pub(super) fn content_right(&self, row_right: f32) -> f32 {
-        self.duration_x(row_right) - if self.compact { 44.0 } else { 56.0 }
+        let time_width = if self.compact { 44.0 } else { 56.0 };
+        self.duration_x(row_right) - time_width - if self.show_like { LIKE_SIZE } else { 0.0 }
+    }
+
+    pub(super) fn like_x(&self, row_right: f32) -> Option<f32> {
+        self.show_like.then(|| self.content_right(row_right) + LIKE_SIZE * 0.5)
     }
 }
 
@@ -198,6 +195,21 @@ mod tests {
 
     fn row(width: f32) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 72.0))
+    }
+
+    #[test]
+    fn like_precedes_time_without_shifting_the_clock_column() {
+        for glass in [true, false] {
+            let narrow = RowMetrics::new(359.0, glass);
+            assert!(narrow.like_x(359.0).is_none());
+            for w in [360.0, 480.0, 800.0, 1400.0] {
+                let m = RowMetrics::new(w, glass);
+                let x = m.like_x(w).unwrap();
+                assert_eq!(x - LIKE_SIZE / 2.0, m.content_right(w));
+                assert!(x + LIKE_SIZE / 2.0 + 44.0 <= m.duration_x(w));
+                assert!(m.duration_x(w) < w - MORE_SIZE - MORE_INSET_RIGHT);
+            }
+        }
     }
 
     #[test]

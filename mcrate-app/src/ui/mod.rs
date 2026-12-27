@@ -35,12 +35,14 @@ pub(crate) mod playlists;
 pub(crate) mod ripple;
 pub(crate) mod rounded_clip;
 pub(crate) mod scroll_visits;
+mod search_filters;
+pub(crate) mod search_menu;
+mod search_source;
 mod search_overlay;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
-pub(crate) mod side_extra; // блоки «Сведения» и «Далее в очереди» правой панели
+pub(crate) mod side_extra; // очередь и подписки правой панели
 mod lyrics_scroll; // анимированный синхронный текст
-mod side_lyrics; // текст трека в карточке правой панели
 pub(crate) mod side_panel;
 pub(crate) mod thanos;
 pub(crate) mod toast;

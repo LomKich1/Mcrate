@@ -84,10 +84,10 @@ fn photo_mapping(rect: Rect, texture: &TextureHandle, style: &BackgroundStyle) -
     (Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)), tint)
 }
 
-pub(crate) fn fade_photo_edges(ui: &egui::Ui, pane: Rect, window: Rect, style: &BackgroundStyle) {
+pub(crate) fn fade_photo_edges(ui: &egui::Ui, pane: Rect, window: Rect, style: &BackgroundStyle, fade_sides: bool) {
     if let Some(texture) = ui.ctx().data(|d| d.get_temp::<TextureHandle>(published_id())) {
         let (uv, tint) = photo_mapping(window, &texture, style);
-        crate::ui::components::fade_to_wallpaper(ui, pane, window, Some((texture.id(), uv)), tint);
+        crate::ui::components::fade_to_wallpaper(ui, pane, window, Some((texture.id(), uv)), tint, fade_sides);
     }
 }
 

@@ -43,6 +43,7 @@ impl McrateApp {
         ctx.data_mut(|d| d.insert_temp(pending_id, false));
         if choice == DialogChoice::Confirm {
             self.reset_all();
+            super::profile::forget_profile_banner(ctx);
             ctx.request_repaint(); // движок исполняет сброс в своём потоке: через кадр покажем итог
         }
     }

@@ -1,10 +1,8 @@
-//! Разделы меню настроек: «Общее» (язык, уведомления, сброс), «Производительность», «Интеграции»,
-//! «Хранилище и кеш», «Аккаунт» (сессии, подписка, семья и AI-память: им нужен сервер, а проект «только клиент»,
-//! поэтому это только место под них) и «О приложении» вместе с «Поддержкой». Раздел «Профиль» в `profile.rs`.
+//! Общие настройки, окно, интеграции, хранилище и сведения о приложении.
 
 use egui::Ui;
-use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
+use mcrate_core::{ProviderKind, secrets::TokenStore};
 
 use super::controls::{Chip, Choice, Row, Trailing, group_label, hint_text, settings_group};
 use crate::account::{AccountState, Service};
@@ -38,26 +36,6 @@ fn account_value(state: &AccountState) -> String {
     }
 }
 
-/// Заголовок, пояснение и подсказка поля окна входа: у каждого сервиса свой способ взять токен.
-fn token_dialog_texts(service: Service) -> (String, &'static str, &'static str) {
-    let title = format!("Вход в {}", service.name());
-    match service {
-        Service::SoundCloud => (
-            title,
-            "Войдите в аккаунт на soundcloud.com, откройте инструменты разработчика браузера (F12), вкладку \
-             «Application» (в Firefox «Storage»), раздел Cookies. Скопируйте значение oauth_token и вставьте его сюда.",
-            "Значение oauth_token",
-        ),
-        Service::YoutubeMusic => (
-            title,
-            "Войдите в аккаунт на music.youtube.com, откройте инструменты разработчика (F12), вкладку «Network» и обновите страницу. \
-             Выберите любой запрос к music.youtube.com (например, browse), найдите в Request Headers строку Cookie и скопируйте её \
-             значение целиком (в нём должен быть SAPISID). Вставьте его сюда. Это доступ к аккаунту Google: никому его не показывайте.",
-            "Значение заголовка Cookie",
-        ),
-    }
-}
-
 /// Какое окно аккаунта сервиса открыто (хранится в памяти egui).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AccountDialog {
@@ -68,35 +46,86 @@ enum AccountDialog {
     SignOut,
 }
 
-/// Какая строка-«скоро» показана в разделе «Аккаунт».
-#[derive(Clone, Copy)]
-pub(super) enum SoonKind {
-    AiMemory,
-    Sessions,
-    Subscription,
-    Family,
-}
-
-impl SoonKind {
-    /// Разделы в том порядке, в каком они стоят в «Аккаунте».
-    pub(super) const ALL: [SoonKind; 4] = [Self::AiMemory, Self::Sessions, Self::Subscription, Self::Family];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::AiMemory => "Музыкальная AI-память",
-            Self::Sessions => "Сессии",
-            Self::Subscription => "Подписка",
-            Self::Family => "Управление семьёй",
+/// Ключи каталогов загружаются провайдерами при старте. В состоянии интерфейса храним
+/// только текст ещё не подтверждённого ввода, а не прочитанные из хранилища секреты.
+fn catalog_account(ui: &mut Ui, theme: &Theme, ctl: &mut crate::controller::Controller, kind: ProviderKind, name: &str, key: &'static str) {
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::unique(key);
+    let error = ctx.data(|d| d.get_temp::<String>(id.with("error")));
+    let mut mode = ctx.data(|d| d.get_temp::<AccountDialog>(id)).unwrap_or(AccountDialog::Closed);
+    let status = if ctl.find.remote_enabled(kind) { "Токен сохранён" } else { "Настроить" };
+    let (subtitle, instructions) = match kind {
+        ProviderKind::Yandex => (
+            "Нужен токен с доступом к Яндекс Музыке",
+            "Введите значение access_token для Яндекс Музыки без префикса OAuth. Токен только для профиля Яндекс ID не даёт доступа к музыке.\n\nMcrate проверит доступ при поиске. Воспроизведение возможно, если сервис вернёт прямую ссылку на аудио.",
+        ),
+        ProviderKind::Vk => (
+            "Нужен доступ к аудиозаписям VK",
+            "Введите пользовательский access_token VK без префикса Bearer. Ключ сообщества или приложения не подходит.\n\nДля поиска и воспроизведения нужны права на audio.search и audio.getById. Даже с действующим токеном VK может ограничить эти методы.",
+        ),
+        _ => return,
+    };
+    let rows = vec![Row::new(mi::ICON_MUSIC_NOTE, name, Trailing::Value(status.into())).with_subtitle(subtitle)];
+    if settings_group(ui, theme, key, rows).is_some() {
+        match TokenStore::new().load(kind) {
+            Ok(Some(_)) => mode = AccountDialog::SignOut,
+            Ok(None) => mode = AccountDialog::Token,
+            Err(_) => {
+                ctx.data_mut(|d| d.insert_temp(id.with("error"), "Не удалось открыть хранилище учётных данных".to_string()));
+            }
         }
     }
-
-    fn icon(self) -> MaterialIcon {
-        match self {
-            Self::AiMemory => mi::ICON_AUTO_AWESOME,
-            Self::Sessions => mi::ICON_SHIELD,
-            Self::Subscription => mi::ICON_WORKSPACE_PREMIUM,
-            Self::Family => mi::ICON_GROUP,
-        }
+    if let Some(message) = &error {
+        error_banner(ui, theme, message);
+    }
+    if mode == AccountDialog::Closed {
+        return;
+    }
+    let mut text = ctx.data(|d| d.get_temp::<String>(id.with("input"))).unwrap_or_default();
+    let remove = mode == AccountDialog::SignOut;
+    let choice = if remove {
+        confirm_dialog(
+            &ctx,
+            theme,
+            &ConfirmDialog {
+                key,
+                title: &format!("Отключить {name}?"),
+                text: "Токен будет удалён из системного хранилища, а сервис отключится от поиска.",
+                confirm_label: "Отключить",
+            },
+        )
+    } else {
+        token_dialog(
+            &ctx,
+            theme,
+            &TokenDialog {
+                key,
+                title: name,
+                instructions,
+                hint: "Только значение access_token",
+                error: error.as_deref(),
+                busy: false,
+                confirm_label: "Сохранить",
+            },
+            &mut text,
+        )
+    };
+    if let Some(choice) = choice {
+        let result = if choice == DialogChoice::Cancel { Ok(()) } else { ctl.set_catalog_token(kind, (!remove).then(|| text.trim())) };
+        ctx.data_mut(|d| {
+            d.remove::<String>(id.with("error"));
+            if let Err(error) = result {
+                d.insert_temp(id.with("error"), error);
+            } else {
+                d.remove::<String>(id.with("input"));
+                d.remove::<AccountDialog>(id);
+            }
+        });
+    } else {
+        ctx.data_mut(|d| {
+            d.insert_temp(id, mode);
+            d.insert_temp(id.with("input"), text);
+        });
     }
 }
 
@@ -114,7 +143,7 @@ fn format_size(bytes: u64) -> String {
 }
 
 impl McrateApp {
-    /// «Общее»: язык, уведомления, обновления и полный сброс.
+    /// Язык, уведомления и полный сброс.
     pub(super) fn settings_general_content(&mut self, ui: &mut Ui, theme: &Theme) {
         group_label(ui, theme, "Язык интерфейса");
         let langs = [Language::Russian, Language::English];
@@ -123,11 +152,11 @@ impl McrateApp {
         settings_group(ui, theme, "language", vec![Row::plain("", Trailing::Choice(Choice { chips, selected: &mut idx, stretch: true }))]);
         self.prefs.language = langs[idx];
 
-        group_label(ui, theme, "Уведомления и обновления");
-        let rows = vec![
-            Row::new(mi::ICON_NOTIFICATIONS, "Уведомления", Trailing::Switch(&mut self.prefs.notifications)),
-            Row::new(mi::ICON_DOWNLOAD, "Автоматически скачивать обновления", Trailing::Switch(&mut self.prefs.auto_update)),
-        ];
+        ui.add_space(16.0);
+        let mut rows = vec![Row::new(mi::ICON_NOTIFICATIONS, "Уведомления", Trailing::Switch(&mut self.prefs.notifications))];
+        if crate::tray::SUPPORTED {
+            rows.push(Row::new(mi::ICON_WINDOW, "Сворачивать в трей при закрытии", Trailing::Switch(&mut self.prefs.background_play)));
+        }
         settings_group(ui, theme, "general_switches", rows);
 
         ui.add_space(24.0);
@@ -135,7 +164,7 @@ impl McrateApp {
         self.reset_all_row(ui, theme, reset_kind);
     }
 
-    /// «Производительность»: материал окна, качество стекла, графический API.
+    /// Материал окна и фон панелей.
     pub(super) fn settings_performance_content(&mut self, ui: &mut Ui, theme: &Theme) {
         let app = self;
         group_label(ui, theme, "Окно");
@@ -182,10 +211,14 @@ impl McrateApp {
         let client_id_value = (if app.ctl.soundcloud_has_own_client_id() { "Свой" } else { "Авто" }).to_string();
         let rows = vec![
             Row::new(mi::ICON_FOLDER, "Свои файлы", Trailing::Label("Доступно".into())),
-            Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value)),
-            Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value)),
-            // Строка последняя: номера строк выше (1 и 2) не сдвигаются.
-            Row::new(mi::ICON_LOCK, "Ключ SoundCloud (client_id)", Trailing::Value(client_id_value)),
+            Row::new(mi::ICON_CLOUD, "SoundCloud", Trailing::Value(soundcloud_value))
+                .with_subtitle("Лайки, подписки и плейлисты по токену аккаунта"),
+            Row::new(mi::ICON_PLAY_CIRCLE, "YouTube Music", Trailing::Value(youtube_value))
+                .with_subtitle("Лайки и плейлисты через веб-сеанс. Поиск без входа"),
+            Row::new(mi::ICON_LOCK, "SoundCloud · client_id", Trailing::Value(client_id_value))
+                .with_subtitle("Идентификатор приложения, не вход в аккаунт"),
+            Row::new(mi::ICON_MUSIC_NOTE, "Deezer", Trailing::Label("Без входа".into()))
+                .with_subtitle("Поиск и доступные фрагменты до 30 секунд"),
         ];
         let clicked = settings_group(ui, theme, "integrations", rows);
         // Какое окно открыть, решаем в момент нажатия: после входа окно ввода само закроется, а не превратится в окно выхода.
@@ -206,6 +239,14 @@ impl McrateApp {
                 error_banner(ui, theme, &notice);
             }
         }
+        group_label(ui, theme, "Доступ по OAuth");
+        catalog_account(ui, theme, &mut app.ctl, ProviderKind::Yandex, "Яндекс Музыка", "catalog_yandex");
+        catalog_account(ui, theme, &mut app.ctl, ProviderKind::Vk, "VK Музыка", "catalog_vk");
+        hint_text(
+            ui,
+            theme,
+            "«Токен сохранён» означает, что Mcrate записал его в системное хранилище. Доступ проверяется при поиске. Чтобы заменить токен, нажмите на сервис, отключите его и подключите заново.",
+        );
         app.account_dialog(ui.ctx(), theme, dialog_id, Service::SoundCloud);
         app.account_dialog(ui.ctx(), theme, yt_dialog_id, Service::YoutubeMusic);
         app.client_id_dialog(ui.ctx(), theme, client_id_dialog_id);
@@ -228,9 +269,7 @@ impl McrateApp {
             AccountDialog::Token => {
                 let mut text = ctx.data(|d| d.get_temp::<String>(text_id)).unwrap_or_default();
                 let error = ctx.data(|d| d.get_temp::<String>(error_id)).filter(|e| !e.is_empty());
-                let instructions = "Вставьте свой client_id SoundCloud: ровно 32 латинские буквы и цифры. Он хранится только в хранилище \
-                    паролей Windows и используется вместо ключа, который Mcrate берёт с сайта. Ключи, выданные другим приложениям, \
-                    вставлять не нужно: они не ваши.";
+                let instructions = "Оставьте «Авто», если у вас нет собственного приложения SoundCloud. Для своего приложения введите client_id из его настроек: 32 латинские буквы или цифры.\n\nЭто не вход в аккаунт. Не вводите client_secret или токен пользователя.";
                 let spec = TokenDialog {
                     key: "soundcloud_client_id",
                     title: "Свой client_id",
@@ -308,7 +347,8 @@ impl McrateApp {
                 }
                 let mut text = ctx.data(|d| d.get_temp::<String>(text_id)).unwrap_or_default();
                 let busy = matches!(self.account_state(service), AccountState::Checking);
-                let (title, instructions, hint) = token_dialog_texts(service);
+                let title = format!("Подключить {name}");
+                let (instructions, hint) = service.login_help();
                 let error = match service {
                     Service::SoundCloud => self.ctl.soundcloud_error(),
                     Service::YoutubeMusic => self.ctl.youtube_error(),
@@ -340,8 +380,10 @@ impl McrateApp {
                     close(ctx); // вход пропал (устарел): выходить не из чего
                     return;
                 };
-                let who = who.map_or_else(|| "под сохранённым токеном".to_string(), |n| format!("как {n}"));
-                let text = format!("Вы вошли {who}. После выхода токен будет удалён с этого компьютера.");
+                let account = who.unwrap_or_else(|| name.to_owned());
+                let text = format!(
+                    "Mcrate удалит сохранённые данные входа для «{account}» с этого устройства. Сеанс в браузере останется открытым."
+                );
                 let title = format!("Выйти из {name}?");
                 let spec = ConfirmDialog {
                     key: if service == Service::SoundCloud { "soundcloud_sign_out" } else { "youtube_sign_out" },
@@ -422,13 +464,5 @@ impl McrateApp {
             Row::new(mi::ICON_COMPUTER, "Система", Trailing::Label(std::env::consts::OS.to_string())),
         ];
         settings_group(ui, theme, "about", rows);
-    }
-
-    /// «Аккаунт»: подписка, сессии, семья и AI-память. Им нужен сервер, а Mcrate пока клиент без сервера,
-    /// поэтому здесь только место под них, без логики.
-    pub(super) fn settings_account_content(&mut self, ui: &mut Ui, theme: &Theme) {
-        group_label(ui, theme, "Скоро");
-        let rows = SoonKind::ALL.iter().map(|kind| Row::new(kind.icon(), kind.title(), Trailing::Label("Скоро".into()))).collect();
-        settings_group(ui, theme, "account_soon", rows);
     }
 }

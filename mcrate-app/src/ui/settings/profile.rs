@@ -1,7 +1,7 @@
-//! Раздел «Профиль» меню настроек: крупная аватарка, имя, три кнопки действий и карточка со сведениями.
+//! Раздел «Профиль» меню настроек: локальный баннер, крупная аватарка, имя и карточка со сведениями.
 //!
 //! Профиль только локальный: учётных записей в приложении нет, всё хранится на этом компьютере (`mcrate_core::Profile`,
-//! аватарка обрабатывается в `mcrate_providers::avatar`). Здесь только вид и выбор файла, логики данных нет.
+//! аватарка обрабатывается в `mcrate_providers::avatar`, баннер — в `mcrate_providers::wallpaper`).
 //! Раскладка как у профиля в мессенджерах: аватарка и имя по центру, под ними ряд кнопок («Выбрать фото», «Изменить»,
 //! «Убрать фото»), ниже строки «значение и подпись», каждая на своей плашке с зазором, как блоки настроек. Интеграции и сведения о коллекции здесь не повторяются: они
 //! есть в «Подключениях» настроек и в самой библиотеке.
@@ -9,15 +9,20 @@
 //! Кнопки без контура и продавливаются целиком: плашка и содержимое уменьшаются вместе (как плитки и карточка профиля на главном экране настроек), а не
 //! только содержимым.
 
-use egui::{Align2, CursorIcon, FontId, Id, Rect, Response, RichText, Sense, Ui, pos2, vec2};
+use std::path::Path;
+use std::sync::Arc;
+
+use egui::{Align2, ColorImage, Context, CursorIcon, FontId, Id, Rect, Response, RichText, Sense, TextureOptions, Ui, pos2, vec2};
 use egui_material_icons::MaterialIcon;
 use egui_material_icons::icons as mi;
-use mcrate_core::NICKNAME_MAX_CHARS;
+use mcrate_core::{NICKNAME_MAX_CHARS, paths};
+use mcrate_providers::wallpaper;
 
 use super::controls::{Row, Trailing, paint_avatar, paint_symbol, settings_group};
 use super::local_user_name;
 use crate::account::AccountState;
 use crate::app::McrateApp;
+use crate::app_background::{self, BackgroundStyle, SOURCE_SIDE};
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::{DialogChoice, TextDialog, text_dialog};
 use crate::ui::ripple::state_layer;
@@ -28,6 +33,12 @@ use crate::ui::widgets::{
 
 /// Сторона большой аватарки в шапке экрана, в точках.
 const AVATAR_SIZE: f32 = 120.0;
+/// Высота баннера: половина аватарки заходит на его нижний край.
+const BANNER_HEIGHT: f32 = 144.0;
+/// Разделяет фотографию и аватарку даже на пёстрой шапке.
+const AVATAR_BORDER: f32 = 4.0;
+/// Зазор над группой действий с баннером.
+const BANNER_GAP: f32 = 10.0;
 /// Расширения картинок, которые умеет читать движок (`mcrate_providers::avatar`).
 pub(in crate::ui) const PICTURE_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// Высота кнопки действия в ряду, в точках.
@@ -48,7 +59,66 @@ enum Action {
     PickAvatar,
     Nickname,
     RemoveAvatar,
+    PickBanner,
+    RemoveBanner,
     ResetNickname,
+}
+
+/// В памяти egui разделяем только пиксели: для Liquid Glass текстуры у каждого контекста свои.
+#[derive(Clone, Default)]
+struct ProfileBanner {
+    image: Option<Arc<ColorImage>>,
+    /// Повреждённый файл тоже можно убрать, хотя его пиксели показать нельзя.
+    has_file: bool,
+    error: Option<String>,
+}
+
+impl ProfileBanner {
+    fn id() -> Id {
+        Id::unique("profile_banner")
+    }
+
+    fn from_image(image: image::RgbaImage) -> Self {
+        let size = [image.width() as usize, image.height() as usize];
+        let pixels = ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+        Self { image: Some(Arc::new(pixels)), has_file: true, error: None }
+    }
+
+    fn load() -> Self {
+        let Some(path) = paths::profile_banner_file() else { return Self::default() };
+        match wallpaper::load_profile_banner(&path, SOURCE_SIDE) {
+            Ok(Some(image)) => Self::from_image(image),
+            Ok(None) => Self::default(),
+            Err(e) => {
+                Self { has_file: true, error: Some(format!("Не удалось загрузить баннер: {e}")), image: None }
+            }
+        }
+    }
+
+    fn cached(ctx: &Context) -> Self {
+        if let Some(banner) = ctx.data(|d| d.get_temp::<Self>(Self::id())) {
+            return banner;
+        }
+        let banner = Self::load();
+        ctx.data_mut(|d| d.insert_temp(Self::id(), banner.clone()));
+        banner
+    }
+
+    fn change(ctx: &Context, source: Option<&Path>) {
+        let result = match (paths::profile_banner_file(), source) {
+            (Some(path), Some(file)) => wallpaper::import_profile_banner(file, &path, SOURCE_SIDE).map(Self::from_image),
+            (Some(path), None) => wallpaper::remove_profile_banner(&path).map(|()| Self::default()),
+            (None, _) => Err("Не найдена папка приложения для баннера.".to_string()),
+        };
+        let banner = result.unwrap_or_else(|error| Self { error: Some(error), ..Self::cached(ctx) });
+        ctx.data_mut(|d| d.insert_temp(Self::id(), banner));
+        ctx.request_repaint();
+    }
+}
+
+/// После полного сброса шапка открывается с диска заново, без прежних пикселей и сообщений об ошибках.
+pub(super) fn forget_profile_banner(ctx: &Context) {
+    ctx.data_mut(|d| d.remove::<ProfileBanner>(ProfileBanner::id()));
 }
 
 /// Как кнопка выглядит.
@@ -85,11 +155,12 @@ impl McrateApp {
         let has_avatar = app.ctl.avatar().is_some();
         let busy = app.ctl.avatar_busy();
 
-        profile_hero(ui, theme, &name, app);
+        let banner = ProfileBanner::cached(ui.ctx());
+        profile_hero(ui, theme, &name, app, banner.image);
 
-        if let Some(err) = app.ctl.avatar_error().map(str::to_owned) {
+        for err in [app.ctl.avatar_error(), banner.error.as_deref()].into_iter().flatten() {
             ui.add_space(8.0);
-            error_banner(ui, theme, &err);
+            error_banner(ui, theme, err);
         }
 
         // Пока картинка обрабатывается, выбрать другую нельзя: две обработки сразу не нужны.
@@ -103,7 +174,7 @@ impl McrateApp {
         let actions = [Action::PickAvatar, Action::Nickname, Action::RemoveAvatar];
         ui.add_space(20.0);
         let pressed = if apple { action_list(ui, theme, &buttons) } else { action_row(ui, theme, &buttons) };
-        let mut chosen = pressed.map(|i| actions[i]);
+        let mut chosen = pressed.map(|i| actions[i]).or(banner_actions(ui, theme, banner.has_file));
 
         ui.add_space(16.0);
         let created = format_date(app.ctl.profile.created_date());
@@ -142,11 +213,15 @@ impl McrateApp {
                 let current = self.ctl.profile.nickname().unwrap_or_default().to_string();
                 ctx.data_mut(|d| d.insert_temp(dialog_id, current));
             }
-            Action::PickAvatar => {
-                if let Some(file) = rfd::FileDialog::new().add_filter("Картинки", &PICTURE_EXT).pick_file() {
+            Action::PickAvatar | Action::PickBanner => {
+                let Some(file) = rfd::FileDialog::new().add_filter("Картинки", &PICTURE_EXT).pick_file() else { return };
+                if action == Action::PickBanner {
+                    ProfileBanner::change(ctx, Some(&file));
+                } else {
                     self.ctl.set_avatar_from(file);
                 }
             }
+            Action::RemoveBanner => ProfileBanner::change(ctx, None),
             Action::RemoveAvatar => self.ctl.remove_avatar(),
             Action::ResetNickname => {
                 self.ctl.profile.set_nickname("");
@@ -179,16 +254,47 @@ impl McrateApp {
     }
 }
 
+/// Кнопки шапки отдельной группой, чтобы не путать их с выбором и удалением аватарки.
+fn banner_actions(ui: &mut Ui, theme: &Theme, has_file: bool) -> Option<Action> {
+    ui.add_space(BANNER_GAP);
+    let title = if has_file { "Заменить баннер" } else { "Выбрать баннер" };
+    let mut rows = vec![Row::new(mi::ICON_IMAGE, title, Trailing::Action)];
+    if has_file {
+        rows.push(Row::new(mi::ICON_DELETE, "Убрать баннер", Trailing::Action));
+    }
+    match settings_group(ui, theme, "profile_banner_actions", rows) {
+        Some(0) => Some(Action::PickBanner),
+        Some(1) => Some(Action::RemoveBanner),
+        _ => None,
+    }
+}
+
 /// Верх экрана: большая аватарка, имя и строка о состоянии профиля, всё по центру.
-fn profile_hero(ui: &mut Ui, theme: &Theme, name: &str, app: &McrateApp) {
+fn profile_hero(ui: &mut Ui, theme: &Theme, name: &str, app: &McrateApp, banner: Option<Arc<ColorImage>>) {
     let p = &theme.palette;
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), Sense::hover());
-        paint_avatar(ui, theme, rect.center(), AVATAR_SIZE / 2.0, AVATAR_SIZE * 0.4, name, app.ctl.avatar());
+        let radius = AVATAR_SIZE / 2.0;
+        let center = if let Some(image) = banner {
+            let size = vec2(ui.available_width(), BANNER_HEIGHT + radius);
+            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+            let rect = Rect::from_min_size(area.min, vec2(area.width(), BANNER_HEIGHT));
+            let texture = ui.ctx().load_texture_cached("profile_banner", ProfileBanner::id(), image, TextureOptions::LINEAR);
+            let style = BackgroundStyle { dim: 0.0, ..Default::default() };
+            app_background::paint(ui.painter(), (rect, plate_radius(theme, rect)), &texture, &style);
+            let center = rect.center_bottom();
+            ui.painter().circle_filled(center, radius + AVATAR_BORDER, p.surface);
+            center
+        } else {
+            ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), Sense::hover()).0.center()
+        };
+        paint_avatar(ui, theme, center, radius, AVATAR_SIZE * 0.4, name, app.ctl.avatar());
         ui.add_space(14.0);
         ui.add(
-            egui::Label::new(RichText::new(name).size(theme.text_size(TextRole::HeadlineSmall)).strong().color(p.on_surface)).truncate(),
+            egui::Label::new(
+                RichText::new(name).family(crate::fonts::bold()).size(theme.text_size(TextRole::HeadlineSmall)).color(p.on_surface),
+            )
+            .truncate(),
         );
         ui.add_space(2.0);
         let status = profile_subtitle(app.ctl.soundcloud_state());
@@ -330,6 +436,16 @@ fn info_rows(ui: &mut Ui, theme: &Theme, rows: &[(&str, &str)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_forgets_cached_profile_banner() {
+        let ctx = Context::default();
+        let banner = ProfileBanner::from_image(image::RgbaImage::new(6, 2));
+        ctx.data_mut(|d| d.insert_temp(ProfileBanner::id(), banner));
+        assert_eq!(ProfileBanner::cached(&ctx).image.unwrap().size, [6, 2]);
+        forget_profile_banner(&ctx);
+        assert!(ctx.data(|d| d.get_temp::<ProfileBanner>(ProfileBanner::id())).is_none());
+    }
 
     #[test]
     fn subtitle_mentions_soundcloud_only_when_signed_in() {

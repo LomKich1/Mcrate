@@ -16,8 +16,9 @@ use std::path::PathBuf;
 use std::sync::Mutex; // Mutex = «замок»: данные одновременно меняет только один поток
 
 use async_trait::async_trait;
-use mcrate_core::{PageInfo, 
-    AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, DrmKind, MusicProvider, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, StreamSource, Track, TrackCredits,
+use mcrate_core::{
+    AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, DrmKind, MusicProvider, PageInfo, PlaylistInfo, ProviderError,
+    ProviderKind, ProviderResult, StreamSource, Track, TrackCredits,
 };
 use reqwest::Url;
 use serde_json::Value; // Value = «любой JSON»
@@ -169,7 +170,7 @@ pub struct SoundCloudProvider {
     /// Свой client_id, который вставил пользователь. Главнее добытого: не пишется в файл, не забывается при 401/403
     /// и не подменяется ключом с сайта (иначе выбор пользователя молча пропал бы при первой же ошибке).
     client_id_override: Mutex<Option<String>>,
-    client_id_file: Option<PathBuf>,  // где хранить client_id между запусками (None = не хранить)
+    client_id_file: Option<PathBuf>, // где хранить client_id между запусками (None = не хранить)
     /// Замок «client_id добывает кто-то один»: пока идёт долгая добыча, остальные ждут и берут готовый результат.
     fetch_gate: tokio::sync::Mutex<()>,
     cache: Mutex<TrackCache>, // данные о потоках треков из недавних поисков
@@ -308,22 +309,42 @@ impl SoundCloudProvider {
     }
 
     /// То же с необязательным своим `User-Agent` (None = обычный клиентский, «как у браузера»).
-    async fn get_json_ua(&self, base: &str, params: &[(&str, &str)], token: Option<&str>, user_agent: Option<&str>) -> ProviderResult<Value> {
+    async fn get_json_ua(
+        &self,
+        base: &str,
+        params: &[(&str, &str)],
+        token: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> ProviderResult<Value> {
         let body = self.request_text_as(reqwest::Method::GET, base, params, token, user_agent).await?;
         serde_json::from_str(&body).map_err(|e| ProviderError::UnexpectedResponse(format!("ответ не похож на JSON: {e}")))
     }
 
     /// Запрос любым методом; тело успешного ответа как текст. Про устаревший client_id и недействительный токен см. `get_json`.
-    async fn request_text(&self, method: reqwest::Method, base: &str, params: &[(&str, &str)], token: Option<&str>) -> ProviderResult<String> {
+    async fn request_text(
+        &self,
+        method: reqwest::Method,
+        base: &str,
+        params: &[(&str, &str)],
+        token: Option<&str>,
+    ) -> ProviderResult<String> {
         self.request_text_as(method, base, params, token, None).await
     }
 
     /// `request_text` с необязательным своим `User-Agent`: заголовок запроса главнее того, что задан у клиента по умолчанию.
-    async fn request_text_as(&self, method: reqwest::Method, base: &str, params: &[(&str, &str)], token: Option<&str>, user_agent: Option<&str>) -> ProviderResult<String> {
+    async fn request_text_as(
+        &self,
+        method: reqwest::Method,
+        base: &str,
+        params: &[(&str, &str)],
+        token: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> ProviderResult<String> {
         for attempt in 0..2 {
             let id = self.client_id().await?;
             // parse_with_params сам кодирует русские буквы и пробелы
-            let mut url = Url::parse_with_params(base, params).map_err(|e| ProviderError::UnexpectedResponse(format!("плохой адрес: {e}")))?;
+            let mut url =
+                Url::parse_with_params(base, params).map_err(|e| ProviderError::UnexpectedResponse(format!("плохой адрес: {e}")))?;
             set_client_id(&mut url, &id); // у адреса «следующей страницы» свой client_id уже может быть: заменяем
 
             let mut request = self.client.request(method.clone(), url.clone());
@@ -385,7 +406,9 @@ impl SoundCloudProvider {
             // Диагностика: видно, что вернул свежий запрос (только пары «пресет/протокол», без ссылок).
             let mode = if anonymous { "без токена" } else { "как обычно" };
             match &fetched {
-                Ok(Some(f)) => eprintln!("SoundCloud: перезапрос трека {track_id} ({mode}); варианты: {}", describe_transcodings(&f.transcodings)),
+                Ok(Some(f)) => {
+                    eprintln!("SoundCloud: перезапрос трека {track_id} ({mode}); варианты: {}", describe_transcodings(&f.transcodings))
+                }
                 Ok(None) => eprintln!("SoundCloud: перезапрос трека {track_id} ({mode}): трек не годится для воспроизведения"),
                 Err(_) => {}
             }
@@ -580,7 +603,11 @@ impl MusicProvider for SoundCloudProvider {
             // DRM: Widevine (ctr-encrypted-hls) теперь поддерживается — возвращаем DrmCenc.
             // FairPlay (cbc) пока не поддерживается.
             PickResult::DrmOnly(DrmKind::Widevine) => {
-                eprintln!("SoundCloud: трек {} только с DRM (Widevine); варианты: {}", track.id, describe_transcodings(&cached.transcodings));
+                eprintln!(
+                    "SoundCloud: трек {} только с DRM (Widevine); варианты: {}",
+                    track.id,
+                    describe_transcodings(&cached.transcodings)
+                );
                 // TODO: извлечь init_data (PSSH) из transcoding.url или из плейлиста.
                 // Пока возвращаем заглушку с пустым init_data — полный цикл требует
                 // скачивания init-сегмента и извлечения PSSH.
@@ -591,11 +618,19 @@ impl MusicProvider for SoundCloudProvider {
                 });
             }
             PickResult::DrmOnly(DrmKind::FairPlay) => {
-                eprintln!("SoundCloud: трек {} только с DRM (FairPlay); варианты: {}", track.id, describe_transcodings(&cached.transcodings));
+                eprintln!(
+                    "SoundCloud: трек {} только с DRM (FairPlay); варианты: {}",
+                    track.id,
+                    describe_transcodings(&cached.transcodings)
+                );
                 return Err(ProviderError::Drm(DrmKind::FairPlay));
             }
             PickResult::Unavailable => {
-                eprintln!("SoundCloud: у трека {} нет подходящего потока; варианты: {}", track.id, describe_transcodings(&cached.transcodings));
+                eprintln!(
+                    "SoundCloud: у трека {} нет подходящего потока; варианты: {}",
+                    track.id,
+                    describe_transcodings(&cached.transcodings)
+                );
                 return Err(ProviderError::UnexpectedResponse("у трека нет подходящего потока (aac_160k, aac_96k, mp3)".to_string()));
             }
         };
@@ -603,7 +638,9 @@ impl MusicProvider for SoundCloudProvider {
         // Спрашиваем настоящую (подписанную, временную) ссылку на звук
         let token = if cached.anonymous { None } else { self.token.lock().unwrap().clone() };
         let agent = cached.anonymous.then(app_user_agent);
-        let json = self.get_json_ua(&chosen.url, &[("track_authorization", cached.authorization.as_str())], token.as_deref(), agent.as_deref()).await?;
+        let json = self
+            .get_json_ua(&chosen.url, &[("track_authorization", cached.authorization.as_str())], token.as_deref(), agent.as_deref())
+            .await?;
         let url = json["url"].as_str().ok_or_else(|| ProviderError::UnexpectedResponse("в ответе нет поля url".to_string()))?.to_string();
         Ok(if chosen.protocol == StreamProtocol::PlainHls { StreamSource::HlsPlaylist(url) } else { StreamSource::DirectUrl(url) })
     }
@@ -620,11 +657,7 @@ impl MusicProvider for SoundCloudProvider {
         let method = if liked { reqwest::Method::POST } else { reqwest::Method::DELETE };
 
         // Для рабочего провайдера используем официальный API host. В тестах сохраняем подменённый api_base.
-        let likes_base = if self.api_base == API_BASE {
-            "https://api.soundcloud.com".to_string()
-        } else {
-            self.api_base.clone()
-        };
+        let likes_base = if self.api_base == API_BASE { "https://api.soundcloud.com".to_string() } else { self.api_base.clone() };
         let track_urn = format!("soundcloud:tracks:{track_id}");
         let url = format!("{likes_base}/likes/tracks/{track_urn}");
         match self.request_text(method, &url, &[], Some(&token)).await {
@@ -700,7 +733,10 @@ impl MusicProvider for SoundCloudProvider {
         let me = self.account_id().await?;
         let (items, complete) = self.get_pages_up_to(&format!("/users/{me}/playlists_without_albums"), MY_PLAYLISTS_PAGES).await?;
         if !complete {
-            return Err(ProviderError::UnexpectedResponse(format!("плейлистов больше, чем читаем за раз ({} шт.)", MY_PLAYLISTS_PAGES * 100)));
+            return Err(ProviderError::UnexpectedResponse(format!(
+                "плейлистов больше, чем читаем за раз ({} шт.)",
+                MY_PLAYLISTS_PAGES * 100
+            )));
         }
         let mut out: Vec<PlaylistInfo> = Vec::new();
         for info in items.iter().filter_map(|i| parse_playlist(i, AlbumKind::Playlist)) {
@@ -820,7 +856,8 @@ fn numeric_id(id: &str) -> ProviderResult<&str> {
 
 /// Ставит в адрес `client_id`, заменяя прежний: адрес следующей страницы от сервиса может уже содержать свой.
 fn set_client_id(url: &mut Url, id: &str) {
-    let kept: Vec<(String, String)> = url.query_pairs().filter(|(k, _)| k != "client_id").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let kept: Vec<(String, String)> =
+        url.query_pairs().filter(|(k, _)| k != "client_id").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     let mut pairs = url.query_pairs_mut();
     pairs.clear();
     pairs.extend_pairs(kept.iter().map(|(k, v)| (k.as_str(), v.as_str())));
@@ -858,9 +895,8 @@ fn normalize_token(raw: &str) -> Option<String> {
         value = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     }
 
-    let valid = !value.is_empty()
-        && value.len() <= TOKEN_MAX_LEN
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
+    let valid =
+        !value.is_empty() && value.len() <= TOKEN_MAX_LEN && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.~+/=".contains(c));
     valid.then(|| value.to_string())
 }
 
@@ -980,13 +1016,9 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
     let title = item["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("(без названия)");
     // Исполнитель: сначала поле «artist» из метаданных. Имя загрузившего используем только
     // как отображаемую замену и отдельно помечаем, что это не подтверждённый артист.
-    let metadata_artist = item["publisher_metadata"]["artist"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let metadata_artist = item["publisher_metadata"]["artist"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let artist_is_uploader = metadata_artist.is_none();
-    let artist = metadata_artist
-        .or_else(|| item["user"]["username"].as_str().map(str::trim).filter(|s| !s.is_empty()));
+    let artist = metadata_artist.or_else(|| item["user"]["username"].as_str().map(str::trim).filter(|s| !s.is_empty()));
     let transcodings = parse_transcodings(item);
     if transcodings.is_empty() {
         return None;
@@ -1004,7 +1036,8 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
         genres: parse_genres(item),
         credits: parse_credits(item),
     };
-    let cached = CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string(), anonymous: false };
+    let cached =
+        CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string(), anonymous: false };
     Some((track, cached))
 }
 
@@ -1112,16 +1145,12 @@ fn describe_transcodings(list: &[Transcoding]) -> String {
 fn pick_transcoding(list: &[Transcoding], format: StreamFormat) -> PickResult<'_> {
     // пары (preset, protocol) от самого желаемого к запасным
     let order: [(&str, StreamProtocol); 3] = match format {
-        StreamFormat::HlsAac => [
-            ("aac_160k", StreamProtocol::PlainHls),
-            ("aac_96k", StreamProtocol::PlainHls),
-            ("mp3_1_0", StreamProtocol::ProgressiveMp3),
-        ],
-        StreamFormat::ProgressiveMp3 => [
-            ("mp3_1_0", StreamProtocol::ProgressiveMp3),
-            ("aac_160k", StreamProtocol::PlainHls),
-            ("aac_96k", StreamProtocol::PlainHls),
-        ],
+        StreamFormat::HlsAac => {
+            [("aac_160k", StreamProtocol::PlainHls), ("aac_96k", StreamProtocol::PlainHls), ("mp3_1_0", StreamProtocol::ProgressiveMp3)]
+        }
+        StreamFormat::ProgressiveMp3 => {
+            [("mp3_1_0", StreamProtocol::ProgressiveMp3), ("aac_160k", StreamProtocol::PlainHls), ("aac_96k", StreamProtocol::PlainHls)]
+        }
     };
 
     if let Some(t) = order.iter().find_map(|(preset, protocol)| list.iter().find(|t| t.preset == *preset && &t.protocol == protocol)) {
@@ -1147,7 +1176,7 @@ fn app_user_agent() -> String {
     format!("Mcrate/{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Запасной выбор: любой незашифрованный вариант (`hls` или `progressive`) с любым пресетом, кроме opus.
+/// Запасной выбор: только одиночные потоки. Master-плейлисты `abr_sq` не поддерживаются парсером HLS.
 /// Opus лежит в Ogg-контейнере, который наш разбор HLS и плеер не открывают, поэтому его пропускаем.
 /// Протокол предпочитаем тот, что соответствует выбранному формату; внутри протокола берём первый по порядку ответа.
 /// DRM-варианты сюда не попадают: их протоколы другие (`ctr-encrypted-hls`, `cbc-encrypted-hls`).
@@ -1157,7 +1186,9 @@ fn pick_any_plain(list: &[Transcoding], format: StreamFormat) -> Option<&Transco
         StreamFormat::ProgressiveMp3 => [StreamProtocol::ProgressiveMp3, StreamProtocol::PlainHls],
     };
     preferred.iter().find_map(|protocol| {
-        list.iter().find(|t| &t.protocol == protocol && !t.preset.to_ascii_lowercase().contains("opus"))
+        list.iter().find(|t| {
+            &t.protocol == protocol && !t.preset.eq_ignore_ascii_case("abr_sq") && !t.preset.to_ascii_lowercase().contains("opus")
+        })
     })
 }
 
@@ -1233,7 +1264,11 @@ mod tests {
     #[test]
     fn transcodings_are_described_without_urls() {
         let list = vec![
-            Transcoding { url: "https://api-v2.soundcloud.com/secret".into(), preset: "aac_160k".into(), protocol: StreamProtocol::CtrEncryptedHls },
+            Transcoding {
+                url: "https://api-v2.soundcloud.com/secret".into(),
+                preset: "aac_160k".into(),
+                protocol: StreamProtocol::CtrEncryptedHls,
+            },
             Transcoding { url: "https://x".into(), preset: "abr_sq".into(), protocol: StreamProtocol::from_api("new-proto") },
         ];
         let text = describe_transcodings(&list);
@@ -1595,7 +1630,10 @@ mod tests {
                     }
                 }
                 log.lock().unwrap().push(String::from_utf8_lossy(&request).into_owned());
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = stream.write_all(reply.as_bytes());
             }
         });
@@ -1629,7 +1667,8 @@ mod tests {
     #[tokio::test]
     async fn artist_catalog_is_paged_deduplicated_and_newest_first() {
         // Вторая страница приходит по адресу `next_href`, в котором уже есть чужой client_id.
-        let page2 = json!({ "collection": [track_json(2, "2021-05-01T00:00:00Z"), track_json(3, "2022-01-01T00:00:00Z")], "next_href": null });
+        let page2 =
+            json!({ "collection": [track_json(2, "2021-05-01T00:00:00Z"), track_json(3, "2022-01-01T00:00:00Z")], "next_href": null });
         let (base2, seen2) = serve(vec![page2.to_string()]);
         let page1 = json!({
             "collection": [track_json(1, "2020-01-01T00:00:00Z"), track_json(3, "2022-01-01T00:00:00Z")],
@@ -1657,7 +1696,8 @@ mod tests {
         // Первая страница на адресе API (127.0.0.1), следующая на другом имени (localhost): токен туда уходить не должен.
         let (other, seen_other) = serve(vec![json!({ "collection": [], "next_href": null }).to_string()]);
         let other = other.replace("127.0.0.1", "localhost");
-        let page1 = json!({ "collection": [track_json(1, "2020-01-01T00:00:00Z")], "next_href": format!("{other}/users/5/tracks?offset=1") });
+        let page1 =
+            json!({ "collection": [track_json(1, "2020-01-01T00:00:00Z")], "next_href": format!("{other}/users/5/tracks?offset=1") });
         let (base, seen) = serve(vec![page1.to_string()]);
         let p = provider_at(&base);
         p.set_token(Some(" \"OAuth 2-12345-678-abcDEF\" "));
@@ -1961,7 +2001,6 @@ mod tests {
         assert_eq!(items.iter().map(|i| i["id"].as_u64().unwrap()).collect::<Vec<_>>(), [3, 2, 1]);
     }
 
-
     // ---- свои плейлисты аккаунта ----
 
     #[tokio::test]
@@ -2058,5 +2097,4 @@ mod tests {
         p.logout();
         assert!(p.account_id.lock().unwrap().is_none());
     }
-
 }

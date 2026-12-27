@@ -1,7 +1,7 @@
 //! Один экран Material 3 для плейлиста, альбома, подборки и микса: шапка с картинкой на фоне, крупные кнопки и список треков. При прокрутке обложка
 //! уменьшается и переезжает в верхнюю строку, как фото на странице артиста.
 
-use egui::{Align, Color32, CursorIcon, FontId, Layout, Popup, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Align, Color32, CursorIcon, FontId, Layout, Popup, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use mcrate_core::{AlbumKind, AlbumRef, ProviderKind, Track};
 use mcrate_providers::Page;
 
@@ -9,7 +9,7 @@ use super::artist::avatar_dock_progress;
 use super::components::{empty_state, empty_state_top_space};
 use super::format::{fmt_total_duration, tracks_word};
 use super::home::shade;
-use super::layout::{centered_column, pane_scroll, scroll_end_padding, top_margin_overflow};
+use super::layout::centered_column;
 use super::library::{TrackCollectionKind, edge_fade_color, page_edge_fades};
 use super::playlists::PlaylistDialog;
 use super::share::{Share, ShareLink, track_share};
@@ -27,9 +27,54 @@ const COMPACT_COVER: f32 = 40.0;
 const BAR_H: f32 = 60.0;
 /// Насколько ниже верха страницы начинается обложка.
 const HERO_TOP: f32 = 48.0;
-const BUTTON_H: f32 = 52.0;
+pub(super) const BUTTON_H: f32 = 52.0;
 /// Доля прокрутки, на которую отстаёт фон.
 const PARALLAX: f32 = 0.4;
+
+/// Реальные координаты обложки и заголовка в прокручиваемой шапке.
+#[derive(Clone, Copy)]
+pub(super) struct Dock {
+    pub cover: Rect,
+    pub title: egui::Pos2,
+    pub font: f32,
+}
+
+impl Dock {
+    pub(super) fn details_alpha(offset: f32, reduced: bool) -> f32 {
+        // Подписи должны уйти раньше, чем уменьшающийся заголовок пройдёт через них.
+        if reduced {
+            return 1.0 - avatar_dock_progress(offset, true).1;
+        }
+        (1.0 - offset / 36.0).clamp(0.0, 1.0)
+    }
+
+    fn geometry(self, bar: Rect, offset: f32, reduced: bool) -> (Rect, egui::Pos2) {
+        let (shrink, rise) = avatar_dock_progress(offset, reduced);
+        let target = pos2(bar.left() + COMPACT_COVER * 0.5, bar.center().y);
+        let scroll = vec2(0.0, offset);
+        let origin = self.cover.center() + scroll;
+        let center = pos2(egui::lerp(origin.x..=target.x, shrink), egui::lerp(origin.y..=target.y, rise));
+        let size = egui::lerp(self.cover.width()..=COMPACT_COVER, shrink);
+        let rect = Rect::from_center_size(center, Vec2::splat(size));
+        let start = self.title + scroll;
+        let left = egui::lerp(start.x..=bar.left() + COMPACT_COVER + 12.0, shrink).max(rect.right() + 8.0);
+        let y = egui::lerp(start.y..=bar.center().y, rise);
+        (rect, pos2(left, y))
+    }
+
+    pub(super) fn paint(self, ui: &mut Ui, theme: &Theme, bar: Rect, offset: f32, title: &str, cover: impl FnOnce(&mut Ui, Rect, f32)) {
+        let (rect, anchor) = self.geometry(bar, offset, theme.settings.reduce_motion);
+        let radius = f32::from(theme.shape_radius(ShapeRole::Large)).min(rect.width() / 5.0);
+        cover(ui, rect, radius);
+        let (shrink, rise) = avatar_dock_progress(offset, theme.settings.reduce_motion);
+        let (left, y) = (anchor.x, anchor.y);
+        let right = egui::lerp(ui.max_rect().right()..=bar.right(), rise);
+        let font = FontId::new(egui::lerp(self.font..=theme.text_size(TextRole::TitleLarge), shrink), crate::fonts::bold());
+        let color = theme.palette.on_surface;
+        let label = elided(ui.painter(), title, font, color, (right - left).max(1.0));
+        ui.painter().galley(pos2(left, y - label.size().y * 0.5), label, color);
+    }
+}
 
 enum Action {
     Play,
@@ -87,46 +132,34 @@ impl McrateApp {
         let mut clicked = None;
         centered_column(ui, f32::INFINITY, |ui| {
             let bar = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), BAR_H));
-            let mut slot = Rect::NOTHING;
-            // Смещение прошлого кадра: по нему фон отстаёт от прокрутки.
-            let key = egui::Id::unique(("page_offset", &scroll_key));
-            let last: f32 = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(0.0);
-            let area = ScrollArea::vertical().id_salt(&scroll_key).auto_shrink([false, false]);
-            let output = pane_scroll(ui, self.bleed, area, |area, ui| {
-                area.show(ui, |ui| {
-                    crate::ui::autoscroll::apply_to_area(ui);
-                    // Без подложки верхней строки строки списка обрезаются по её нижнему краю, а не уходят под неё.
-                    if !theme.page_blur_active() && edge_fade_color(theme).is_none() {
-                        let mut clip = ui.clip_rect();
-                        clip.min.y = clip.min.y.max((bar.top() - self.bleed.top + last).min(bar.bottom()));
-                        ui.set_clip_rect(clip);
-                    }
-                    ui.add_space(top_margin_overflow(self.bleed));
-                    action = self.playlist_hero(ui, theme, &head, (last, &mut slot));
-                    if matches!(source, PageSource::Album(_)) && self.album_notice(ui, theme) {
-                        action = Some(Action::Retry);
-                    }
-                    let tracks = self.page_tracks(&source);
-                    if tracks.is_empty() {
-                        self.page_empty(ui, theme, &source);
-                    } else {
-                        track_columns_header(ui, theme, self.column_spec(kind));
-                        let current = self.ctl.now.as_ref().map(|t| (t.id.clone(), t.provider));
-                        let playing = self.ctl.is_playing();
-                        clicked = self.track_collection_rows(ui, theme, tracks, current.as_ref(), playing, kind);
-                    }
-                    scroll_end_padding(ui, self.bottom_inset);
-                })
+            let mut dock = None;
+            let (_, offset) = super::components::title_scroll_page(ui, self.bleed, (self.bottom_inset, None), &scroll_key, |ui, offset| {
+                // Без подложки верхней строки строки списка обрезаются по её нижнему краю, а не уходят под неё.
+                if !theme.page_blur_active() && edge_fade_color(theme).is_none() {
+                    let mut clip = ui.clip_rect();
+                    clip.min.y = clip.min.y.max((bar.top() - self.bleed.top + offset).min(bar.bottom()));
+                    ui.set_clip_rect(clip);
+                }
+                action = self.playlist_hero(ui, theme, &head, (offset, &mut dock));
+                if matches!(source, PageSource::Album(_)) && self.album_notice(ui, theme) {
+                    action = Some(Action::Retry);
+                }
+                let tracks = self.page_tracks(&source);
+                if tracks.is_empty() {
+                    self.page_empty(ui, theme, &source);
+                } else {
+                    track_columns_header(ui, theme, self.column_spec(kind));
+                    let current = self.ctl.now.as_ref().map(|t| (t.id.clone(), t.provider));
+                    let playing = self.ctl.is_playing();
+                    clicked = self.track_collection_rows(ui, theme, tracks, current.as_ref(), playing, kind);
+                }
             });
-            let offset = output.state.clamped_offset().y;
-            if (offset - last).abs() > 0.01 {
-                ui.ctx().data_mut(|d| d.insert_temp(key, offset));
-                ui.ctx().request_repaint();
-            }
             let panel_top = bar.top() - self.bleed.top;
             let fade_to = if theme.page_blur_active() { bar.bottom() } else { panel_top };
             page_edge_fades(ui, theme, self.bleed, (panel_top, fade_to), self.bottom_inset);
-            self.playlist_bar(ui, theme, &head, (bar, slot, offset));
+            if let Some(dock) = dock {
+                self.playlist_bar(ui, theme, &head, (bar, dock, offset));
+            }
         });
         match action {
             Some(Action::Play) => clicked = Some(0),
@@ -253,35 +286,44 @@ impl McrateApp {
     }
 
     /// Большая шапка внутри прокрутки. Обложку рисует верхняя строка (`playlist_bar`), здесь под неё только место.
-    fn playlist_hero(&mut self, ui: &mut Ui, theme: &Theme, head: &Head, (offset, slot): (f32, &mut Rect)) -> Option<Action> {
+    fn playlist_hero(&mut self, ui: &mut Ui, theme: &Theme, head: &Head, (offset, dock): (f32, &mut Option<Dock>)) -> Option<Action> {
         let p = &theme.palette;
         let width = ui.available_width();
-        let height = HERO_TOP + COVER + 20.0 + BUTTON_H + 20.0;
+        let compact = width < 640.0;
+        let side = if compact { 96.0 } else { COVER };
+        let title_role = if compact { TextRole::TitleLarge } else { TextRole::DisplayMedium };
+        let height = HERO_TOP + side + 20.0 + BUTTON_H + 20.0;
         let (hero, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let background = Rect::from_min_max(hero.min - vec2(self.bleed.left, self.bleed.top), hero.max + vec2(self.bleed.right, 0.0));
-        paint_backdrop(ui, theme, background, head, offset);
+        paint_backdrop(ui, theme, background, head.artwork.as_deref(), head.sample.first(), offset);
 
-        *slot = Rect::from_min_size(hero.min + vec2(0.0, HERO_TOP), Vec2::splat(COVER));
+        let slot = Rect::from_min_size(hero.min + vec2(0.0, HERO_TOP), Vec2::splat(side));
         let left = slot.right() + 24.0;
         let max_w = (hero.right() - left).max(0.0);
         let painter = ui.painter();
         let font = |role| FontId::proportional(theme.text_size(role));
         let caption = elided(painter, head.caption, font(TextRole::LabelLarge), p.on_surface_variant, max_w);
-        let name = elided(painter, &head.name, font(TextRole::DisplayMedium), p.on_surface, max_w);
+        let name = elided(painter, &head.name, FontId::new(theme.text_size(title_role), crate::fonts::bold()), p.on_surface, max_w);
         let meta = elided(painter, &head.meta, font(TextRole::BodyLarge), p.on_surface_variant, max_w);
-        let about = head.description.as_deref().map(|text| {
+        let about = head.description.as_deref().filter(|_| !compact).map(|text| {
             painter.layout(text.lines().take(2).collect::<Vec<_>>().join(" "), font(TextRole::BodyMedium), p.on_surface, max_w.min(460.0))
         });
         // Снизу вверх: текст стоит на нижней грани обложки.
         let mut bottom = slot.bottom();
+        let mut layer = painter.clone();
+        layer.multiply_opacity(Dock::details_alpha(offset, theme.settings.reduce_motion));
         if let Some(about) = about {
             let clip = Rect::from_min_size(pos2(left, bottom - about.size().y.min(40.0)), vec2(max_w, 40.0));
-            painter.with_clip_rect(clip.intersect(ui.clip_rect())).galley(clip.min, about, p.on_surface);
+            layer.with_clip_rect(clip.intersect(ui.clip_rect())).galley(clip.min, about, p.on_surface);
             bottom = clip.top() - 8.0;
         }
-        for galley in [meta, name, caption] {
+        for (index, galley) in [meta, name, caption].into_iter().enumerate() {
             bottom -= galley.size().y;
-            painter.galley(pos2(left, bottom), galley, p.on_surface);
+            if index == 1 {
+                *dock = Some(Dock { cover: slot, title: pos2(left, bottom + galley.size().y * 0.5), font: theme.text_size(title_role) });
+            } else {
+                layer.galley(pos2(left, bottom), galley, p.on_surface);
+            }
             bottom -= 4.0;
         }
 
@@ -290,16 +332,18 @@ impl McrateApp {
         let layout = Layout::left_to_right(Align::Center);
         ui.scope_builder(UiBuilder::new().max_rect(row).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            if big_button(ui, theme, Icon::Play, "Слушать", ButtonKind::Filled) {
+            let (play, shuffle) = playback_buttons(ui, theme);
+            if play {
                 action = Some(Action::Play);
             }
-            if icon_button(ui, theme, IconButton::new(Icon::Shuffle, BUTTON_H, "Перемешать").kind(ButtonKind::Tonal)).clicked() {
+            if shuffle {
                 action = Some(Action::Shuffle);
             }
             if head.own {
                 let more = IconButton::new(Icon::MoreVertical, BUTTON_H, "Ещё").kind(ButtonKind::Tonal);
                 let more = icon_button(ui, theme, more);
-                Popup::menu(&more).frame(m3_frame(theme)).show(|ui| {
+                let frame = if theme.glass_active() { super::track_menu::glass_frame(theme) } else { m3_frame(theme) };
+                Popup::menu(&more).frame(frame).show(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if menu_item(ui, theme, Icon::Settings, "Переименовать") {
                         action = Some(Action::Rename);
@@ -312,7 +356,15 @@ impl McrateApp {
             // Справа: в избранное и поделиться (справа налево, поэтому порядок обратный).
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                if big_button(ui, theme, Icon::Share, "Поделиться", ButtonKind::Tonal) {
+                let compact_actions = ui.available_width() < 380.0;
+                let action_button = |ui: &mut Ui, icon, label| {
+                    if compact_actions {
+                        icon_button(ui, theme, IconButton::new(icon, BUTTON_H, label).kind(ButtonKind::Tonal)).clicked()
+                    } else {
+                        big_button(ui, theme, icon, label, ButtonKind::Tonal)
+                    }
+                };
+                if action_button(ui, Icon::Share, "Поделиться") {
                     action = Some(Action::Share);
                 }
                 let (icon, label, second) = match (head.own, head.saved) {
@@ -321,7 +373,7 @@ impl McrateApp {
                     (false, Some(id)) => (Icon::Checkmark, "Сохранено", Action::OpenSaved(id)),
                     (false, None) => (Icon::Plus, "Сохранить", Action::Save),
                 };
-                if big_button(ui, theme, icon, label, ButtonKind::Tonal) {
+                if action_button(ui, icon, label) {
                     action = Some(second);
                 }
             });
@@ -330,9 +382,8 @@ impl McrateApp {
     }
 
     /// Верхняя строка и обложка, переезжающая в неё из шапки.
-    fn playlist_bar(&self, ui: &mut Ui, theme: &Theme, head: &Head, (bar, slot, offset): (Rect, Rect, f32)) {
-        let p = &theme.palette;
-        let (shrink, rise) = avatar_dock_progress(offset, theme.settings.reduce_motion);
+    fn playlist_bar(&self, ui: &mut Ui, theme: &Theme, head: &Head, (bar, dock, offset): (Rect, Dock, f32)) {
+        let (_, rise) = avatar_dock_progress(offset, theme.settings.reduce_motion);
         if rise > 0.0 {
             let back = Rect::from_min_max(bar.min - vec2(self.bleed.left, self.bleed.top), bar.max + vec2(self.bleed.right, 0.0));
             if let Some(color) = edge_fade_color(theme) {
@@ -342,33 +393,18 @@ impl McrateApp {
             if rise > 0.5 {
                 ui.interact(back, ui.scope_id().with("playlist_bar"), Sense::click());
             }
-            let left = bar.left() + COMPACT_COVER + 12.0;
-            let color = with_alpha(p.on_surface, (255.0 * rise) as u8);
-            let font = FontId::proportional(theme.text_size(TextRole::TitleLarge));
-            let title = elided(ui.painter(), &head.name, font, color, bar.right() - left);
-            ui.painter().galley(pos2(left, bar.center().y - title.size().y / 2.0), title, color);
         }
-        if slot == Rect::NOTHING {
-            return;
-        }
-        let target = pos2(bar.left() + COMPACT_COVER / 2.0, bar.center().y);
-        let size = egui::lerp(COVER..=COMPACT_COVER, shrink);
-        // Высота считается от места обложки в покое (`+ offset`), а не от уехавшего вместе со страницей.
-        let from = slot.center();
-        let center = pos2(egui::lerp(from.x..=target.x, shrink), egui::lerp(from.y + offset..=target.y, rise));
-        let rect = Rect::from_center_size(center, Vec2::splat(size));
-        let radius = f32::from(theme.shape_radius(ShapeRole::Large)).min(size / 5.0);
-        match &head.artwork {
+        dock.paint(ui, theme, bar, offset, &head.name, |ui, rect, radius| match &head.artwork {
             Some(url) => remote_cover(ui, theme, rect, url, &head.name, radius),
             None => playlist_cover(ui, theme, rect, (&head.name, &head.sample), radius),
-        }
+        });
     }
 }
 
 /// Картинка за шапкой: своя у плейлиста на сервисе, иначе обложка первого трека. Уходит в цвет страницы снизу и слева.
-fn paint_backdrop(ui: &mut Ui, theme: &Theme, rect: Rect, head: &Head, offset: f32) {
+pub(super) fn paint_backdrop(ui: &mut Ui, theme: &Theme, rect: Rect, artwork: Option<&str>, first: Option<&Track>, offset: f32) {
     // Свой фон приложения заменяет картинку шапки: её растворение в сплошной цвет легло бы поверх него плашкой.
-    if theme.settings.background.is_some() {
+    if theme.settings.background.is_some() || theme.glass_active() {
         return;
     }
     let color = edge_fade_color(theme).unwrap_or(theme.palette.surface);
@@ -378,7 +414,7 @@ fn paint_backdrop(ui: &mut Ui, theme: &Theme, rect: Rect, head: &Head, offset: f
     let image = Rect::from_min_size(pos2(rect.left(), top), Vec2::splat(side));
     let clip = ui.clip_rect();
     ui.set_clip_rect(rect.intersect(clip));
-    let painted = match (&head.artwork, head.sample.first()) {
+    let painted = match (artwork, first) {
         (Some(url), _) => paint_remote_image(ui, image, url, egui::CornerRadius::ZERO),
         (None, Some(track)) => paint_track_image(ui, image, track, egui::CornerRadius::ZERO),
         (None, None) => false,
@@ -401,6 +437,13 @@ fn paint_backdrop(ui: &mut Ui, theme: &Theme, rect: Rect, head: &Head, offset: f
     ui.painter().rect_filled(edge, 0.0, Color32::from_rgb(color.r(), color.g(), color.b()));
 }
 
+/// Общий ряд воспроизведения для плейлистов и коллекций.
+pub(super) fn playback_buttons(ui: &mut Ui, theme: &Theme) -> (bool, bool) {
+    let play = big_button(ui, theme, Icon::Play, "Слушать", ButtonKind::Filled);
+    let shuffle = icon_button(ui, theme, IconButton::new(Icon::Shuffle, BUTTON_H, "Перемешать").kind(ButtonKind::Tonal)).clicked();
+    (play, shuffle)
+}
+
 /// Крупная кнопка со значком и подписью; вжимается как остальные кнопки.
 fn big_button(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str, kind: ButtonKind) -> bool {
     let p = &theme.palette;
@@ -419,4 +462,32 @@ fn big_button(ui: &mut Ui, theme: &Theme, icon: Icon, label: &str, kind: ButtonK
         super::ripple::state_layer(ui, theme, ui.painter(), &resp, rect, BUTTON_H / 2.0);
     });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cover_and_title_dock_together_without_drifting_after_scroll() {
+        let bar = Rect::from_min_size(pos2(12.0, 10.0), vec2(480.0, 60.0));
+        for side in [96.0, COVER] {
+            let origin = Rect::from_min_size(pos2(12.0, 90.0), Vec2::splat(side));
+            let title = origin.right_center() + vec2(24.0, 0.0);
+            let frame = |offset: f32| {
+                let delta = vec2(0.0, -offset);
+                Dock { cover: origin.translate(delta), title: title + delta, font: 28.0 }.geometry(bar, offset, false)
+            };
+            assert_eq!(frame(0.0), (origin, title));
+            let (small, label) = frame(450.0);
+            assert_eq!(small.width(), COMPACT_COVER);
+            assert_eq!(small.center().y, bar.center().y);
+            assert_eq!(label.y, bar.center().y);
+            assert_eq!(frame(900.0), (small, label));
+            for y in 0..450 {
+                let (rect, pos) = frame(y as f32);
+                assert!(pos.x >= rect.right() + 8.0);
+            }
+        }
+    }
 }

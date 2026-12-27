@@ -181,11 +181,11 @@ pub(crate) fn current(ctx: &Context) -> Option<Frame> {
     ctx.data(|d| d.get_temp::<Frame>(frame_id()))
 }
 
-/// Для обычной `ScrollArea` (не `pane_scroll`): вызвать первой строкой в её замыкании. Двигает область, если
-/// значок лежит внутри её видимой части. Зовётся и в закадровом проходе Liquid Glass, поэтому смотрит номер кадра.
+/// Только для обычной `ScrollArea`: обёртки из `layout` уже обрабатывают СКМ в `wheel_step`.
+/// По горизонтали clip_rect может охватывать соседние колонки, поэтому учитываем и границы списка.
 pub(crate) fn apply_to_area(ui: &mut Ui) {
     let Some(frame) = current(ui.ctx()) else { return };
-    if frame.speed == 0.0 || !ui.clip_rect().contains(frame.origin) {
+    if frame.speed == 0.0 || !ui.clip_rect().intersect(ui.max_rect()).contains(frame.origin) {
         return;
     }
     let key = ui.scope_id().with("autoscroll_applied");
@@ -366,6 +366,44 @@ mod tests {
         assert_eq!(s.speed(pointer), 0.0, "страница не едет, пока листают вбок");
         let s = state_after(&[over, moved(3.0, 60.0), moved(90.0, 60.0)]);
         assert_eq!(s.speed_x(Some(ORIGIN + vec2(90.0, 60.0))), 0.0);
+    }
+
+    #[test]
+    fn middle_scroll_stays_in_the_column_where_it_started() {
+        use crate::ui::layout::{Bleed, pane_scroll, rail_scroll_area, wheel_scroll_area};
+        use egui::{Rect, ScrollArea, UiBuilder};
+
+        for active in 0..3 {
+            let ctx = Context::default();
+            let mut offsets = [0.0; 3];
+            for nr in 0..5 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 500.0))),
+                    time: Some(nr as f64 / 60.0),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let origin = pos2(150.0 + 300.0 * active as f32, 100.0);
+                    publish(&ctx, Some(Frame { origin, speed: 600.0, speed_x: 0.0, nr }));
+                    for (index, offset) in offsets.iter_mut().enumerate() {
+                        let rect = Rect::from_min_size(pos2(300.0 * index as f32, 0.0), vec2(280.0, 400.0));
+                        let mut column = ui.new_child(UiBuilder::new().id_salt(index).max_rect(rect));
+                        let area = ScrollArea::vertical().auto_shrink([false, false]);
+                        let show = |area: ScrollArea, ui: &mut Ui| area.show(ui, |ui| ui.set_min_height(2000.0));
+                        let out = match index {
+                            0 => rail_scroll_area(&mut column, "library_list", area, show),
+                            1 => pane_scroll(&mut column, Bleed::default(), area, show),
+                            _ => wheel_scroll_area(&mut column, "side_panel", area, show),
+                        };
+                        *offset = out.state.clamped_offset().y;
+                    }
+                });
+                output.textures_delta.clear();
+            }
+            for (index, offset) in offsets.iter().enumerate() {
+                assert_eq!(*offset > 0.0, index == active, "origin column {active}, offsets {offsets:?}");
+            }
+        }
     }
 
     #[test]

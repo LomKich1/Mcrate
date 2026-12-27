@@ -14,6 +14,8 @@ mcrate-lyrics = { path = "../mcrate-lyrics" }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu", "persistence", "wayland", "x11"] }
 # Liquid Glass: рефракция + блюр шейдерами wgpu (MIT). 0.2.x требует egui 0.37; есть LiveBackdrop (стекло видит живой контент). API может меняться
 egui = "0.37"
+# Проверяем выбранный файл тем же разборщиком шрифтов, что использует egui.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # Собственный GPU-эффект удаления строк через paint callbacks egui-wgpu.
 egui-wgpu = "0.37"
 wgpu = "30"
@@ -39,7 +41,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 winit = "0.30"
-# Глобальные медиаклавиши (Play/Pause, Следующий, Предыдущий) работают и когда окно не в фокусе.
+# Системная панель воспроизведения (SMTC) для обычного окна Win32.
+windows = { version = "0.62.2", features = ["Media", "Storage_Streams", "Win32_System_WinRT"] }
+# Резервные глобальные медиаклавиши, если Windows не дала создать SMTC.
 # На Windows это RegisterHotKey: нужен цикл сообщений главного потока, его даёт winit.
 global-hotkey = "0.10"
 # Иконка в области уведомлений (трей) и её меню: окно можно скрыть, музыка продолжит играть.

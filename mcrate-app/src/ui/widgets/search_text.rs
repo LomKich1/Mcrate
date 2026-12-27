@@ -109,7 +109,7 @@ struct Canvas {
 }
 
 /// Редактор поля поиска в прямоугольнике `rect` с анимированным текстом.
-pub(super) fn animated_edit(ui: &mut Ui, theme: &Theme, rect: Rect, edit_id: Id, value: &mut String, hint: &str) -> Response {
+pub(in crate::ui) fn animated_edit(ui: &mut Ui, theme: &Theme, rect: Rect, edit_id: Id, value: &mut String, hint: &str) -> Response {
     let saved = ui.visuals().clone();
     let text_color = saved.override_text_color.unwrap_or_else(|| saved.widgets.inactive.text_color());
     let visuals = ui.visuals_mut();

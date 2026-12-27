@@ -57,10 +57,12 @@ const COMPACT_AVATAR_SIZE: f32 = 36.0;
 const COMPACT_HEADER_BACK_WIDTH: f32 = 48.0;
 /// Участок прокрутки, на котором аватар успевает уменьшиться до размера мини-шапки и сдвинуться к своему месту, px.
 /// Он короче пути подъёма, поэтому аватар становится маленьким ещё до того, как доберётся до строки с кнопкой «назад».
-const COMPACT_AVATAR_SHRINK_DISTANCE: f32 = 110.0;
+const DOCK_SCROLL_FACTOR: f32 = 2.5;
+const COMPACT_AVATAR_SHRINK_DISTANCE: f32 = 110.0 * DOCK_SCROLL_FACTOR;
 /// Участок прокрутки, на котором аватар доезжает до мини-шапки, px. Длиннее естественного пути подъёма (около 90 px):
 /// аватар сначала идёт вместе с содержимым, а потом плавно тормозит у своего места, а не «щёлкает» в него.
-const COMPACT_AVATAR_RISE_DISTANCE: f32 = 170.0;
+const COMPACT_AVATAR_RISE_DISTANCE: f32 = 170.0 * DOCK_SCROLL_FACTOR;
+
 /// Зазор между аватаром и ником в закреплённой строке, px.
 const COMPACT_AVATAR_GAP: f32 = 10.0;
 
@@ -136,8 +138,8 @@ impl McrateApp {
             // и по мере прокрутки уменьшает и переносит на своё место, так что это один и тот же аватар.
             let mut head_avatar = Rect::NOTHING;
             let output = pane_scroll(ui, self.bleed, scroll, |area, ui| {
-                area.show(ui, |ui| {
-                    crate::ui::autoscroll::apply_to_area(ui);
+                area.show_viewport(ui, |ui, viewport| {
+                    let offset = viewport.top().max(0.0);
                     // Под мини-шапкой в начале прокрутки оставляем место, чтобы она не закрывала большую шапку.
                     ui.add_space(COMPACT_CONTENT_TOP);
                     action = artist_head(ui, theme, page, is_subscribed, &mut head_avatar);
@@ -146,13 +148,14 @@ impl McrateApp {
                     ui.add_space(TABS_CONTENT_GAP);
                     action = self.artist_sections_swap(ui, theme, page, frame).or(action.take());
                     scroll_end_padding(ui, self.bottom_inset);
+                    offset
                 })
             });
 
             // То же затемнение, что на «Понравившихся»: сверху под мини-шапкой, снизу над плеером.
             let panel_top = sticky_rect.top() - self.bleed.top;
             page_edge_fades(ui, theme, self.bleed, (panel_top, sticky_rect.bottom()), self.bottom_inset);
-            let offset = output.state.clamped_offset().y;
+            let offset = output.inner;
             let dock = DockInput { head_avatar, offset, bleed: self.bleed };
             back = artist_sticky_header(ui, theme, (&artist.name, page), dock, sticky_rect);
         });
@@ -717,6 +720,14 @@ mod tests {
             assert!(rise >= prev);
             prev = rise;
         }
+    }
+
+    #[test]
+    fn only_docking_uses_the_extended_scroll_range() {
+        assert_eq!(avatar_dock_progress(137.5, false).0, 0.5);
+        assert!(avatar_dock_progress(110.0, false).0 < 1.0);
+        assert_eq!(avatar_dock_progress(275.0, false).0, 1.0);
+        assert_eq!(avatar_dock_progress(425.0, false).1, 1.0);
     }
 
     #[test]

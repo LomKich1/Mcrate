@@ -134,8 +134,15 @@ const HANDLE_W_PRESSED: f32 = 2.0;
 pub(super) fn paint_m3_handle(ui: &Ui, theme: &Theme, resp: &Response, (center, height): (Pos2, f32), color: Color32) -> f32 {
     let p = &theme.palette;
     // Ширина ручки меняется плавно (0.1 с), как в M3.
-    let target = if resp.is_pointer_button_down_on() { HANDLE_W_PRESSED } else { HANDLE_W };
-    let width = ui.ctx().animate_value_with_time(resp.id.with("handle_w"), target, 0.1);
+    let target = if resp.is_pointer_button_down_on() {
+        HANDLE_W_PRESSED
+    } else if resp.hovered() && resp.enabled() {
+        8.0
+    } else {
+        HANDLE_W
+    };
+    let secs = if theme.settings.reduce_motion { 0.0 } else { 0.12 };
+    let width = ui.ctx().animate_value_with_time(resp.id.with("handle_w"), target, secs);
     let handle = Rect::from_center_size(center, vec2(width, height));
     ui.painter().add(smooth_rect(handle, width / 2.0, color));
     if resp.has_focus() {
@@ -154,7 +161,8 @@ fn paint_glass_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
     let p = &theme.palette;
     let SliderPaint { resp, left, right, cy, x, active, track_bg, fg, .. } = s;
     let painter = ui.painter();
-    let track_height = ui.ctx().animate_value_with_time(resp.id.with("glass_track_height"), if active { 7.0 } else { 5.0 }, 0.12);
+    let secs = if theme.settings.reduce_motion { 0.0 } else { 0.12 };
+    let track_height = ui.ctx().animate_value_with_time(resp.id.with("glass_track_height"), if active { 7.0 } else { 5.0 }, secs);
     let track_rect = Rect::from_min_max(pos2(left, cy - track_height / 2.0), pos2(right, cy + track_height / 2.0));
     painter.rect_filled(track_rect, track_height / 2.0, track_bg);
     if x > left {
@@ -164,7 +172,7 @@ fn paint_glass_slider(ui: &Ui, theme: &Theme, s: SliderPaint<'_>) {
             fg,
         ));
     }
-    let thumb_r = ui.ctx().animate_value_with_time(resp.id.with("glass_thumb_radius"), if active { 9.5 } else { 7.5 }, 0.12);
+    let thumb_r = ui.ctx().animate_value_with_time(resp.id.with("glass_thumb_radius"), if active { 9.5 } else { 7.5 }, secs);
     // Ручка без обводки и без второго стекла: под курсором она просто растёт.
     painter.circle_filled(pos2(x, cy + 1.2), thumb_r + 0.5, egui::Color32::from_black_alpha(54));
     painter.circle_filled(pos2(x, cy), thumb_r, egui::Color32::WHITE);

@@ -25,7 +25,12 @@ impl Controller {
         if let Some(engine) = &self.engine {
             engine.reset_local_data(); // звук, очередь, кэш потока, загрузки: в потоке движка
         }
-        let errors = mcrate_core::reset::wipe_local_data();
+        let mut errors = mcrate_core::reset::wipe_local_data();
+        for kind in [mcrate_core::ProviderKind::Yandex, mcrate_core::ProviderKind::Vk] {
+            if let Err(message) = self.set_catalog_token(kind, None) {
+                errors.push(format!("{}: {message}", super::provider_label(kind)));
+            }
+        }
         self.local.clear();
         if let Some(covers) = &self.covers {
             covers.clear();

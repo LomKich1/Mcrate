@@ -10,15 +10,15 @@ mod crossfade; // кроссфейд: кривые и ход фейда (вну�
 mod gain; // усиление нормализации на уровне источника: у каждого трека своё (внутренний)
 mod growing_file; // чтение файла, который ещё докачивается (внутренний)
 mod loudness; // измерение громкости трека по EBU R128 (внутренний)
-mod queue_persist; // очередь движка <-> вид для файла (внутренний)
-mod normalize; // нормализация громкости: настройки, усиление, плавная смена
+mod normalize;
+mod queue_persist; // очередь движка <-> вид для файла (внутренний) // нормализация громкости: настройки, усиление, плавная смена
 pub use normalize::{DEFAULT_TARGET_LUFS, PlaybackSettings};
 mod stitch; // бесшовный стык: учёт треков, дописанных в очередь деки (внутренний)
 mod stream_cache; // кэш скачанных онлайн-треков (внутренний, наружу не торчит)
 mod visualizer; // неблокирующий анализатор аудио для визуализатора
 pub mod volume; // ползунок громкости и выключение звука
-pub use volume::{DEFAULT_VOLUME, VOLUME_CURVE_POWER, Volume, gain_for};
 pub use visualizer::{VISUALIZER_POINTS, VisualizerFrame};
+pub use volume::{DEFAULT_VOLUME, VOLUME_CURVE_POWER, Volume, gain_for};
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -118,7 +118,10 @@ impl Deck {
 
     /// Убрать из деки всё, что в ней есть (заодно ставит её на паузу).
     fn clear(&self) {
-        *self.ctx() = None;
+        if let Some(ctx) = self.ctx().take() {
+            // clear у rodio ждёт звуковой поток, а тот может ждать новых байтов.
+            ctx.cancel.store(true, Ordering::Relaxed);
+        }
         self.stitch().reset(); // дописанные треки уйдут вместе с очередью
         self.player.clear();
     }
@@ -142,18 +145,43 @@ pub struct AudioPlayer {
 }
 
 /// Всё, что нужно, чтобы заново открыть докачиваемый файл (для перемотки).
+#[derive(Clone)]
 struct StreamCtx {
     part: PathBuf,
     dest: PathBuf,
     progress: DownloadProgress,
     /// Подсказка формата для декодера (расширение итогового файла).
     hint: Option<String>,
-    /// Файл в формате MP4: назад по нему перематывать нельзя, поэтому каждая перемотка
-    /// строит НОВЫЙ декодер с начала файла и перематывает вперёд (см. `seek`).
-    rebuild_on_seek: bool,
+    mp4: bool,
+    /// У каждого декодера свой флаг, а прогресс скачивания общий.
+    cancel: Arc<AtomicBool>,
     /// С какого места трека начался текущий декодер: `Player` считает позицию от начала
     /// своего источника, а после пересборки источник начинается не с нуля.
     offset: Duration,
+}
+
+/// Декодер уже прочёл первый блок в новой позиции: можно передать его звуковому потоку.
+struct PreparedSeek {
+    ctx: StreamCtx,
+    source: rodio::source::Buffered<Decoder<GrowingFile>>,
+}
+
+impl StreamCtx {
+    /// Для MP4 перематываем только вперёд от начала. У остальных форматов даже успешный
+    /// try_seek может лишь переставить указатель за скачанные байты: buffered дожидается
+    /// первого блока звука, не теряя его и не полагаясь на оценку длины по размеру файла.
+    fn prepare_seek(mut self, pos: Duration, cancel: Arc<AtomicBool>) -> Result<PreparedSeek, AudioError> {
+        self.cancel = cancel;
+        self.offset = pos;
+        let reader = GrowingFile::open(&self.part, &self.dest, self.progress.clone())?.with_cancel(self.cancel.clone());
+        let mut decoder = build_stream_decoder(reader, self.mp4, self.hint.as_deref())?;
+        decoder.try_seek(pos)?;
+        let source = decoder.buffered();
+        if source.is_exhausted() && !self.progress.is_finished() {
+            return Err(AudioError::Engine("нет данных для перемотки".to_string()));
+        }
+        Ok(PreparedSeek { ctx: self, source })
+    }
 }
 
 impl AudioPlayer {
@@ -214,7 +242,8 @@ impl AudioPlayer {
             Available::Timeout => return Err(AudioError::Engine("данные не приходят".to_string())),
         }
         let hint = dest.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
-        let reader = GrowingFile::open(part, dest, progress.clone())?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let reader = GrowingFile::open(part, dest, progress.clone())?.with_cancel(cancel.clone());
         let mp4 = reader.looks_like_mp4();
         let decoder = build_stream_decoder(reader, mp4, hint.as_deref())?;
         let total = decoder.total_duration();
@@ -225,7 +254,8 @@ impl AudioPlayer {
             dest: dest.to_path_buf(),
             progress: progress.clone(),
             hint,
-            rebuild_on_seek: mp4,
+            mp4,
+            cancel,
             offset: Duration::ZERO,
         });
         deck.append(decoder, &self.visualizer);
@@ -524,33 +554,29 @@ impl AudioPlayer {
     /// перемотка вперёд до нужного места (по уже скачанным данным это быстро), и он заменяет
     /// старый. Прямая перемотка назад там ненадёжна: декодер помнит лишь последние ~64 КБ,
     /// а на более далёкую перемотку отвечает «успехом», после которого звук просто кончается.
-    /// Перематывать дальше скачанного нельзя: вызов будет ждать данные (см. `play_stream`).
+    /// Вызов синхронный: для растущего файла движок готовит декодер в фоне.
     pub fn seek(&self, pos: Duration) -> Result<(), AudioError> {
         let deck = self.active_deck();
-        let rebuild = deck
-            .ctx()
-            .as_ref()
-            .and_then(|c| c.rebuild_on_seek.then(|| (c.part.clone(), c.dest.clone(), c.progress.clone(), c.hint.clone())));
-        let Some((part, dest, progress, hint)) = rebuild else {
+        let stream = deck.ctx().clone();
+        if let Some(ctx) = stream {
+            let seek = ctx.prepare_seek(pos, Arc::default())?;
+            self.install_seek(seek, deck.player.is_paused());
+        } else {
             deck.player.try_seek(pos)?;
-            return Ok(());
-        };
-
-        let reader = GrowingFile::open(&part, &dest, progress)?;
-        let mut decoder = build_stream_decoder(reader, true, hint.as_deref())?;
-        decoder.try_seek(pos)?; // читает данные вперёд до нужного места
-        let was_paused = deck.player.is_paused();
-        deck.stitch().reset(); // дописанный следующий трек уходит вместе со старым декодером
-        deck.player.clear(); // заодно ставит на паузу
-        self.visualizer.clear();
-        deck.append(decoder, &self.visualizer);
-        if !was_paused {
-            deck.player.play();
-        }
-        if let Some(ctx) = deck.ctx().as_mut() {
-            ctx.offset = pos;
         }
         Ok(())
+    }
+
+    /// Очистка деки сбрасывает позицию rodio, но не усиление трека. Смещение хранится в ctx.
+    fn install_seek(&self, seek: PreparedSeek, paused: bool) {
+        let deck = self.active_deck();
+        deck.clear();
+        self.visualizer.clear();
+        *deck.ctx() = Some(seek.ctx);
+        deck.append(seek.source, &self.visualizer);
+        if !paused {
+            deck.player.play();
+        }
     }
 }
 
@@ -665,6 +691,63 @@ mod stream_tests {
         let decoder = build_stream_decoder(reader, false, Some("wav")).unwrap();
         assert_eq!(decoder.count(), 3 * 8000); // все сэмплы на месте, ни одного не потеряно
         writer.join().unwrap();
+    }
+
+    /// Длину загрузки не сообщаем: готовность определяется декодированием, а не долей байтов.
+    fn partial_wav(dir: &TempDir, data: &[u8]) -> StreamCtx {
+        let part = dir.0.join("stream.wav.part");
+        fs::write(&part, data).unwrap();
+        let progress = DownloadProgress::new();
+        progress.add_bytes(data.len() as u64);
+        StreamCtx {
+            part,
+            dest: dir.0.join("stream.wav"),
+            progress,
+            hint: Some("wav".to_owned()),
+            mp4: false,
+            cancel: Arc::default(),
+            offset: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn seek_waits_for_target_samples_not_download_completion() {
+        let dir = TempDir::new("seek-grow");
+        let data = sine_wav(30);
+        let stream = partial_wav(&dir, &data[..160_000]);
+        let target = Duration::from_secs(15);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = stream.clone();
+        thread::spawn(move || tx.send(ctx.prepare_seek(target, Arc::default())).unwrap());
+        assert!(matches!(rx.recv_timeout(Duration::from_millis(150)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+
+        let mut file = fs::OpenOptions::new().append(true).open(&stream.part).unwrap();
+        file.write_all(&data[160_000..320_000]).unwrap();
+        stream.progress.add_bytes(160_000);
+        let prepared = rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+        assert_eq!(prepared.ctx.offset, target);
+        assert!(!stream.progress.is_finished());
+        file.write_all(&data[320_000..]).unwrap();
+        stream.progress.add_bytes((data.len() - 320_000) as u64);
+        stream.progress.finish();
+        assert_eq!(prepared.source.count(), 15 * 8000, "смещение должно совпадать с реальными сэмплами");
+    }
+
+    #[test]
+    fn cancelling_seek_leaves_other_readers_and_download_alive() {
+        let dir = TempDir::new("seek-cancel");
+        let stream = partial_wav(&dir, &sine_wav(30)[..160_000]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (ctx, flag) = (stream.clone(), cancel.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(ctx.prepare_seek(Duration::from_secs(20), flag).is_err()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        assert!(!stream.progress.is_cancelled());
+        assert!(!stream.cancel.load(Ordering::Relaxed));
+        let prepared = stream.prepare_seek(Duration::from_secs(1), Arc::default()).unwrap();
+        assert!(!prepared.source.is_exhausted());
     }
 
     #[test]

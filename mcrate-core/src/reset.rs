@@ -1,7 +1,7 @@
 //! Полный сброс: стирание всех локальных данных приложения.
 //!
 //! Удаляются только файлы самого Mcrate: списки (лайки, история, плейлисты, подписки, очередь, жанры, профиль,
-//! список своей коллекции), аватарка, сохранённый `client_id` SoundCloud, кэш обложек и постоянные загрузки.
+//! список своей коллекции), аватарка, баннер профиля, фон, сохранённый `client_id` SoundCloud, кэш обложек и постоянные загрузки.
 //! Музыкальные файлы пользователя не трогаются: в `library.txt` лежат только пути к ним. Аккаунты на сервисах
 //! остаются как были: сюда не попадает ни один сетевой вызов. Токен лежит в хранилище паролей системы и стирается
 //! отдельно (`TokenStore::delete`), потому что файлом он не является.
@@ -23,6 +23,7 @@ fn state_files() -> Vec<PathBuf> {
         paths::playlists_file(),
         paths::profile_file(),
         paths::avatar_file(),
+        paths::profile_banner_file(),
         paths::background_file(),
         paths::soundcloud_client_id_file(),
         paths::downloads_index_file(),
@@ -145,7 +146,9 @@ mod tests {
     fn state_lists_cover_every_stored_file() {
         // Если AppData недоступен, списки пусты и сброс ничего не делает; иначе в них все файлы приложения.
         if paths::app_dir().is_some() {
-            assert_eq!(state_files().len(), 11);
+            let files = state_files();
+            assert_eq!(files.len(), 14);
+            assert!(files.contains(&paths::profile_banner_file().unwrap()));
             assert_eq!(state_dirs().len(), 2);
         }
     }

@@ -10,12 +10,14 @@
 //! Ошибка загрузки превращается в ошибку чтения.
 //!
 //! Важно: читает этот файл декодер внутри звукового потока rodio. Пока данных нет, звук
-//! молчит (это и есть «буферизация»); команды движка при этом тоже могут подвиснуть до прихода
-//! данных, поэтому движок начинает играть, только когда скачан запас (см. `START_BYTES` в engine.rs).
+//! молчит (это и есть «буферизация»). При перемотке можно прервать ожидание одного декодера,
+//! не отменяя докачку для нового.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use mcrate_net::{Available, DownloadProgress};
@@ -32,6 +34,7 @@ pub(crate) struct GrowingFile {
     /// Наша позиция чтения (ведём сами: нужно знать, чего ждать).
     pos: u64,
     progress: DownloadProgress,
+    cancel: Arc<AtomicBool>,
     /// Первые байты файла (для определения формата).
     header: [u8; HEADER_LEN],
 }
@@ -46,7 +49,13 @@ impl GrowingFile {
         let n = file.read(&mut header)?; // меньше HEADER_LEN можно получить только у крошечного файла
         header[n..].fill(0);
         file.seek(SeekFrom::Start(0))?;
-        Ok(Self { file, pos: 0, progress, header })
+        Ok(Self { file, pos: 0, progress, cancel: Arc::default(), header })
+    }
+
+    /// Отмена относится только к этому читателю: загрузчик и другие декодеры продолжают работу.
+    pub(crate) fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// Файл начинается как MP4 (блок `ftyp` на байтах 4..8)? Для такого файла нельзя включать
@@ -63,6 +72,9 @@ impl Read for GrowingFile {
             return Ok(0);
         }
         loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Ok(0);
+            }
             // Нужен байт с номером pos, то есть записано должно быть не меньше pos + 1
             match self.progress.wait_for_bytes(self.pos + 1, WAIT_STEP) {
                 Available::Data(written) => {

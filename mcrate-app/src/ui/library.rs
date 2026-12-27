@@ -8,18 +8,18 @@ use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
 use super::components::{
     EmptyText, HEADER_ROW_H, Tab, TabsField, TitleRow, bleed_under_header, bottom_fade, columned_track_list, draw_header_in, empty_state,
-    empty_state_top_space, empty_state_with, floating_tab_strip, header_tabs_rect, pinned_tab_strip, reserve_header, title_row,
-    title_scroll_page, title_shown_after, top_fade,
+    empty_state_top_space, empty_state_with, floating_tab_strip, header_tabs_rect, pinned_tab_strip, reserve_header, tabs_total_width,
+    title_row, title_scroll_page, top_fade,
 };
 use super::format::{fmt_date, fmt_total_duration, tracks_word};
 use super::home::LIKED_SCOPE_TABS;
 use super::layout::{Bleed, centered_column, rows_in_view};
 use super::like_reveal;
-use super::playlist_page::PageSource;
+use super::playlist_page::{BUTTON_H, Dock, PageSource, paint_backdrop, playback_buttons};
 use super::widgets::{
-    BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, IconButton, LikedButtonState, RowCells, apply_list_gap, collage_sample, elided,
-    error_banner, icon_button, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button, playlist_cover,
-    track_columns_header,
+    BUTTON_PRESS_SECS, ButtonKind, ColumnSpec, LikedButtonState, PressShift, RowCells, apply_list_gap, collage_sample, elided,
+    error_banner, loading_indicator, paint_liked_download_button, paint_sync_button, pill_button, playlist_cover, press_button,
+    press_content, track_columns_header,
 };
 use super::window_layout::EDGE;
 use crate::app::{McrateApp, View};
@@ -48,12 +48,10 @@ const ALBUM_LOADING_SIZE: f32 = 36.0;
 const NO_SCOPE_LIKES_TEXT: &str = "Лайков с этого сервиса пока нет";
 /// Ширина блока кнопок «Файлы» и «Папка» в шапке локальной коллекции, px.
 const LOCAL_BUTTONS_W: f32 = 250.0;
-/// Высота ряда кнопок воспроизведения в узкой шапке (кнопки Liquid Glass не ниже 44), px.
-const PLAYBACK_BUTTON_H: f32 = 44.0;
 /// С этой ширины колонки шапка коллекции крупная (обложка слева от названия), уже: компактная.
 const HERO_WIDE_MIN_WIDTH: f32 = 640.0;
 /// Сторона обложки в крупной шапке, px.
-const HERO_COVER_SIZE: f32 = 200.0;
+const HERO_COVER_SIZE: f32 = 188.0;
 /// Сторона обложки в компактной шапке, px.
 const COMPACT_COVER_SIZE: f32 = 96.0;
 /// Зазор между обложкой и текстом в крупной шапке, px.
@@ -61,25 +59,15 @@ const HERO_TEXT_GAP: f32 = 24.0;
 /// Зазор между строками текста крупной шапки (подпись, название, число треков), px.
 const HERO_LINE_GAP: f32 = 10.0;
 /// Зазор между шапкой и рядом кнопок, px.
-const HERO_ACTIONS_GAP: f32 = 24.0;
+const HERO_ACTIONS_GAP: f32 = 20.0;
 /// Зазор между рядом кнопок и заголовком таблицы, px.
 const ACTIONS_TABLE_GAP: f32 = 12.0;
-/// Диаметр круглой кнопки «Слушать» в крупной шапке, px.
-const HERO_PLAY_SIZE: f32 = 56.0;
 /// Зазор между кнопками ряда в крупной шапке, px.
 const HERO_ACTIONS_ITEM_GAP: f32 = 12.0;
-/// С какого смещения прокрутки (px) название начинает проявляться в верхней строке: крупное название шапки уже уехало вверх.
-const HERO_TITLE_REVEAL_START: f32 = 120.0;
-/// То же для компактной шапки, где название стоит рядом с маленькой обложкой, px.
-const COMPACT_TITLE_REVEAL_START: f32 = 16.0;
 /// Высота полосы над нижним краем шапки, в которой затемнение растворяется, чтобы у шапки не было резкой границы.
 const HEADER_FADE: f32 = 20.0;
 /// Насколько ниже шапки кончается затемнение, px.
 const HEADER_FADE_DROP: f32 = 14.0;
-/// Сторона интерактивной области круглых кнопок под обложкой (массовая загрузка, синхронизация), px.
-const LIKED_DOWNLOAD_BUTTON_SIDE: f32 = 44.0;
-/// Зазор между круглыми кнопками под обложкой, px.
-const ROUND_BUTTONS_GAP: f32 = 4.0;
 
 /// Источник треков, для которого строится общая страница коллекции.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,6 +107,23 @@ impl TrackCollectionKind {
     fn has_source_badges(self) -> bool {
         self == Self::Downloaded
     }
+}
+
+/// Сокращаем подписи только когда полная полоса не помещается. Обе темы получают одни и те же размеры и порядок вкладок.
+fn liked_service_tabs(ui: &Ui, theme: &Theme, width: f32) -> Vec<Tab<'static>> {
+    let mut tabs: Vec<_> = LIKED_SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+    if tabs_total_width(ui, &tabs) <= width {
+        return tabs;
+    }
+    const SHORT: [&str; LIKED_SCOPE_TABS.len()] = ["Все", "SC", "YT", "DZ", "ЯМ", "VK", "ПК"];
+    for (tab, label) in tabs.iter_mut().zip(SHORT) {
+        *tab = Tab::fit(ui, theme, label);
+    }
+    let excess = (tabs_total_width(ui, &tabs) - width).max(0.0) / tabs.len() as f32;
+    for tab in &mut tabs {
+        tab.width = (tab.width - excess).max(0.0);
+    }
+    tabs
 }
 
 impl McrateApp {
@@ -228,13 +233,15 @@ impl McrateApp {
     /// прозрачная: место под неё занято, а рисуется она после списка, который уходит под неё до верха панели.
     fn track_collection_page(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) -> bool {
         centered_column(ui, f32::INFINITY, |ui| {
-            let tabs_rect = self.liked_tabs_rect(ui, theme, kind);
+            let liked_tabs = self.liked_tabs(ui, theme, kind);
+            let tabs_rect = liked_tabs.as_ref().map(|(rect, _)| *rect);
             let height = tabs_rect.map_or(HEADER_ROW_H, |tabs| (tabs.bottom() - ui.cursor().top()).max(HEADER_ROW_H));
             let header = reserve_header(ui, height);
             ui.add_space(10.0);
 
             let retry = self.collection_notices(ui, theme, kind);
             let mut clicked = None;
+            let mut dock = None;
             if self.collection_total(kind) == 0 {
                 self.empty_collection(ui, theme, kind);
             } else {
@@ -244,16 +251,33 @@ impl McrateApp {
                 let bleed = bleed_under_header(ui, theme, self.bleed, header);
                 // Полоса прокрутки начинается ниже затемнения: под ним она бы тускнела и пряталась.
                 let bar_top = header.bottom() + HEADER_FADE_DROP;
-                clicked = self.track_collection_scroll_page(ui, theme, bleed, (count, current.as_ref(), playing), (kind, bar_top));
+                let (hit, origin, offset) =
+                    self.track_collection_scroll_page(ui, theme, bleed, (count, current.as_ref(), playing), (kind, bar_top));
+                clicked = hit;
+                dock = Some((origin, offset));
             }
             if theme.page_blur_active() || self.collection_total(kind) > 0 {
                 // Обрабатываем края до закреплённой шапки, чтобы её текст оставался резким.
                 let panel_top = header.top() - self.bleed.top;
                 page_edge_fades(ui, theme, self.bleed, (panel_top, header.bottom()), self.bottom_inset);
             }
+            if let Some((origin, offset)) = dock {
+                let mut bar = header.with_max_y(header.top() + HEADER_ROW_H);
+                if kind == TrackCollectionKind::Local {
+                    bar.max.x -= LOCAL_BUTTONS_W + 8.0;
+                }
+                if let Some(tabs) = tabs_rect.filter(|tabs| tabs.top() < bar.bottom()) {
+                    bar.max.x = tabs.left().max(bar.left() + 60.0);
+                }
+                let key = self.collection_cover_key(kind);
+                let sample = collage_sample(self.collection_items(kind));
+                origin.paint(ui, theme, bar, offset, &self.collection_title(kind), |ui, rect, radius| {
+                    playlist_cover(ui, theme, rect, (&key, &sample), radius);
+                });
+            }
             draw_header_in(ui, header, |ui| self.track_collection_header(ui, theme, kind));
-            if let Some(tabs) = tabs_rect {
-                draw_header_in(ui, tabs, |ui| self.liked_scope_pinned(ui, theme));
+            if let Some((rect, tabs)) = liked_tabs {
+                draw_header_in(ui, rect, |ui| self.liked_scope_pinned(ui, theme, &tabs));
             }
             if let Some(index) = clicked {
                 self.ctl.play_list(self.filtered.clone(), index);
@@ -262,8 +286,7 @@ impl McrateApp {
         })
     }
 
-    /// Прокручиваемая часть страницы: шапка коллекции, кнопки, заголовок таблицы и строки. Всё едет вместе, а когда
-    /// название шапки уходит за верх страницы, оно появляется в верхней строке (`track_collection_header`).
+    /// Раскладка оставляет место обложки и заголовка. Сами они рисуются поверх прокрутки через `Dock`.
     fn track_collection_scroll_page(
         &mut self,
         ui: &mut Ui,
@@ -271,18 +294,24 @@ impl McrateApp {
         bleed: Bleed,
         view: (usize, Option<&(String, ProviderKind)>, bool),
         (kind, bar_top): (TrackCollectionKind, f32),
-    ) -> Option<usize> {
+    ) -> (Option<usize>, Dock, f32) {
         let (count, current, playing) = view;
         let mut clicked = None;
-        title_scroll_page(ui, bleed, (self.bottom_inset, bar_top), kind.scroll_key(), |ui| {
+        let (dock, offset) = title_scroll_page(ui, bleed, (self.bottom_inset, Some(bar_top)), kind.scroll_key(), |ui, offset| {
             let wide = hero_is_wide(ui.available_width());
-            self.collection_hero(ui, theme, kind, wide);
+            let cover_h = if wide { HERO_COVER_SIZE } else { COMPACT_COVER_SIZE };
+            let start = ui.cursor().min;
+            let bottom = start.y + cover_h + HERO_ACTIONS_GAP + BUTTON_H + 20.0;
+            let background =
+                Rect::from_min_max(start - vec2(bleed.left, bleed.top), pos2(start.x + ui.available_width() + bleed.right, bottom));
+            paint_backdrop(ui, theme, background, None, self.collection_items(kind).first(), offset);
+            let dock = self.collection_hero(ui, theme, kind, wide, offset);
             ui.add_space(if wide { HERO_ACTIONS_GAP } else { 10.0 });
-            self.collection_actions(ui, theme, kind, (count, wide));
+            self.collection_actions(ui, theme, kind, count > 0);
             ui.add_space(if wide { ACTIONS_TABLE_GAP } else { 18.0 });
             if count == 0 {
                 ui.label(RichText::new(NO_SCOPE_LIKES_TEXT).color(theme.palette.on_surface_variant));
-                return;
+                return dock;
             }
             if wide {
                 track_columns_header(ui, theme, self.column_spec(kind));
@@ -293,30 +322,25 @@ impl McrateApp {
             if !theme.glass_active() {
                 ui.add_space(10.0);
             }
+            dock
         });
-        clicked
+        (clicked, dock, offset)
     }
 
     /// Шапка коллекции. Широкая: обложка слева, справа снизу вверх число треков с длительностью, название и подпись вида.
     /// Узкая: маленькая обложка и название рядом. Число и длительность считаются по показанным трекам (у «Понравившихся» с учётом вкладки сервиса).
-    fn collection_hero(&self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind, wide: bool) {
-        let cover_key = self.collection_cover_key(kind);
-        // Обложка коллекции: коллаж из её треков (вкладка сервиса её не меняет). Пустая коллекция остаётся плиткой по ключу.
-        let sample = collage_sample(self.collection_items(kind));
+    fn collection_hero(&self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind, wide: bool, offset: f32) -> Dock {
         let title = self.collection_title(kind);
         if !wide {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(COMPACT_COVER_SIZE), Sense::hover());
-                playlist_cover(ui, theme, rect, (&cover_key, &sample), theme.shape_radius(crate::theme::ShapeRole::Medium) as f32);
-                ui.add_space(14.0);
-                let title = RichText::new(&*title).size(theme.text_size(crate::theme::TextRole::TitleLarge)).strong();
-                ui.add(egui::Label::new(title).truncate()); // по середине высоты обложки
-            });
-            return;
+            let (cover, _) = ui.allocate_exact_size(Vec2::splat(COMPACT_COVER_SIZE), Sense::hover());
+            return Dock {
+                cover,
+                title: cover.right_center() + vec2(14.0, 0.0),
+                font: theme.text_size(crate::theme::TextRole::TitleLarge),
+            };
         }
         let (hero, _) = ui.allocate_exact_size(vec2(ui.available_width(), HERO_COVER_SIZE), Sense::hover());
         let cover = Rect::from_min_size(hero.min, Vec2::splat(HERO_COVER_SIZE));
-        playlist_cover(ui, theme, cover, (&cover_key, &sample), theme.shape_radius(crate::theme::ShapeRole::Large) as f32);
         let text_left = cover.right() + HERO_TEXT_GAP;
         let max_w = (hero.right() - text_left).max(0.0);
         let p = &theme.palette;
@@ -327,12 +351,20 @@ impl McrateApp {
         let caption = elided(painter, self.collection_caption(kind), role(crate::theme::TextRole::LabelLarge), p.on_surface, max_w);
         // Снизу вверх: нижняя линия текста стоит на нижней грани обложки.
         let mut bottom = hero.bottom();
-        for galley in [meta, name, caption] {
+        let mut dock = Dock { cover, title: cover.center(), font: theme.text_size(crate::theme::TextRole::DisplayMedium) };
+        let mut painter = painter.clone();
+        painter.multiply_opacity(Dock::details_alpha(offset, theme.settings.reduce_motion));
+        for (index, galley) in [meta, name, caption].into_iter().enumerate() {
             let top = bottom - galley.size().y;
             let gap = if galley.size().y > 40.0 { HERO_LINE_GAP / 2.0 } else { HERO_LINE_GAP };
-            painter.galley(pos2(text_left, top), galley, p.on_surface);
+            if index == 1 {
+                dock.title = pos2(text_left, top + galley.size().y * 0.5);
+            } else {
+                painter.galley(pos2(text_left, top), galley, p.on_surface);
+            }
             bottom = top - gap;
         }
+        dock
     }
 
     /// Подпись вида над названием в широкой шапке.
@@ -370,43 +402,35 @@ impl McrateApp {
         }
     }
 
-    /// Ряд кнопок под шапкой. Широкий: круглая «Слушать», «Перемешать» значком и круглые кнопки «Понравившихся».
-    /// Узкий: те же действия таблетками. `view`: сколько показано (от этого зависят кнопки воспроизведения) и широкая ли шапка.
-    fn collection_actions(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind, view: (usize, bool)) {
-        let (filtered, wide) = view;
-        let round = kind == TrackCollectionKind::Liked && !self.collection_items(kind).is_empty();
-        let flags = (filtered > 0, round);
-        let (shuffle, play) = if wide { self.hero_actions(ui, theme, flags) } else { self.narrow_actions(ui, theme, flags) };
-        if shuffle {
+    /// Основная пара кнопок не разрывается, на узком экране переносим только действия с лайками.
+    fn collection_actions(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind, playback: bool) {
+        let liked = kind == TrackCollectionKind::Liked;
+        let mut second_row = false;
+        let row = vec2(ui.available_width(), BUTTON_H);
+        let layout = Layout::left_to_right(Align::Center);
+        let (play, shuffle) = ui
+            .allocate_ui_with_layout(row, layout, |ui| {
+                ui.spacing_mut().item_spacing.x = HERO_ACTIONS_ITEM_GAP;
+                let clicked = if playback { playback_buttons(ui, theme) } else { (false, false) };
+                if liked {
+                    let required = if self.ctl.can_sync_accounts() { BUTTON_H * 2.0 + HERO_ACTIONS_ITEM_GAP } else { BUTTON_H };
+                    second_row = ui.available_width() < required;
+                    if !second_row {
+                        self.liked_round_buttons(ui, theme);
+                    }
+                }
+                clicked
+            })
+            .inner;
+        if second_row {
+            ui.allocate_ui_with_layout(row, layout, |ui| self.liked_round_buttons(ui, theme));
+        }
+        if shuffle && !self.ctl.queue.shuffle() {
             self.ctl.toggle_shuffle();
+        }
+        if play || shuffle {
             self.ctl.play_list(self.filtered.clone(), 0);
         }
-        if play {
-            self.ctl.play_list(self.filtered.clone(), 0);
-        }
-    }
-
-    /// Широкая шапка: круглая «Слушать», значок «Перемешать» и круглые кнопки «Понравившихся» в одном ряду.
-    /// `(playback, round)`: какие кнопки показывать. Возвращает `(перемешать, слушать)`.
-    fn hero_actions(&mut self, ui: &mut Ui, theme: &Theme, (playback, round): (bool, bool)) -> (bool, bool) {
-        if !playback && !round {
-            return (false, false);
-        }
-        let row = vec2(ui.available_width(), HERO_PLAY_SIZE);
-        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = HERO_ACTIONS_ITEM_GAP;
-            let mut clicked = (false, false);
-            if playback {
-                clicked.1 =
-                    icon_button(ui, theme, IconButton::new(Icon::Play, HERO_PLAY_SIZE, "Слушать").kind(ButtonKind::Filled)).clicked();
-                clicked.0 = icon_button(ui, theme, IconButton::new(Icon::Shuffle, LIKED_DOWNLOAD_BUTTON_SIDE, "Перемешать")).clicked();
-            }
-            if round {
-                self.liked_round_buttons(ui, theme);
-            }
-            clicked
-        })
-        .inner
     }
 
     /// Строки над списком: пояснение альбома. `true`: нажали «Повторить» у альбома.
@@ -415,12 +439,10 @@ impl McrateApp {
         kind == TrackCollectionKind::Album && self.album_notice(ui, theme)
     }
 
-    /// Верхняя строка: название (проявляется, когда название шапки коллекции уезжает за верх).
-    /// У локальной коллекции справа остаются кнопки выбора файлов и папки.
+    /// У пустой коллекции нет движущейся обложки. У локальной справа всегда доступны файлы и папки.
     fn track_collection_header(&mut self, ui: &mut Ui, theme: &Theme, kind: TrackCollectionKind) {
         let has_items = self.collection_total(kind) > 0;
-        let title_start = if hero_is_wide(ui.available_width()) { HERO_TITLE_REVEAL_START } else { COMPACT_TITLE_REVEAL_START };
-        let title_shown = if has_items { title_shown_after(ui, kind.scroll_key(), title_start) } else { 1.0 };
+        let title_shown = if has_items { 0.0 } else { 1.0 };
         let title = self.collection_title(kind);
         let ctl = &mut self.ctl;
         let header =
@@ -428,29 +450,9 @@ impl McrateApp {
         title_row(ui, theme, &header, &mut |ui| local_file_buttons(ui, theme, ctl, kind));
     }
 
-    /// Узкая раскладка: все кнопки в одном ряду высотой `PLAYBACK_BUTTON_H`.
-    fn narrow_actions(&mut self, ui: &mut Ui, theme: &Theme, (playback, round): (bool, bool)) -> (bool, bool) {
-        if !playback && !round {
-            return (false, false);
-        }
-        let row = vec2(ui.available_width(), PLAYBACK_BUTTON_H);
-        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
-            let mut clicked = (false, false);
-            if playback {
-                clicked.0 = pill_button(ui, theme, "Перемешать", Some(Icon::Shuffle), ButtonKind::Tonal).clicked();
-                clicked.1 = pill_button(ui, theme, "Слушать", Some(Icon::Play), ButtonKind::Filled).clicked();
-            }
-            if round {
-                self.liked_round_buttons(ui, theme);
-            }
-            clicked
-        })
-        .inner
-    }
-
     /// Круглые кнопки «скачать все» и (если есть вход в сервис) «синхронизировать» в текущем горизонтальном ряду.
     fn liked_round_buttons(&mut self, ui: &mut Ui, theme: &Theme) {
-        ui.spacing_mut().item_spacing.x = ROUND_BUTTONS_GAP;
+        ui.spacing_mut().item_spacing.x = HERO_ACTIONS_ITEM_GAP;
         let active = self.ctl.liked_downloads_in_progress();
         if liked_download_button(ui, theme, active).clicked() {
             if active {
@@ -471,24 +473,23 @@ impl McrateApp {
     }
 
     /// Место вкладок сервисов в шапке (`None`: вкладок у экрана нет). Вызывать до `reserve_header`: по курсору `ui`.
-    fn liked_tabs_rect(&self, ui: &Ui, theme: &Theme, kind: TrackCollectionKind) -> Option<Rect> {
+    fn liked_tabs(&self, ui: &Ui, theme: &Theme, kind: TrackCollectionKind) -> Option<(Rect, Vec<Tab<'static>>)> {
         if !self.liked_tabs_pinned(kind) {
             return None;
         }
-        let tabs: Vec<Tab> = LIKED_SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HEADER_ROW_H));
-        Some(header_tabs_rect(ui, theme, row, &self.collection_title(kind), &tabs))
+        let tabs = liked_service_tabs(ui, theme, row.width());
+        Some((header_tabs_rect(ui, theme, row, &self.collection_title(kind), &tabs), tabs))
     }
 
     /// Закреплённая полоса вкладок. `ui` стоит на её месте поверх прокрутки (`draw_header_in`).
-    fn liked_scope_pinned(&self, ui: &mut Ui, theme: &Theme) {
-        let tabs: Vec<Tab> = LIKED_SCOPE_TABS.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
+    fn liked_scope_pinned(&self, ui: &mut Ui, theme: &Theme, tabs: &[Tab]) {
         let selected = LIKED_SCOPE_TABS.iter().position(|(_, scope)| *scope == self.liked_scope).unwrap_or(0);
         if theme.glass_active() {
             // Страница резервирует место и запоминает полосу, стекло рисует `tab_glass_overlays` поверх страницы.
-            pinned_tab_strip(ui, TabsField::LikedScope, &tabs, selected);
+            pinned_tab_strip(ui, TabsField::LikedScope, tabs, selected);
         } else {
-            self.liked_scope_material3(ui, theme, &tabs, selected);
+            self.liked_scope_material3(ui, theme, tabs, selected);
         }
     }
 
@@ -667,12 +668,12 @@ fn pane_bottom(ui: &Ui) -> f32 {
     ui.ctx().content_rect().bottom() - EDGE
 }
 
-/// Плоская кнопка массовой загрузки без подложки. Вся область 44×44 остаётся нажимаемой.
+/// Массовая загрузка: сохраняем анимацию стрелки и отмену внутри тональной кнопки.
 fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Response {
-    use egui::{CursorIcon, Sense, vec2};
+    use egui::CursorIcon;
     use std::time::{Duration, Instant};
 
-    let (rect, response) = ui.allocate_exact_size(vec2(LIKED_DOWNLOAD_BUTTON_SIDE, LIKED_DOWNLOAD_BUTTON_SIDE), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON_H), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let animation_id = response.id.with("liked_download_click_animation");
     let stored = || ui.ctx().data(|data| data.get_temp::<Option<Instant>>(animation_id).flatten());
@@ -683,7 +684,7 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
     }
     let pressed_at = stored();
     let state = LikedButtonState { pressed_at, active, hovered: response.hovered() };
-    paint_liked_download_button(ui, theme, (rect, response.id), state);
+    tonal_action(ui, theme, rect, &response, |ui| paint_liked_download_button(ui, theme, (rect, response.id), state));
 
     if !active && pressed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs_f32(BUTTON_PRESS_SECS)) {
         ui.ctx().data_mut(|data| data.insert_temp(animation_id, Option::<Instant>::None));
@@ -691,15 +692,26 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
     crate::ui::tooltip::tip(response, theme, if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
 }
 
-/// Кнопка синхронизации с аккаунтами в стиле кнопки загрузки: без подложки, область 44×44. Значок вращается только
-/// пока идёт настоящая синхронизация. Во время неё нажатие ничего не делает.
+fn tonal_action(ui: &mut Ui, theme: &Theme, rect: Rect, resp: &egui::Response, icon: impl FnOnce(&mut Ui)) {
+    let (_, scale) = press_button(ui, resp.id, resp, rect);
+    press_content(ui, PressShift::uniform(rect.center(), scale), |ui| {
+        ui.painter().circle_filled(rect.center(), BUTTON_H * 0.5, theme.tonal_fill());
+        if resp.hovered() {
+            ui.painter().circle_filled(rect.center(), BUTTON_H * 0.5, theme.hover_lift(1.0));
+        }
+        super::ripple::state_layer(ui, theme, ui.painter(), resp, rect, BUTTON_H * 0.5);
+        icon(ui);
+    });
+}
+
+/// Значок вращается только во время синхронизации, повторное нажатие ничего не делает.
 fn sync_button(ui: &mut Ui, theme: &Theme, ctl: &Controller) -> egui::Response {
-    use egui::{CursorIcon, Sense, vec2};
+    use egui::CursorIcon;
 
     let syncing = ctl.account_syncing();
-    let (rect, response) = ui.allocate_exact_size(vec2(LIKED_DOWNLOAD_BUTTON_SIDE, LIKED_DOWNLOAD_BUTTON_SIDE), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(BUTTON_H), Sense::click());
     let response = if syncing { response } else { response.on_hover_cursor(CursorIcon::PointingHand) };
-    paint_sync_button(ui, theme, (rect, response.id), syncing);
+    tonal_action(ui, theme, rect, &response, |ui| paint_sync_button(ui, theme, (rect, response.id), syncing));
     let tip = match (syncing, ctl.likes_syncing()) {
         (false, _) => "Синхронизировать с аккаунтами",
         (true, true) => "Синхронизация лайков…",
@@ -734,4 +746,43 @@ fn collection_list_header(ui: &mut Ui, theme: &Theme, count: usize) {
         ui.label(RichText::new(count.to_string()).size(13.0).color(theme.palette.on_surface_variant));
     });
     ui.add_space(8.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Design, GraphicsSettings};
+    use crate::ui::components::take_tab_slots;
+
+    #[test]
+    fn liked_service_tabs_fit_and_stay_centered_in_both_themes() {
+        for design in [Design::Material3, Design::LiquidGlass] {
+            let theme = Theme::new(&GraphicsSettings { design, ..Default::default() });
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                for width in [320.0, 720.0, 1400.0] {
+                    let row = Rect::from_min_size(ui.cursor().min, vec2(width, HEADER_ROW_H));
+                    let tabs = liked_service_tabs(ui, &theme, width);
+                    let rect = header_tabs_rect(ui, &theme, row, "Понравившиеся", &tabs);
+                    assert_eq!(tabs.len(), LIKED_SCOPE_TABS.len());
+                    assert!(tabs.iter().all(|tab| tab.width > 0.0));
+                    assert!(tabs_total_width(ui, &tabs) <= width + 0.01);
+                    assert!((rect.center().x - row.center().x).abs() < 0.01);
+                    if width == 320.0 {
+                        assert_eq!(tabs[4].label, "ЯМ");
+                    }
+                    if width == 1400.0 {
+                        assert_eq!(tabs[4].label, "Яндекс Музыка");
+                    }
+                    if theme.glass_active() {
+                        draw_header_in(ui, rect, |ui| pinned_tab_strip(ui, TabsField::LikedScope, &tabs, 4));
+                        let slot = take_tab_slots(&ctx).pop().unwrap();
+                        assert_eq!(slot.selected, 4);
+                        assert!((slot.rect.center().x - row.center().x).abs() < 0.01);
+                    }
+                }
+            });
+            output.textures_delta.clear();
+        }
+    }
 }

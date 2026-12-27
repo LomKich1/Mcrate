@@ -1,5 +1,5 @@
 //! Полоса вкладок с одним скользящим индикатором: «Все / Популярные / Альбомы» на экране автора
-//! и «Все / SoundCloud / Spotify / …» в выборе сервиса для поиска. Один блок на оба места, чтобы вкладки выглядели одинаково.
+//! и «Все / SoundCloud / YouTube Music / Локальные» на экране «Понравившиеся». Один блок на оба места, чтобы вкладки выглядели одинаково.
 
 use crate::ui::anim::{DEFAULT_SPATIAL, spring_to};
 use egui::{Align, Align2, Context, CursorIcon, FontId, Id, Layout, Rect, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -27,7 +27,7 @@ const TAB_ANIMATION_SECONDS: f64 = 0.17;
 /// Боковой запас текста вкладки, px: по нему считаем ширину вкладки из длины подписи.
 const TAB_TEXT_PADDING: f32 = 18.0;
 
-/// Вид полосы вкладок: обычное подчёркивание или стеклянная капсула для поиска.
+/// Вид полосы вкладок: обычное подчёркивание или стеклянная капсула для выбора сервиса.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TabLook {
     Underline,
@@ -75,7 +75,7 @@ pub(in crate::ui) fn tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[T
 
 /// Полоса вкладок выбора сервиса по центру доступной ширины (над колонкой треков). В Liquid Glass — общая прозрачная
 /// капсула с подсвеченной выбранной вкладкой.
-fn search_tab_strip_centered(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
+fn scope_tab_strip_centered(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
     tab_strip_with_look(ui, theme, (salt, TabLook::ClearCapsule, true), tabs, selected)
 }
 
@@ -84,7 +84,7 @@ fn search_tab_strip_centered(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab
 pub(in crate::ui) fn floating_tab_strip(ui: &mut Ui, theme: &Theme, salt: &str, tabs: &[Tab], selected: usize) -> Option<usize> {
     let shield = centered_strip_rect(ui, ui.available_rect_before_wrap(), tabs);
     ui.interact(shield, ui.scope_id().with((salt, "shield")), Sense::click_and_drag());
-    search_tab_strip_centered(ui, theme, salt, tabs, selected)
+    scope_tab_strip_centered(ui, theme, salt, tabs, selected)
 }
 
 /// Где стоит полоса по центру `area`: от левого края первой вкладки до правого края последней.
@@ -241,8 +241,6 @@ fn paint_tab_material3(ui: &Ui, theme: &Theme, response: &egui::Response, rect: 
 pub(in crate::ui) enum TabsField {
     /// Сервисы на экране «Понравившиеся» (`McrateApp::liked_scope_pick`).
     LikedScope,
-    /// Сервисы в поиске главной (`McrateApp::pick_home_scope`).
-    HomeScope,
 }
 
 impl TabsField {
@@ -250,13 +248,12 @@ impl TabsField {
     fn salt(self) -> &'static str {
         match self {
             Self::LikedScope => "liked_scope_indicator",
-            Self::HomeScope => "home_scope_indicator",
         }
     }
 }
 
-/// Закреплённая полоса вкладок, которую страница заказала в этом кадре (см. `search_glass`: страница не может
-/// преломлять саму себя, поэтому стеклянную полосу рисует оверлей поверх неё).
+/// Закреплённая полоса вкладок, которую страница заказала в этом кадре. Страница не может
+/// преломлять саму себя, поэтому стеклянную полосу рисует оверлей поверх неё.
 #[derive(Clone)]
 pub(in crate::ui) struct GlassTabsSlot {
     /// Сама капсула: от левого края первой вкладки до правого края последней.

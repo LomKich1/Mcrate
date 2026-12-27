@@ -200,10 +200,23 @@ pub(super) fn theme_menu(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
 
 /// Кнопка меню тем: название слева, стрелка справа (▼ закрыто, ▲ открыто).
 fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, width: f32) -> egui::Response {
-    let (base_rect, resp) = ui.allocate_exact_size(vec2(width, MENU_BUTTON_H), Sense::click());
+    menu_button(ui, theme, vec2(width, MENU_BUTTON_H), openness, |ui, area, fg| {
+        ui.painter().text(pos2(area.left() + 20.0, area.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(15.0), fg);
+    })
+}
+
+pub(in crate::ui) fn menu_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    size: Vec2,
+    openness: f32,
+    content: impl FnOnce(&mut Ui, Rect, Color32),
+) -> egui::Response {
+    let (base_rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let rect = press_rect(ui, resp.id, &resp, base_rect);
     let painter = ui.painter();
     let corner = if theme.glass_active() { MENU_CORNER } else { crate::theme::radius::EXTRA_LARGE };
+    let corner = corner.min((size.y * 0.5) as u8);
     let bottom = (f32::from(corner) * (1.0 - openness)).round() as u8;
     let radius = CornerRadius { nw: corner, ne: corner, sw: bottom, se: bottom };
     let fg = if theme.glass_active() { theme.palette.on_surface } else { theme.on_tonal() };
@@ -216,13 +229,13 @@ fn theme_menu_button(ui: &mut Ui, theme: &Theme, label: &str, openness: f32, wid
     }
     let (area, shift) = press_layout(theme, base_rect, rect);
     press_content(ui, shift, |ui| {
+        content(ui, area, fg);
         let painter = ui.painter();
-        painter.text(pos2(area.left() + 20.0, area.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(15.0), fg);
 
         // Плавный разворот оставляем геометрическим — иконка остаётся чёткой на каждом кадре.
         let (sin, cos) = (openness * std::f32::consts::PI).sin_cos();
         let rot = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-        let c = pos2(area.right() - 26.0, area.center().y);
+        let c = pos2(area.right() - if size.y < MENU_BUTTON_H { 18.0 } else { 26.0 }, area.center().y);
         let pts: Vec<egui::Pos2> = [vec2(-5.0, -2.5), vec2(5.0, -2.5), vec2(0.0, 3.0)].iter().map(|&v| c + rot(v)).collect();
         painter.add(egui::Shape::convex_polygon(pts, fg, Stroke::NONE));
     });

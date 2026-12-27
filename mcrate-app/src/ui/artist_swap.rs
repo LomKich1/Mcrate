@@ -155,7 +155,7 @@ impl ArtistSwap {
 
 /// Позы уходящего и приходящего слоёв; `raw` = доля времени 0..1. Оба слоя едут по одной кривой, поэтому лента
 /// движется как единое целое: у уходящего путь `0 → край` в сторону движения, у приходящего `край → 0` с противоположной.
-fn poses(dir: Direction, raw: f32) -> (Pose, Pose) {
+pub(super) fn poses(dir: Direction, raw: f32) -> (Pose, Pose) {
     let moved = cubic_bezier(STANDARD, raw);
     let sign = dir.sign();
     let out = Pose { slide: -sign * moved, alpha: 1.0 - cubic_bezier(STANDARD, raw / OUT_FADE_END) };

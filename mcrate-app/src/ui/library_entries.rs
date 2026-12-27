@@ -13,7 +13,7 @@ pub(crate) enum EntryKind {
 }
 
 /// Куда ведёт запись.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Liked,
     Downloaded,

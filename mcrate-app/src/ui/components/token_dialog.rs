@@ -54,7 +54,7 @@ pub(crate) fn token_dialog(ctx: &Context, theme: &Theme, spec: &TokenDialog, tex
 
         if spec.busy {
             ui.add_space(10.0);
-            ui.label(RichText::new("Проверяю токен…").size(theme.text_size(TextRole::BodySmall)).color(p.on_surface_variant));
+            ui.label(RichText::new("Проверяю доступ к аккаунту…").size(theme.text_size(TextRole::BodySmall)).color(p.on_surface_variant));
         } else if let Some(error) = spec.error {
             ui.add_space(10.0);
             ui.add(egui::Label::new(RichText::new(error).size(theme.text_size(TextRole::BodySmall)).color(p.error)).wrap());

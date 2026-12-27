@@ -38,7 +38,7 @@ use crate::normalize::{Normalizer, PlaybackSettings, TrackKey};
 use crate::queue_persist::{from_saved, to_saved};
 use crate::stream_cache::{CacheStats, DownloadStore, StreamCache, part_path};
 use crate::visualizer::{VisualizerFeed, VisualizerFrame};
-use crate::{AudioError, AudioPlayer, PlayQueue, RepeatMode};
+use crate::{AudioError, AudioPlayer, PlayQueue, PreparedSeek, RepeatMode};
 
 /// Сколько последних скачанных онлайн-треков хранить в кэше (остальные удаляются).
 const MAX_CACHED_TRACKS: usize = 200;
@@ -52,9 +52,13 @@ const START_BYTES: u64 = 128 * 1024;
 /// Как часто фоновая задача проверяет, набралось ли `START_BYTES`.
 const READY_POLL: Duration = Duration::from_millis(50);
 
-/// Перематывать дальше скачанного нельзя (вызов повис бы до прихода данных), поэтому
-/// цель перемотки зажимается в скачанную часть, минус этот запас.
-const SEEK_MARGIN: Duration = Duration::from_secs(3);
+/// Пока новый декодер ждёт данные, старая дека на паузе. Намерение пользователя
+/// храним отдельно: он может снять или поставить паузу, не дожидаясь докачки.
+struct PendingSeek {
+    target: Duration,
+    paused: bool,
+    cancel: Arc<AtomicBool>,
+}
 
 /// Команды от UI к движку (внутренние, UI вызывает методы ниже).
 enum Command {
@@ -75,6 +79,11 @@ enum Command {
     PlayUpcoming(usize),
     Prev,
     Seek(Duration),
+    /// Один и тот же флаг позволяет прервать чтение и отличить ответ устаревшей перемотки.
+    SeekReady {
+        cancel: Arc<AtomicBool>,
+        result: Result<PreparedSeek, String>,
+    },
     SetVolume(f32),
     SetSettings(PlaybackSettings),
     SetShuffle(bool),
@@ -82,6 +91,7 @@ enum Command {
     Stop,
     /// Очистить кэш скачанных треков (кроме играющего и следующего).
     ClearCache,
+    SetProvider(ProviderKind, Option<Arc<dyn MusicProvider>>),
     /// Полный сброс: остановить звук, очистить очередь, кэш потока и постоянные загрузки.
     ResetLocalData,
     /// Сохранить трек в постоянную папку загрузок.
@@ -91,7 +101,10 @@ enum Command {
     /// Отменить отдельные пользовательские загрузки.
     CancelDownloads(Vec<Track>),
     /// Внутренняя: пользовательская загрузка завершилась.
-    DownloadFinished { track: Track, result: Result<PathBuf, String> },
+    DownloadFinished {
+        track: Track,
+        result: Result<PathBuf, String>,
+    },
     Shutdown,
     /// Внутренняя: фоновая загрузка закончилась. `request` = номер запроса, на который это ответ.
     /// Эту команду шлёт сам движок (из фоновой задачи), UI её не видит.
@@ -149,7 +162,10 @@ pub enum PlaybackEvent {
     /// Началась отдельная загрузка трека в постоянную папку (не влияет на воспроизведение).
     DownloadStarted(Track),
     /// Отдельная загрузка завершилась: путь к файлу или причина ошибки.
-    DownloadFinished { track: Track, result: Result<PathBuf, String> },
+    DownloadFinished {
+        track: Track,
+        result: Result<PathBuf, String>,
+    },
     QueueEnded,
     Error(String), // нефатальная ошибка (например, не удалась перемотка)
 }
@@ -159,6 +175,8 @@ pub enum PlaybackEvent {
 pub struct PlaybackState {
     /// Текущий трек. Пока трек грузится, это он же (с `is_loading == true`).
     pub current: Option<Track>,
+    /// К текущему треку перешли назад, в том числе через начало очереди.
+    pub moved_back: bool,
     pub position: Duration,
     /// Длина трека; пока трек грузится, берётся из метаданных трека.
     pub duration: Option<Duration>,
@@ -191,6 +209,7 @@ impl PlaybackState {
     fn initial() -> Self {
         Self {
             current: None,
+            moved_back: false,
             position: Duration::ZERO,
             duration: None,
             is_playing: false,
@@ -291,6 +310,11 @@ impl PlaybackEngine {
         self.send(Command::ClearCache);
     }
 
+    /// Следующие запросы используют новую сессию без пересоздания устройства вывода.
+    pub fn set_provider(&self, kind: ProviderKind, provider: Option<Arc<dyn MusicProvider>>) {
+        self.send(Command::SetProvider(kind, provider));
+    }
+
     /// Полный сброс локальных данных движка: останавливает звук, очищает очередь (и режимы перемешивания и повтора),
     /// удаляет весь кэш потока и все постоянные загрузки. Команду исполняет поток движка, поэтому результат
     /// видно со следующего кадра. Файлы очереди и индекса загрузок стирает вызывающий (`mcrate_core::reset`).
@@ -384,6 +408,8 @@ impl PlaybackEngine {
                 start_paused: false,
                 fail_streak: 0,
                 stream_progress: None,
+                pending_seek: None,
+                seek_on_start: None,
                 stream_error_reported: false,
                 normalizer: Normalizer::new(PlaybackSettings::default()),
                 analysis: None,
@@ -611,26 +637,29 @@ struct Worker {
     state: Arc<Mutex<PlaybackState>>,
     events: mpsc::Sender<PlaybackEvent>,
     volume: f32,
-    loaded: bool,                                      // true, пока какой-то трек загружен в плеер (играет или на паузе)
-    duration: Option<Duration>,                        // длина загруженного (или грузящегося) трека
-    loading: bool,                                     // true, пока идёт фоновая загрузка
-    cued: bool,                                        // трек с прошлого запуска: показан, но ещё не включался
-    loading_track: Option<Track>,                      // какой именно трек сейчас грузится
-    load_task: Option<tokio::task::JoinHandle<()>>,    // ручка фоновой задачи, чтобы её отменить
-    request: u64,                                      // номер текущего запроса; растёт при каждом запуске и отмене
-    start_paused: bool,                                // пользователь нажал паузу во время загрузки: стартуем на паузе
-    fail_streak: usize,                                // сколько треков подряд не запустилось (защита от бесконечного цикла)
-    stream_progress: Option<DownloadProgress>,         // Some = играет трек, который ещё мог докачиваться
-    stream_error_reported: bool,                       // про обрыв докачки уже сообщили UI (чтобы не повторять каждые 100 мс)
-    normalizer: Normalizer,                            // замеры громкости и текущее усиление
-    analysis: Option<Arc<AtomicBool>>,                 // Some = идёт замер текущего трека; внутри флаг отмены
-    playing_file: Option<PathBuf>,                     // целый файл текущего трека, когда он известен (иначе замерить нельзя)
-    last_gain_tick: Instant,                           // когда в последний раз двигали усиление
-    preload: Option<Preload>,                          // Some = следующий трек запрошен (грузится, готов или не удался)
-    preload_request: u64,                              // номер запроса предзагрузки; растёт при каждом запуске и сбросе
+    loaded: bool,                                   // true, пока какой-то трек загружен в плеер (играет или на паузе)
+    duration: Option<Duration>,                     // длина загруженного (или грузящегося) трека
+    loading: bool,                                  // true, пока идёт фоновая загрузка
+    cued: bool,                                     // трек с прошлого запуска: показан, но ещё не включался
+    loading_track: Option<Track>,                   // какой именно трек сейчас грузится
+    load_task: Option<tokio::task::JoinHandle<()>>, // ручка фоновой задачи, чтобы её отменить
+    request: u64,                                   // номер текущего запроса; растёт при каждом запуске и отмене
+    start_paused: bool,                             // пользователь нажал паузу во время загрузки: стартуем на паузе
+    fail_streak: usize,                             // сколько треков подряд не запустилось (защита от бесконечного цикла)
+    pending_seek: Option<PendingSeek>,
+    /// Последняя цель, выбранная до появления первого декодера.
+    seek_on_start: Option<Duration>,
+    stream_progress: Option<DownloadProgress>, // Some = играет трек, который ещё мог докачиваться
+    stream_error_reported: bool,               // про обрыв докачки уже сообщили UI (чтобы не повторять каждые 100 мс)
+    normalizer: Normalizer,                    // замеры громкости и текущее усиление
+    analysis: Option<Arc<AtomicBool>>,         // Some = идёт замер текущего трека; внутри флаг отмены
+    playing_file: Option<PathBuf>,             // целый файл текущего трека, когда он известен (иначе замерить нельзя)
+    last_gain_tick: Instant,                   // когда в последний раз двигали усиление
+    preload: Option<Preload>,                  // Some = следующий трек запрошен (грузится, готов или не удался)
+    preload_request: u64,                      // номер запроса предзагрузки; растёт при каждом запуске и сбросе
     preload_task: Option<tokio::task::JoinHandle<()>>, // ручка фоновой загрузки следующего трека
-    preload_analysis: Option<Arc<AtomicBool>>,         // Some = идёт замер следующего трека; внутри флаг отмены
-    downloads_in_progress: HashSet<TrackKey>,          // не запускаем две пользовательские загрузки одного трека
+    preload_analysis: Option<Arc<AtomicBool>>, // Some = идёт замер следующего трека; внутри флаг отмены
+    downloads_in_progress: HashSet<TrackKey>,  // не запускаем две пользовательские загрузки одного трека
     download_tasks: HashMap<TrackKey, tokio::task::JoinHandle<()>>,
     cancelled_downloads: HashSet<TrackKey>,
     download_slots: Arc<tokio::sync::Semaphore>,
@@ -658,7 +687,7 @@ impl Worker {
             if self.loaded && self.player.is_crossfading() && !self.player.is_paused() {
                 self.player.advance_crossfade(dt);
             }
-            if self.loaded && self.player.is_finished() {
+            if self.loaded && self.pending_seek.is_none() && self.player.is_finished() {
                 self.on_track_finished();
             }
             self.sync_preload();
@@ -703,6 +732,10 @@ impl Worker {
             Command::TogglePause => {
                 if self.cued {
                     self.play_current();
+                } else if let Some(seek) = &mut self.pending_seek {
+                    seek.paused = !seek.paused;
+                    let paused = seek.paused;
+                    self.emit(PlaybackEvent::PauseChanged(paused));
                 } else if self.loaded {
                     if self.player.is_paused() {
                         self.player.resume();
@@ -735,15 +768,8 @@ impl Worker {
                     self.play_current();
                 }
             }
-            Command::Seek(pos) => {
-                // Пока трек грузится, перематывать нечего: команду пропускаем
-                if self.loaded {
-                    let pos = self.clamp_seek(pos);
-                    if let Err(e) = self.player.seek(pos) {
-                        self.emit(PlaybackEvent::Error(format!("перемотка не удалась: {e}")));
-                    }
-                }
-            }
+            Command::Seek(pos) => self.seek(pos),
+            Command::SeekReady { cancel, result } => self.on_seek_ready(cancel, result),
             Command::SetVolume(v) => {
                 self.volume = v.clamp(0.0, 1.0); // clamp = «зажать в границы»
                 self.apply_volume(); // громкость запомнится и для грузящегося трека
@@ -767,6 +793,13 @@ impl Worker {
             }
             Command::Stop => self.set_idle(),
             Command::ClearCache => self.clear_cache(),
+            Command::SetProvider(kind, provider) => {
+                if let Some(provider) = provider {
+                    self.providers.insert(kind, provider);
+                } else {
+                    self.providers.remove(&kind);
+                }
+            }
             Command::ResetLocalData => self.reset_local_data(),
             Command::DownloadTrack(track) => self.start_download(track),
             Command::DownloadTracks(tracks) => {
@@ -828,8 +861,7 @@ impl Worker {
     /// Начать отдельную загрузку трека, не меняя текущую очередь и звук.
     fn start_download(&mut self, track: Track) {
         let key = key_of(&track);
-        if self.downloads.find(&crate::stream_cache::StreamCache::stem(&track)).is_some()
-            || !self.downloads_in_progress.insert(key.clone())
+        if self.downloads.find(&crate::stream_cache::StreamCache::stem(&track)).is_some() || !self.downloads_in_progress.insert(key.clone())
         {
             return; // готовый или уже загружающийся трек повторно не скачиваем
         }
@@ -842,7 +874,9 @@ impl Worker {
             Ok(downloader) => Arc::clone(downloader),
             Err(error) => {
                 self.downloads_in_progress.remove(&key);
-                self.emit(PlaybackEvent::DownloadFinished { track, result: Err(format!("сетевой клиент не создан: {error}")) });
+                self.emit(PlaybackEvent::DownloadFinished {
+                    track, result: Err(format!("сетевой клиент не создан: {error}"))
+                });
                 return;
             }
         };
@@ -1065,6 +1099,9 @@ impl Worker {
                 }
                 self.start_paused = false;
                 self.finish_start(track, duration);
+                if let Some(target) = self.seek_on_start.take() {
+                    self.seek(target);
+                }
             }
             Err(reason) => {
                 self.emit(PlaybackEvent::TrackFailed { track, reason });
@@ -1078,16 +1115,65 @@ impl Worker {
         }
     }
 
-    /// Не даёт перемотать дальше скачанного: иначе вызов ждал бы данные и подвесил движок.
-    fn clamp_seek(&self, pos: Duration) -> Duration {
-        match &self.stream_progress {
-            Some(progress) if !progress.is_finished() => {
-                let total = self.duration.unwrap_or(Duration::ZERO);
-                let downloaded = total.mul_f32(progress.fraction().unwrap_or(0.0));
-                pos.min(downloaded.saturating_sub(SEEK_MARGIN))
-            }
-            _ => pos,
+    /// Долю скачанных байтов нельзя надёжно перевести во время: битрейт бывает переменным.
+    /// Новый декодер ждёт именно запрошенную позицию, не занимая поток команд или звука.
+    fn seek(&mut self, target: Duration) {
+        if self.loading {
+            self.seek_on_start = Some(target);
+            return;
         }
+        if !self.loaded {
+            return;
+        }
+        let stream = self.player.active_deck().ctx().clone();
+        let Some(stream) = stream else {
+            if let Err(e) = self.player.seek(target) {
+                self.emit(PlaybackEvent::Error(format!("перемотка не удалась: {e}")));
+            }
+            return;
+        };
+
+        let paused = self.cancel_seek().unwrap_or_else(|| self.player.is_paused());
+        self.player.pause();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.pending_seek = Some(PendingSeek { target, paused, cancel: cancel.clone() });
+        let tx = self.commands_tx.clone();
+        let task = self.runtime.spawn_blocking({
+            let cancel = cancel.clone();
+            move || stream.prepare_seek(target, cancel)
+        });
+        self.runtime.spawn(async move {
+            let result = match task.await {
+                Ok(outcome) => outcome.map_err(|e| e.to_string()),
+                Err(_) => Err("задача перемотки прервана".to_string()),
+            };
+            let _ = tx.send(Command::SeekReady { cancel, result });
+        });
+    }
+
+    fn on_seek_ready(&mut self, cancel: Arc<AtomicBool>, result: Result<PreparedSeek, String>) {
+        if cancel.load(Ordering::Relaxed) {
+            return; // уже выбрали другой трек или другую позицию
+        }
+        let Some(seek) = self.pending_seek.take() else { return };
+        match result {
+            Ok(prepared) => self.player.install_seek(prepared, seek.paused),
+            Err(reason) => {
+                if !seek.paused {
+                    self.player.resume();
+                }
+                if self.stream_progress.as_ref().is_none_or(|progress| progress.error().is_none()) {
+                    self.emit(PlaybackEvent::Error(format!("перемотка не удалась: {reason}")));
+                }
+            }
+        }
+    }
+
+    /// Повторная перемотка наследует выбор пользователя, а не временную паузу декодера.
+    fn cancel_seek(&mut self) -> Option<bool> {
+        let seek = self.pending_seek.take()?;
+        seek.cancel.store(true, Ordering::Relaxed);
+        Some(seek.paused)
     }
 
     /// Если докачка оборвалась во время игры, один раз сообщаем UI (трек доиграет скачанное и закончится).
@@ -1103,6 +1189,8 @@ impl Worker {
 
     /// Отменить текущую загрузку (если она идёт) и объявить все её будущие ответы устаревшими.
     fn cancel_loading(&mut self) {
+        self.seek_on_start = None;
+        self.cancel_seek();
         if let Some(task) = self.load_task.take() {
             task.abort(); // прервать скачивание: на медленном интернете это экономит трафик
         }
@@ -1247,11 +1335,11 @@ impl Worker {
     /// дописываем источник в очередь активной деки. Пока текущий онлайн-трек докачивается,
     /// сеть не делим. Во время самого фейда вторая дека занята уходящим треком.
     fn sync_preload(&mut self) {
-        if self.player.is_crossfading() {
+        if self.pending_seek.is_some() || self.player.is_crossfading() {
             return;
         }
 
-        // Перемотка MP4 может пересобрать очередь активной деки и убрать gapless-трек.
+        // Перемотка потока может пересобрать очередь активной деки и убрать gapless-трек.
         // Во второй деке наличие предзагрузки проверяется отдельно.
         let preload_lost = match &self.preload {
             Some(Preload { kind: PreloadKind::Gapless, state: PreloadState::Ready { .. }, .. }) => !self.player.has_queued(),
@@ -1518,6 +1606,7 @@ impl Worker {
 
     fn publish_state(&self) {
         let snapshot = PlaybackState {
+            moved_back: self.queue.moved_back,
             // Пока грузится, показываем грузящийся трек, чтобы UI мог нарисовать его название
             current: if self.loaded || self.cued {
                 self.queue.current().cloned()
@@ -1526,10 +1615,18 @@ impl Worker {
             } else {
                 None
             },
-            position: if self.loaded { self.player.position() } else { Duration::ZERO },
+            position: if let Some(target) = self.seek_on_start {
+                target
+            } else if let Some(seek) = &self.pending_seek {
+                seek.target
+            } else if self.loaded {
+                self.player.position()
+            } else {
+                Duration::ZERO
+            },
             duration: self.duration,
             is_playing: self.loaded && !self.player.is_paused(),
-            is_loading: self.loading,
+            is_loading: self.loading || self.pending_seek.is_some(),
             volume: self.volume,
             shuffle: self.queue.shuffle(),
             repeat: self.queue.repeat(),
@@ -1591,7 +1688,9 @@ impl TrackDownloadGuard {
 impl Drop for TrackDownloadGuard {
     fn drop(&mut self) {
         if !self.sent {
-            let _ = self.tx.send(Command::DownloadFinished { track: self.track.clone(), result: Err("загрузка прервана".to_string()) });
+            let _ = self.tx.send(Command::DownloadFinished {
+                track: self.track.clone(), result: Err("загрузка прервана".to_string())
+            });
         }
     }
 }
@@ -2154,6 +2253,67 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}/track.wav")
+    }
+
+    /// Сначала доступно около 10 секунд из 30; цель в 20 секунд ещё за границей файла.
+    fn slow_seek_fixture(name: &str) -> Option<Fixture> {
+        let src = std::env::temp_dir().join(format!("mcrate-{}-{name}.wav", std::process::id()));
+        write_silent_wav(&src, 30);
+        let body = fs::read(&src).unwrap();
+        let _ = fs::remove_file(&src);
+        let url = serve_slowly(body, 160 * 1024, Duration::from_secs(2));
+        Fixture::with_provider(name, Arc::new(HttpProvider { url }))
+    }
+
+    #[test]
+    fn pending_seek_before_first_decoder_uses_last_click() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut fx) = slow_seek_fixture("seek-initial") else { return };
+        fx.engine.play_queue(vec![track("a")], 0);
+        fx.engine.seek(Duration::from_secs(25));
+        fx.engine.seek(Duration::from_secs(20));
+        assert!(fx.wait_for(1500, is_started("a")));
+        assert!(wait_state(&mut fx, 500, |s| s.is_loading && s.position == Duration::from_secs(20)));
+        assert!(wait_state(&mut fx, 4000, |s| !s.is_loading && s.is_playing && s.position >= Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn pending_seek_accepts_commands_and_respects_pause_when_ready() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut fx) = slow_seek_fixture("seek-pause") else { return };
+        fx.engine.play_queue(vec![track("a")], 0);
+        assert!(fx.wait_for(1500, is_started("a")));
+        let target = Duration::from_secs(20);
+        fx.engine.seek(target);
+        assert!(wait_state(&mut fx, 500, |s| s.position == target && s.is_loading && s.download_progress.is_some()));
+        fx.engine.toggle_pause();
+        assert!(fx.wait_for(500, |e| matches!(e, PlaybackEvent::PauseChanged(true))));
+        assert!(wait_state(&mut fx, 4000, |s| !s.is_loading && s.position == target && !s.is_playing));
+        fx.engine.toggle_pause();
+        assert!(wait_state(&mut fx, 1000, |s| s.is_playing && s.position > target));
+        assert!(!fx.log.iter().any(|e| matches!(e, PlaybackEvent::Error(_))), "{:?}", fx.log);
+    }
+
+    #[test]
+    fn pending_seek_can_be_replaced_and_cancelled_on_track_change() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut fx) = slow_seek_fixture("seek-replace") else { return };
+        play_queue_paused(&mut fx, &["a", "b"]);
+        let far = Duration::from_secs(20);
+        fx.engine.seek(far);
+        assert!(wait_state(&mut fx, 500, |s| s.is_loading && s.position == far));
+        let near = Duration::from_secs(2);
+        fx.engine.seek(near);
+        assert!(wait_state(&mut fx, 500, |s| !s.is_loading && !s.is_playing && s.position == near && s.download_progress.is_some()));
+        fx.engine.seek(far);
+        assert!(wait_state(&mut fx, 500, |s| s.is_loading && s.position == far));
+        fx.engine.next();
+        assert!(fx.wait_for(1000, is_started("b")));
+        fx.idle(200);
+        let state = fx.engine.state();
+        assert!(state.is_playing && state.position < far && !state.is_loading);
+        assert_eq!(state.current.unwrap().id, "b");
+        assert!(!fx.log.iter().any(|e| matches!(e, PlaybackEvent::Error(_))), "{:?}", fx.log);
     }
 
     /// Громкий синус 0,8 (моно) даёт примерно -2,5 LUFS; до цели -14 надо ослабить до ≈0,27.

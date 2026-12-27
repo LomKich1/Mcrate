@@ -17,7 +17,7 @@ impl McrateApp {
 
     fn home_chart_contents(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Мои треки").size(theme.text_size(TextRole::TitleLarge)).strong());
+            ui.label(RichText::new("Мои треки").size(theme.text_size(TextRole::TitleLarge)).family(crate::fonts::bold()).strong());
             ui.add_space(8.0);
             if pill_button(ui, theme, "Показать всё", None, ButtonKind::Tonal).clicked() {
                 self.view = View::Library;

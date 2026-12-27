@@ -5,6 +5,7 @@ pub mod artist; // страница автора: сведения, популя
 pub mod artist_info; // сведения об одном авторе без страницы (правая панель)
 pub mod avatar; // аватарка профиля: выбор файла, обрезка до квадрата, сохранение
 pub mod avatars; // фото авторов для списков
+mod catalog;
 pub mod discovery;
 pub mod wallpaper; // своя картинка фона: поворот, цвет, кадр
 pub mod lookup; // ссылка, картинка и описание страницы на сервисе // сбор тегов и кандидатов для рекомендаций
@@ -13,12 +14,11 @@ pub mod local;
 pub mod search;
 pub mod soundcloud;
 pub mod youtube_music; // YouTube Music: поиск и звук (неофициальный InnerTube, без входа в аккаунт)
-mod ytdlp_clients; // какой клиент YouTube сработал у yt-dlp на этом компьютере
-mod ytdlp_install; // скачивание и обновление yt-dlp в папку приложения
 
 pub use album::{AlbumPage, AlbumPages, known_album_tracks};
 pub use artist::{ArtistPage, ArtistPages, Part, Problem};
 pub use artist_info::ArtistInfoLoader;
+pub use catalog::{DeezerProvider, VkMusicProvider, YandexMusicProvider};
 pub use discovery::{Discovery, DiscoveryPlan, DiscoveryResult};
 pub use avatars::AvatarLoader;
 pub use lookup::{Page, PageLookup};

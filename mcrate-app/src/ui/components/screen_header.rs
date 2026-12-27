@@ -6,11 +6,6 @@ use crate::ui::layout::Bleed;
 use crate::ui::library::edge_fade_color;
 use egui::{Align, FontId, Layout, Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 
-/// Крупный заголовок экрана (как «Моя волна» на главной).
-pub(in crate::ui) fn screen_title(ui: &mut Ui, theme: &Theme, title: &str) {
-    ui.add(egui::Label::new(RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).strong()).truncate());
-}
-
 /// Высота строки шапки, px.
 pub(in crate::ui) const HEADER_ROW_H: f32 = 48.0;
 const ROW_H: f32 = HEADER_ROW_H;
@@ -25,28 +20,12 @@ const TABS_BELOW_GAP: f32 = 6.0;
 /// Где стоят вкладки при строке названия `row`: в ней самой, а в узком окне, где рядом с названием `title` им не хватает
 /// места, строкой ниже. Возвращает область, по середине которой встанет полоса.
 pub(in crate::ui) fn header_tabs_rect(ui: &Ui, theme: &Theme, row: Rect, title: &str, tabs: &[Tab]) -> Rect {
-    let font = FontId::proportional(theme.text_size(TextRole::DisplaySmall));
+    let font = FontId::new(theme.text_size(TextRole::TitleLarge), crate::fonts::bold());
     let title_w = ui.painter().layout_no_wrap(title.to_owned(), font, theme.palette.on_surface).size().x;
-    match inline_tabs_offset(row.width(), title_w, tabs_total_width(ui, tabs)) {
-        Some(offset) => {
-            let top = row.center().y - TAB_HEIGHT / 2.0;
-            Rect::from_min_max(pos2(row.left() + offset, top), pos2(row.right(), top + TAB_HEIGHT))
-        }
-        None => Rect::from_min_size(pos2(row.left(), row.bottom() + TABS_BELOW_GAP), vec2(row.width(), TAB_HEIGHT)),
-    }
-}
-
-/// Отступ области вкладок от левого края строки шириной `width`. 0: полоса по центру всей строки не задевает название;
-/// больше 0: по центру она налезла бы, поэтому центрируется в остатке справа от него. `None`: не помещается.
-fn inline_tabs_offset(width: f32, title_w: f32, tabs_w: f32) -> Option<f32> {
-    let after_title = title_w + TITLE_TABS_GAP;
-    if (width - tabs_w) / 2.0 >= after_title {
-        Some(0.0)
-    } else if after_title + tabs_w <= width {
-        Some(after_title)
-    } else {
-        None
-    }
+    let width = tabs_total_width(ui, tabs).min(row.width());
+    let side = (row.width() - width) * 0.5;
+    let top = if side >= 52.0 + title_w + TITLE_TABS_GAP { row.center().y - TAB_HEIGHT * 0.5 } else { row.bottom() + TABS_BELOW_GAP };
+    Rect::from_min_size(pos2(row.left() + side, top), vec2(width, TAB_HEIGHT))
 }
 
 /// Что показывает шапка `title_row`.
@@ -86,7 +65,7 @@ fn reveal_title(ui: &mut Ui, theme: &Theme, title_rect: Rect, title: &str, shown
             ui.set_clip_rect(ui.clip_rect().intersect(revealed));
             ui.multiply_opacity(shown); // умножаем, чтобы не затереть fade перехода между экранами
         }
-        let text = RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).strong();
+        let text = RichText::new(title).size(theme.text_size(TextRole::DisplaySmall)).family(crate::fonts::bold()).strong();
         ui.add(egui::Label::new(text).truncate());
     });
 }

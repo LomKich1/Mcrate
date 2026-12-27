@@ -40,6 +40,8 @@ pub struct PlayQueue<T> {
     pos: usize,        // где мы сейчас внутри order
     repeat: RepeatMode,
     shuffle: bool,
+    /// Направление последнего перехода, независимо от переходов через конец очереди.
+    pub(crate) moved_back: bool,
     rng_state: u64, // состояние генератора случайных чисел
     revision: u64,  // растёт при любом изменении очереди: по нему движок понимает, что пора сохранить
 }
@@ -59,6 +61,7 @@ impl<T> PlayQueue<T> {
             pos: 0,
             repeat: RepeatMode::Off,
             shuffle: false,
+            moved_back: false,
             rng_state: seed | 1, // `| 1` гарантирует, что состояние не равно нулю
             revision: 0,
         }
@@ -89,6 +92,7 @@ impl<T> PlayQueue<T> {
         self.items = snap.items;
         self.order = snap.order;
         self.pos = snap.pos;
+        self.moved_back = false;
         self.repeat = snap.repeat;
         self.shuffle = snap.shuffle;
         self.revision += 1;
@@ -131,6 +135,7 @@ impl<T> PlayQueue<T> {
 
     /// Заменить очередь целиком; `start` = с какого элемента начать.
     pub fn set(&mut self, items: Vec<T>, start: usize) {
+        self.moved_back = false;
         self.items = items;
         let start = start.min(self.items.len().saturating_sub(1)); // не выходим за границы
         let current = if self.items.is_empty() { None } else { Some(start) };
@@ -182,6 +187,7 @@ impl<T> PlayQueue<T> {
         } else {
             return None; // конец очереди, остаёмся на последнем
         }
+        self.moved_back = false;
         self.revision += 1;
         self.current()
     }
@@ -197,6 +203,7 @@ impl<T> PlayQueue<T> {
         } else if self.repeat == RepeatMode::All {
             self.pos = self.order.len() - 1;
         }
+        self.moved_back = true;
         self.revision += 1;
         self.current()
     }
@@ -219,6 +226,7 @@ impl<T> PlayQueue<T> {
         if target >= self.order.len() {
             return None;
         }
+        self.moved_back = false;
         self.pos = target;
         self.revision += 1;
         self.current()
@@ -305,6 +313,9 @@ mod tests {
         assert_eq!(q.next(), Some(&2));
         assert_eq!(q.next(), Some(&1)); // по кругу
         assert_eq!(q.prev(), Some(&2)); // и назад по кругу
+        assert!(q.moved_back);
+        q.track_finished();
+        assert!(!q.moved_back);
     }
 
     #[test]

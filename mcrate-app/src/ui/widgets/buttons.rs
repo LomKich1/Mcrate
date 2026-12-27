@@ -28,6 +28,8 @@ pub(crate) struct IconButton<'a> {
     pub active: bool,
     /// Включённое состояние меняет только цвет значка, без подложки за ним (см. `like_button`).
     pub tint_only: bool,
+    /// В мини-плеере растёт значок, у Play/Pause — вместе с кругом.
+    player: bool,
     /// Подсказка при наведении.
     pub tip: &'a str,
     /// Заливка выключенной кнопки вместо положенной по `kind` (только `icon_button`).
@@ -37,7 +39,12 @@ pub(crate) struct IconButton<'a> {
 impl<'a> IconButton<'a> {
     /// Простая (`Plain`) неактивная кнопка.
     pub(crate) fn new(icon: Icon, diameter: f32, tip: &'a str) -> Self {
-        Self { icon, diameter, kind: ButtonKind::Plain, active: false, tint_only: false, tip, idle_fill: None }
+        Self { icon, diameter, kind: ButtonKind::Plain, active: false, tint_only: false, player: false, tip, idle_fill: None }
+    }
+
+    pub(in crate::ui) fn player(mut self) -> Self {
+        self.player = true;
+        self
     }
 
     pub(crate) fn kind(mut self, kind: ButtonKind) -> Self {
@@ -136,7 +143,7 @@ fn glass_pill_button(ui: &mut Ui, theme: &Theme, pill: PillContent) -> Response 
 /// Круглая кнопка с иконкой. Внутри уже стеклянного PlayerBar используется плоский контрол,
 /// чтобы не создавать второй оптический слой поверх стекла.
 pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Response {
-    let IconButton { icon, diameter, kind, active, tint_only, tip, idle_fill } = spec;
+    let IconButton { icon, diameter, kind, active, tint_only, player, tip, idle_fill } = spec;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::click());
     // Маленькая кнопка выглядит как раньше, а нажимается не меньше чем в `HIT_MIN`: раскладка не меняется.
     if diameter < HIT_MIN {
@@ -144,13 +151,24 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
         resp = ui.interact(area, resp.id.with("hit"), Sense::click());
     }
     let glass = theme.glass_active();
-    let (visual_rect, scale) = press_button(ui, resp.id, &resp, rect);
+    let (mut visual_rect, mut scale) = press_button(ui, resp.id, &resp, rect);
+    if player {
+        let secs = if theme.settings.reduce_motion { 0.0 } else { 0.16 };
+        let t = ui.ctx().animate_bool_with_time(resp.id.with("player_hover"), resp.hovered(), secs);
+        if matches!(icon, Icon::Play | Icon::Pause) {
+            let zoom = 1.0 + 0.10 * t;
+            visual_rect = Rect::from_center_size(visual_rect.center(), visual_rect.size() * zoom);
+            scale *= zoom;
+        } else {
+            scale *= 0.88 + 0.17 * t;
+        }
+    }
     let idle_fill = idle_fill.filter(|_| !active);
     // На чужой заливке цвет тональной пары не годится: берём обычный цвет текста.
     let fg = if idle_fill.is_some() { theme.palette.on_surface } else { icon_button_foreground(theme, kind, active, glass) };
     if glass {
         // Подложка только у «настоящего» включённого состояния; `tint_only` оставляет лишь цвет значка.
-        icon_button_glass(ui, theme, &resp, visual_rect, (kind, active && !tint_only, idle_fill));
+        icon_button_glass(ui, theme, &resp, visual_rect, (kind, active && !tint_only, idle_fill), player);
     } else {
         icon_button_m3(ui, theme, &resp, visual_rect, (kind, active, idle_fill));
     }
@@ -184,12 +202,71 @@ fn paint_button_glyph(ui: &Ui, theme: &Theme, resp: &Response, (icon, center, si
     if !glass && matches!(icon, Icon::Play | Icon::Pause) {
         // Пауза в значке 24 px высотой 14: рисуем сами, чтобы она превращалась в треугольник.
         play_pause::paint(ui, resp.id, (center, size * 14.0 / 24.0), (icon == Icon::Play, still), color);
+    } else if !glass && matches!(icon, Icon::Heart | Icon::HeartOutline) {
+        paint_heart(ui.painter(), center, size, color, icon == Icon::Heart);
     } else if !glass && matches!(icon, Icon::Next | Icon::Prev) {
         // Значок перемотки 24 px высотой 12: рисуем сами ради анимации по нажатию.
         let state = (icon == Icon::Next, resp.clicked(), still);
         skip::paint(ui, resp.id, (center, size * 12.0 / 24.0), state, color);
     } else {
         icons::paint_scaled(theme, ui.painter(), icon, center, (size, 1.0), color);
+    }
+}
+
+/// Один симметричный контур для обоих состояний лайка, без обрезки по границам глифа.
+fn heart_points(center: Pos2, size: f32) -> Vec<Pos2> {
+    // Правая половина в координатах значка 24×24: от выемки через долю к нижнему острию.
+    let curves = [
+        [vec2(0.0, -5.0), vec2(3.5, -10.0), vec2(9.0, -8.0), vec2(9.0, -3.5)],
+        [vec2(9.0, -3.5), vec2(9.0, 0.0), vec2(5.5, 3.5), vec2(0.0, 8.0)],
+    ];
+    const STEPS: usize = 10;
+    let mut points = Vec::with_capacity(2 * curves.len() * STEPS);
+    for [a, b, c, d] in curves {
+        for i in 0..STEPS {
+            let t = i as f32 / STEPS as f32;
+            let s = 1.0 - t;
+            let offset = a * (s * s * s) + b * (3.0 * s * s * t) + c * (3.0 * s * t * t) + d * (t * t * t);
+            points.push(center + offset * (size / 24.0));
+        }
+    }
+    points.push(center + curves[1][3] * (size / 24.0));
+    for i in (1..points.len() - 1).rev() {
+        let p = points[i];
+        points.push(pos2(2.0 * center.x - p.x, p.y));
+    }
+    points
+}
+
+fn paint_heart(painter: &Painter, center: Pos2, size: f32, color: Color32, filled: bool) {
+    let points = heart_points(center, size);
+    if filled {
+        // Веер из центра заполняет обе доли, не перекрывая выемку сверху.
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, color);
+        for &point in &points {
+            mesh.colored_vertex(point, color);
+        }
+        let n = points.len() as u32;
+        for i in 0..n {
+            mesh.add_triangle(0, i + 1, (i + 1) % n + 1);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    painter.add(egui::Shape::closed_line(points, Stroke::new(size / 12.0, color)));
+}
+
+#[test]
+fn heart_is_symmetric_and_fits_the_button_glyph() {
+    let center = pos2(315.25, 42.5);
+    for size in [20.0, 24.0] {
+        let points = heart_points(center, size);
+        for (i, point) in points.iter().enumerate() {
+            let mirror = points[(points.len() - i) % points.len()];
+            assert!((point.x + mirror.x - 2.0 * center.x).abs() < 0.001);
+            assert_eq!(point.y, mirror.y);
+            assert!((*point - center).abs().max_elem() + size / 24.0 < size / 2.0);
+        }
     }
 }
 
@@ -227,12 +304,13 @@ fn icon_button_glass(
     resp: &Response,
     visual_rect: Rect,
     (kind, active, idle_fill): (ButtonKind, bool, Option<Color32>),
+    player: bool,
 ) {
     let p = &theme.palette;
     let painter = ui.painter();
     let center = visual_rect.center();
     let r = visual_rect.width() / 2.0;
-    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    let hot = (!player && resp.hovered()) || resp.is_pointer_button_down_on();
     let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("glass_hover"), hot, 0.14);
     let fill = match kind {
         ButtonKind::Filled => Some(with_alpha(p.primary, if p.dark { 224 } else { 218 })),
@@ -295,9 +373,15 @@ pub(crate) fn place_at<R>(ui: &mut Ui, center: Pos2, size: f32, add: impl FnOnce
 /// и в «Сейчас играет». В Liquid Glass сердце у Fluent есть и залитое, и контурное: залитое уже само показывает лайк,
 /// поэтому подложки за ним нет, включённое состояние только красит значок.
 pub(crate) fn like_button(ui: &mut Ui, theme: &Theme, liked: bool, diameter: f32) -> Response {
-    let tip = if liked { "Убрать из понравившихся" } else { "Нравится" };
-    let icon = if liked { Icon::Heart } else { Icon::HeartOutline };
-    icon_button(ui, theme, IconButton::new(icon, diameter, tip).active(liked && theme.glass_active()).tint_only(true))
+    icon_button(ui, theme, IconButton::like(theme, liked, diameter))
+}
+
+impl IconButton<'static> {
+    pub(in crate::ui) fn like(theme: &Theme, liked: bool, diameter: f32) -> Self {
+        let tip = if liked { "Убрать из понравившихся" } else { "Нравится" };
+        let icon = if liked { Icon::Heart } else { Icon::HeartOutline };
+        Self::new(icon, diameter, tip).active(liked && theme.glass_active()).tint_only(true)
+    }
 }
 
 /// Боковой отступ содержимого плоской «таблетки».

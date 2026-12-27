@@ -97,8 +97,13 @@ impl McrateApp {
         let identity = (track.provider, &track.id);
         let message = match (self.ctl.lyrics_status(), self.ctl.lyrics()) {
             (LyricsStatus::Loading, _) => {
-                ui.spinner();
-                "Ищем текст…".to_owned()
+                if theme.glass_active() {
+                    ui.spinner();
+                } else {
+                    let size = ui.available_height().min(ui.available_width()).min(96.0);
+                    super::widgets::loading_indicator(ui, theme, size);
+                }
+                return;
             }
             (LyricsStatus::Loaded, Some(lyrics)) if lyrics.instrumental => "Инструментальная композиция".to_owned(),
             (LyricsStatus::Loaded, Some(lyrics)) => {
@@ -139,7 +144,7 @@ impl McrateApp {
 
 pub(super) fn np_title(ui: &mut Ui, track: &Track, size: f32) {
     let color = ui.visuals().strong_text_color();
-    if hover_link(ui, RichText::new(&track.title).size(size).strong(), color).clicked() {
+    if hover_link(ui, RichText::new(&track.title).size(size).family(crate::fonts::bold()).strong(), color).clicked() {
         request_link(ui.ctx(), LinkRequest::Album(album_or_single(track)));
     }
 }

@@ -12,10 +12,12 @@ mod covers; // хаб обложек: фоновая загрузка и пам�
 mod fonts;
 mod icons;
 mod media_keys;
-mod occlusion; // перекрыто ли окно другим окном целиком (интерфейс тогда не строится)
+mod occlusion; // снижает частоту обновления перекрытого окна, не очищая превью Alt+Tab
 mod platform;
 mod settings;
 mod single_instance;
+#[cfg(windows)]
+mod smtc;
 mod theme;
 mod tray;
 mod ui;

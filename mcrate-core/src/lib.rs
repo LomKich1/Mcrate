@@ -55,12 +55,13 @@ pub enum ProviderKind {
     Spotify,
     YoutubeMusic,
     Local,
+    Deezer,
 }
 
 impl ProviderKind {
     /// Все сервисы (в том числе свои файлы).
-    pub const ALL: [ProviderKind; 6] =
-        [Self::Yandex, Self::Vk, Self::SoundCloud, Self::Spotify, Self::YoutubeMusic, Self::Local];
+    pub const ALL: [ProviderKind; 7] =
+        [Self::Yandex, Self::Vk, Self::SoundCloud, Self::Spotify, Self::YoutubeMusic, Self::Local, Self::Deezer];
 
     /// Короткое стабильное имя сервиса для имён файлов и сохранённых данных (не для показа пользователю).
     pub fn key(self) -> &'static str {
@@ -71,6 +72,7 @@ impl ProviderKind {
             Self::Spotify => "spotify",
             Self::YoutubeMusic => "youtube-music",
             Self::Local => "local",
+            Self::Deezer => "deezer",
         }
     }
 

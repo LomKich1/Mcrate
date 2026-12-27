@@ -6,10 +6,10 @@
 //! раскладках просит `app.rs`. Сама панель ничего не знает ни про раскладку, ни про анимацию ширины.
 //!
 //! Данных здесь нет своих: трек берётся у контроллера, обложки и ссылки на авторов рисуют общие виджеты, лайк
-//! идёт тем же путём, что в плеере. Если текст уже открыт на экране «Сейчас играет», его карточку здесь скрываем.
+//! идёт тем же путём, что в плеере.
 
 use egui::{
-    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2,
+    Align, CornerRadius, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2,
     scroll_area::ScrollBarVisibility, vec2,
 };
 use mcrate_core::Track;
@@ -18,7 +18,7 @@ use egui_material_icons::icons as mi;
 use mcrate_core::{ArtistInfo, ArtistRef};
 use mcrate_providers::Part;
 
-use super::anim::{EMPHASIZED_DECELERATE, STANDARD, cubic_bezier};
+use super::anim::{STANDARD, cubic_bezier};
 use super::autoscroll;
 use super::components::{Tab, fading_modal_card, same_track_as, tab_strip, track_list};
 use super::format::{clamped_text, followers_text};
@@ -27,12 +27,8 @@ use super::now_playing::{artists_row, hover_link, np_title};
 use super::pager::{Pager, Slide};
 use super::rounded_clip::rounded_clip;
 use super::side_extra::{can_follow_artist, follow_button};
-use super::side_lyrics::{CardBody, CardInput, card_body, paint_card_body};
-use super::widgets::{
-    ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, press_content, press_layout, press_rect,
-    remote_cover, track_cover,
-};
-use crate::app::{McrateApp, View};
+use super::widgets::{ButtonKind, apply_list_gap, artist_avatar, artist_ref_for_name, like_button, pill_button, remote_cover, track_cover};
+use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::theme::{ShapeRole, Surface, TextRole, Theme};
 
@@ -72,22 +68,8 @@ const ARTIST_DIALOG_W: f32 = 420.0;
 const ARTIST_BIO_ROWS: usize = 3;
 /// Высота прокручиваемого описания автора в окне, px.
 const ARTIST_BIO_MAX_H: f32 = 150.0;
-/// Минимальная высота развёрнутой карточки текста, px.
-const LYRICS_OPEN_MIN_H: f32 = 180.0;
-/// Высота кнопки «Развернуть» / «Свернуть», px.
-const LYRICS_BUTTON_H: f32 = 40.0;
-/// Боковой отступ подписи внутри кнопки, px.
-const LYRICS_BUTTON_PAD_X: f32 = 14.0;
-/// Отступ кнопки от правого и нижнего краёв карточки, px.
-const LYRICS_BUTTON_INSET: f32 = 10.0;
 /// Сколько секунд окно «Об исполнителе» проявляется и гаснет.
 const DIALOG_FADE_SECS: f32 = 0.2;
-/// Сколько секунд кнопка «Развернуть» выезжает и уезжает.
-const LYRICS_BUTTON_SECS: f32 = 0.28;
-/// Сколько секунд карточка текста разворачивается и сворачивается.
-const LYRICS_EXPAND_SECS: f32 = 0.32;
-/// Прозрачность кнопки, пока на неё не навели курсор (0..=255): светлая заливка чуть приглушена, при наведении полная.
-const LYRICS_BUTTON_REST_ALPHA: u8 = 235;
 
 /// Что показывает правая панель.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -147,14 +129,9 @@ impl McrateApp {
         self.side_page = page;
     }
 
-    /// Страница «Сейчас играет»: шапка и прокручиваемое содержимое (трек или пустое состояние).
+    /// Текущий трек или пустое состояние без дублирующего заголовка.
     fn side_now_page(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.add_space(TOP_GAP);
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), HEADER_H), Layout::left_to_right(Align::Center), |ui| {
-            ui.add_space(2.0);
-            ui.label(RichText::new("Сейчас играет").size(theme.text_size(TextRole::TitleLarge)).strong());
-        });
-        ui.add_space(HEADER_GAP);
 
         let track = self.ctl.now.clone();
         let rect = ui.available_rect_before_wrap();
@@ -164,12 +141,9 @@ impl McrateApp {
                 "side_panel",
                 ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden),
                 |area, ui| {
-                    area.show(ui, |ui| {
-                        autoscroll::apply_to_area(ui);
-                        match track.as_ref() {
-                            Some(track) => self.side_track(ui, theme, track),
-                            None => side_empty(ui),
-                        }
+                    area.show(ui, |ui| match track.as_ref() {
+                        Some(track) => self.side_track(ui, theme, track),
+                        None => side_empty(ui),
                     })
                 },
             );
@@ -240,7 +214,6 @@ impl McrateApp {
             ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden),
             |area, ui| {
                 area.show(ui, |ui| {
-                    autoscroll::apply_to_area(ui);
                     apply_list_gap(ui, theme);
                     let picked = rows_in_view(ui, items.len(), theme.list_item_height(2), |ui, range| {
                         track_list(ui, theme, range.map(|i| (i, &items[i])), items.len(), is_current, playing)
@@ -268,22 +241,7 @@ impl McrateApp {
         self.side_title_row(ui, theme, track);
         ui.add_space(SECTION_GAP);
 
-        let main_lyrics = self.view == View::NowPlaying && self.np.lyrics_open;
-        side_lyrics_slot(ui, theme, !main_lyrics, |ui| {
-            let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
-            let source = CardInput {
-                status: self.ctl.lyrics_status(),
-                lyrics: self.ctl.lyrics(),
-                timed: self.ctl.lyrics_lines(),
-                position_ms,
-                track_id: &track.id,
-            };
-            let body = card_body(&source, self.side_lyrics_open);
-            side_lyrics_card(ui, theme, body, &mut self.side_lyrics_open);
-        });
         self.side_artist_card(ui, theme, track);
-        ui.add_space(CARD_GAP);
-        self.side_credits_card(ui, theme, track);
         ui.add_space(CARD_GAP);
         self.side_next_card(ui, theme);
         ui.add_space(SECTION_GAP);
@@ -503,55 +461,6 @@ pub(super) fn close_button(ui: &mut Ui, theme: &Theme) -> bool {
     super::toast::close_button(ui, theme, rect)
 }
 
-/// Заголовок карточки текста и подпись её кнопки для свёрнутого (`open == false`) и развёрнутого вида.
-fn lyrics_card_texts(open: bool) -> (&'static str, &'static str) {
-    if open { ("Текст", "Свернуть") } else { ("Предпросмотр трека", "Развернуть") }
-}
-
-/// Гасим карточку вместе с её отступом, не меняя развёрнутое состояние и переносы строк.
-fn side_lyrics_slot(ui: &mut Ui, theme: &Theme, visible: bool, paint: impl FnOnce(&mut Ui)) {
-    let secs = if theme.settings.reduce_motion { 0.0 } else { LYRICS_EXPAND_SECS };
-    let shown = expand_curve(ui.ctx().animate_bool_with_time(Id::unique("side_lyrics_visible"), visible, secs));
-    let mut card = ui.new_child(UiBuilder::new().id_salt("side_lyrics_slot"));
-    if shown <= 0.0 {
-        return;
-    }
-    if shown < 1.0 {
-        // До отрисовки полную высоту знаем только по предыдущему кадру. Саму карточку всегда верстаем целиком.
-        let height = card.response().rect.height().max(0.0);
-        let mut clip = card.clip_rect();
-        clip.max.y = clip.bottom().min(card.cursor().top() + height * shown);
-        card.set_clip_rect(clip);
-        card.multiply_opacity(shown);
-    }
-    paint(&mut card);
-    ui.add_space((card.min_rect().height() + ui.spacing().item_spacing.y + CARD_GAP) * shown);
-}
-
-/// Карточка текста: свёрнутая «Предпросмотр трека», развёрнутая «Текст». Кнопка смены вида выезжает снизу из-под карточки,
-/// пока на ней курсор. Разворот и сворачивание идут плавно. Что именно показать, решает `side_lyrics::card_body`.
-/// `open` хранится в `McrateApp`.
-fn side_lyrics_card(ui: &mut Ui, theme: &Theme, body: CardBody<'_>, open: &mut bool) {
-    let (title, button) = lyrics_card_texts(*open);
-    // Доля разворота 0..=1: egui сам ведёт значение по времени и применяет кривую `expand_curve`.
-    let secs = if theme.settings.reduce_motion { 0.0 } else { LYRICS_EXPAND_SECS };
-    let grown = ui.ctx().animate_bool_with_time_and_easing(Id::unique("side_lyrics_expand"), *open, secs, expand_curve);
-    let (rect, _) = card_frame(ui, theme, |ui| {
-        ui.set_min_height(LYRICS_OPEN_MIN_H * grown); // растёт и сжимается вместе с долей разворота
-        ui.label(RichText::new(title).size(CARD_TITLE_SIZE).strong());
-        ui.add_space(4.0);
-        paint_card_body(ui, theme, body, grown);
-        // Место под кнопку занято всегда: иначе карточка прыгала бы по высоте, когда кнопка появляется и исчезает.
-        ui.add_space(LYRICS_BUTTON_H + LYRICS_BUTTON_INSET);
-    });
-    let hovered = ui.rect_contains_pointer(rect);
-    let secs = if theme.settings.reduce_motion { 0.0 } else { LYRICS_BUTTON_SECS };
-    let shown = ui.ctx().animate_bool_with_time_and_easing(Id::unique("side_lyrics_button_show"), hovered, secs, button_curve);
-    if shown > 0.0 && card_pill(ui, theme, rect, (button, shown), hovered) {
-        *open = !*open;
-    }
-}
-
 /// Прямоугольники шапки списков внутри `header`: слева полоса вкладок, справа по центру по высоте кнопка-крестик.
 /// Вместе они ровно покрывают шапку и не перекрываются, как бы ни была узка панель.
 fn list_header_rects(header: Rect) -> (Rect, Rect) {
@@ -567,54 +476,9 @@ pub(super) fn dialog_fade(ctx: &egui::Context, theme: &Theme, key: &str, open: b
     ctx.animate_bool_with_time_and_easing(Id::unique(("side_dialog_fade", key)), open, secs, expand_curve)
 }
 
-/// Кривая разворота карточки: Material «standard», плавный старт и финиш.
+/// Плавное появление окна «Об исполнителе».
 fn expand_curve(t: f32) -> f32 {
     cubic_bezier(STANDARD, t)
-}
-
-/// Кривая появления кнопки: та же, что у сообщения над плеером (`toast.rs`), быстрый выезд с мягкой остановкой.
-fn button_curve(t: f32) -> f32 {
-    cubic_bezier(EMPHASIZED_DECELERATE, t)
-}
-
-/// Кнопка-«таблетка» у правого нижнего угла карточки. `shown` (0..=1): сколько её видно. Она выезжает снизу из-под
-/// карточки и проявляется: пока `shown` меньше единицы, она сдвинута вниз и обрезана краем карточки, поэтому виден только
-/// кусок внутри неё. Цвета перевёрнуты (светлая на тёмной теме и наоборот): так она читается и на прозрачной карточке
-/// Material 3, и на стеклянной подложке. Нажимается, только пока курсор на карточке (`active`). `true` по щелчку.
-fn card_pill(ui: &mut Ui, theme: &Theme, card: Rect, (label, shown): (&str, f32), active: bool) -> bool {
-    let p = &theme.palette;
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.0), p.surface);
-    let size = vec2(galley.size().x + 2.0 * LYRICS_BUTTON_PAD_X, LYRICS_BUTTON_H);
-    let resting = Rect::from_min_size(card.right_bottom() - size - Vec2::splat(LYRICS_BUTTON_INSET), size);
-    let rect = resting.translate(vec2(0.0, (1.0 - shown) * (LYRICS_BUTTON_H + LYRICS_BUTTON_INSET)));
-    if active {
-        let id = Id::unique("side_lyrics_button");
-        let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-        // Вдавливание, как у остальных кнопок: клик ловится по исходному прямоугольнику, рисуется сжатый.
-        let drawn = press_rect(ui, id, &resp, rect);
-        let (area, shift) = press_layout(theme, rect, drawn);
-        let hovered = resp.hovered();
-        press_content(ui, shift, |ui| {
-            paint_pill(&ui.painter().with_clip_rect(card), (area, galley), (p.on_surface, p.surface), (shown, hovered));
-        });
-        resp.clicked()
-    } else {
-        paint_pill(&ui.painter().with_clip_rect(card), (rect, galley), (p.on_surface, p.surface), (shown, false));
-        false
-    }
-}
-
-/// Рисует «таблетку»: заливка и подпись с прозрачностью `shown`; в покое чуть приглушена, под курсором полная.
-fn paint_pill(
-    painter: &egui::Painter,
-    (rect, galley): (Rect, std::sync::Arc<egui::Galley>),
-    (fill, text): (egui::Color32, egui::Color32),
-    (shown, hot): (f32, bool),
-) {
-    let rest = if hot { 1.0 } else { f32::from(LYRICS_BUTTON_REST_ALPHA) / 255.0 };
-    painter.rect_filled(rect, CornerRadius::same(255), fill.gamma_multiply(shown * rest));
-    painter.galley(rect.center() - galley.size() * 0.5, galley, text.gamma_multiply(shown));
 }
 
 /// Панель, пока ничего не играет.
@@ -679,49 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn side_lyrics_slot_fades_and_collapses_with_its_gap() {
-        for design in [Design::Material3, Design::LiquidGlass] {
-            let ctx = egui::Context::default();
-            let draw = |visible, reduce_motion| {
-                let theme = Theme::new(&GraphicsSettings { design, reduce_motion, ..GraphicsSettings::default() });
-                let mut opacity = None;
-                let mut height = 0.0;
-                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    let top = ui.cursor().top();
-                    ui.multiply_opacity(0.5);
-                    side_lyrics_slot(ui, &theme, visible, |ui| {
-                        opacity = Some(ui.opacity());
-                        ui.set_min_height(200.0);
-                    });
-                    height = ui.cursor().top() - top;
-                });
-                output.textures_delta.clear();
-                (height, opacity)
-            };
-            let full = draw(true, false);
-            assert_eq!(full.1, Some(0.5));
-            let (height, opacity) = draw(false, false);
-            assert!(height > 0.0 && height < full.0);
-            assert!(opacity.is_some_and(|a| a > 0.0 && a < 0.5));
-            assert_eq!(draw(false, true), (0.0, None));
-            assert_eq!(draw(true, true), full);
-        }
-    }
-
-    /// Свёрнутая и развёрнутая карточка текста называются и подписывают кнопку по-разному.
-    #[test]
-    fn lyrics_card_texts_follow_the_state() {
-        assert_eq!(lyrics_card_texts(false), ("Предпросмотр трека", "Развернуть"));
-        assert_eq!(lyrics_card_texts(true), ("Текст", "Свернуть"));
-    }
-
-    /// Обе кривые начинаются в нуле и заканчиваются в единице: иначе карточка и кнопка скакали бы в начале и в конце.
-    #[test]
-    fn animation_curves_run_from_zero_to_one() {
-        for curve in [expand_curve, button_curve] {
-            assert!(curve(0.0).abs() < 1e-3 && (curve(1.0) - 1.0).abs() < 1e-3);
-            assert!(curve(0.5) > 0.0 && curve(0.5) <= 1.01);
-        }
+    fn dialog_fade_runs_from_zero_to_one() {
+        assert!(expand_curve(0.0).abs() < 1e-3 && (expand_curve(1.0) - 1.0).abs() < 1e-3);
+        assert!(expand_curve(0.5) > 0.0 && expand_curve(0.5) <= 1.01);
     }
 
     /// Шапка списков не выходит за свою ширину ни при какой ширине панели: крестик виден, вкладки не заходят под него.
@@ -771,7 +595,6 @@ mod tests {
     /// Разные кнопки панели не делят `Id::unique`: пустая заглушка не может «забрать» клик чужой.
     #[test]
     fn side_panel_ids_are_distinct() {
-        assert_ne!(Id::unique("side_lyrics_button"), Id::unique("side_panel_shield"));
         assert_ne!(Id::unique("side_track_artists"), Id::unique("np_track_artists"));
     }
 }

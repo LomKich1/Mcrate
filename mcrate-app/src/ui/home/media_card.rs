@@ -5,8 +5,8 @@ use crate::icons::{self, Icon};
 use crate::theme::{TextRole, Theme, with_alpha};
 use crate::ui::ripple;
 use crate::ui::widgets::{
-    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_tile, elided, press_content, press_layout, press_rect,
-    remote_cover, request_link, row_hover, title_link, track_cover,
+    ArtistLinks, COVER_SCRIM_ALPHA, LinkRequest, TitleLink, artist_links, cover_hover, cover_tile, elided, press_content, press_layout,
+    press_rect, remote_cover, request_link, row_hover, title_link, track_cover,
 };
 use egui::{Color32, CursorIcon, FontId, Id, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use mcrate_core::{ArtistRef, Track};
@@ -116,24 +116,15 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
     }
 
     press_content(ui, shift, |ui| {
-        match (card.cover_url, card.track) {
+        // Текущий трек затемнён и в покое, но фото приближается только при наведении.
+        let hover = if card.show_play_overlay { row_hover(ui, theme, resp.id, &resp) } else { 0.0 };
+        let dim = f32::from(COVER_SCRIM_ALPHA) / 255.0 * if is_current { 1.0 } else { hover };
+        cover_hover(ui, hover, dim, |ui| match (card.cover_url, card.track) {
             (Some(url), _) => remote_cover(ui, theme, cover, url, card.seed, cover_radius),
             (None, Some(track)) => track_cover(ui, theme, cover, track, cover_radius),
             (None, None) => cover_tile(ui, theme, cover, card.seed, cover_radius),
-        }
+        });
         let painter = ui.painter();
-
-        // Состояние наведения привязано к той же области, которая принимает нажатие.
-        let hover = if card.show_play_overlay { row_hover(ui, theme, resp.id, &resp) } else { 0.0 };
-        let scrim = if is_current { 1.0 } else { hover };
-        if scrim > 0.0 {
-            let shade = Color32::from_black_alpha((COVER_SCRIM_ALPHA as f32 * scrim).round() as u8);
-            if card.round {
-                painter.circle_filled(cover.center(), cover.width() / 2.0, shade);
-            } else {
-                painter.rect_filled(cover, cover_radius, shade);
-            }
-        }
         if is_current {
             let bars = with_alpha(Color32::WHITE, (255.0 * (1.0 - hover)).round() as u8);
             icons::paint_equalizer(painter, cover.center(), 32.0, bars, time, is_playing);
@@ -149,7 +140,7 @@ pub(crate) fn media_card(ui: &mut Ui, theme: &Theme, card: &MediaCard, is_curren
         let text_w = text_rect.width() - pad * 2.0 - 4.0;
         let text_cover_bottom = if card.interaction == MediaCardInteraction::Cover { layout_cover.bottom() } else { cover.bottom() };
         let ty = text_cover_bottom + if glass { 8.0 } else { 10.0 };
-        let title = elided(painter, card.title, FontId::proportional(14.5), on_container, text_w);
+        let title = elided(painter, card.title, FontId::new(14.5, crate::fonts::semibold()), on_container, text_w);
         let tx = text_rect.left() + pad + 2.0;
         let sub_y = ty + title.size().y + 2.0;
 

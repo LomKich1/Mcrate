@@ -1,7 +1,6 @@
 //! Общая верхняя панель окна: меню слева, по центру «Главная» с поиском, справа аватар профиля.
 //!
-//! Одна на все экраны, поэтому живёт отдельно и рисуется раскладкой окна (`app.rs`), а не экранами. Поиск общий: текст
-//! попадает в `home_query`, а результаты показывает главная, на которую поиск уводит с любого экрана.
+//! Поиск открывается поверх любого экрана и не меняет историю навигации.
 
 use egui::{Align, Color32, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
@@ -13,8 +12,6 @@ use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::Theme;
 
-/// Подсказка в пустом поле поиска.
-const SEARCH_HINT: &str = "Что хочешь включить?";
 /// Диаметр кнопки меню, px.
 const NAV_BUTTON: f32 = 40.0;
 /// Размер буквы имени в аватаре без картинки, доля его диаметра.
@@ -68,7 +65,7 @@ impl McrateApp {
         });
     }
 
-    /// «Главная» и общий поиск. Набор текста на любом экране уводит на главную, где показаны результаты.
+    /// «Главная» и общий поиск.
     fn top_bar_center(&mut self, ui: &mut Ui, theme: &Theme, area: Rect, nav_view: View) {
         let width = search_width(ui.max_rect().width());
         ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -79,16 +76,13 @@ impl McrateApp {
             let idle = if theme.glass_active() { Color32::TRANSPARENT } else { theme.palette.surface_container_high };
             let home = IconButton::new(icon, search_height(theme), "Главная").kind(ButtonKind::Tonal).active(on_home).idle_fill(idle);
             if icon_button(ui, theme, home).clicked() {
-                // Клик по «Главная» на самой главной закрывает открытый поиск (как Esc в поле); с других экранов просто ведёт на главную.
-                if !self.close_home_search() {
-                    self.view = View::Home;
-                }
-            }
-            let before = self.home_query.clone();
-            let search = search_bar_fixed(ui, theme, &mut self.home_query, SEARCH_HINT, width);
-            self.home_search_keys(ui, &search);
-            if self.home_query != before && !self.home_query.trim().is_empty() && nav_view != View::Home {
                 self.view = View::Home;
+            }
+            let field = search_bar_fixed(ui, theme, width, self.search_menu.on_screen());
+            self.search_menu.origin = Some(field.rect);
+            if field.clicked() && !self.search_menu.visible {
+                self.search_menu.open();
+                ui.request_repaint();
             }
         });
     }

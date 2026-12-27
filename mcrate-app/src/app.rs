@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Rect, Sense, UiBuilder};
 use mcrate_audio::{PlaybackSettings, Volume};
@@ -102,8 +102,6 @@ pub struct McrateApp {
     /// Сколько пикселей снизу закрыто плавающей панелью плеера (0 вне Liquid Glass).
     /// Экраны добавляют столько пустого места в конец прокручиваемого содержимого.
     pub bottom_inset: f32,
-    /// Развёрнута ли карточка текста в правой панели («Предпросмотр трека» или «Текст»). Живёт только в интерфейсе.
-    pub(crate) side_lyrics_open: bool,
     /// Что показывает правая панель: играющий трек или список (очередь, недавно прослушанное).
     pub(crate) side_mode: crate::ui::side_panel::SidePanelMode,
     /// Листание правой панели между «Сейчас играет» и списками.
@@ -114,8 +112,6 @@ pub struct McrateApp {
     pub(crate) side_now: Option<Pager<NowKey>>,
     /// Открыто ли окно «Об исполнителе» из правой панели.
     pub(crate) side_artist_dialog: bool,
-    /// Открыто ли окно «Сведения» из правой панели.
-    pub(crate) side_credits_dialog: bool,
     /// Сколько отступа лежит между страницей и краями панели с каждой стороны (см. `Bleed`).
     /// Экраны растягивают прокрутку на это значение (`pane_scroll`), чтобы содержимое и полоса
     /// прокрутки доходили до краёв панели.
@@ -140,16 +136,13 @@ pub struct McrateApp {
     /// Время кадра основного контекста (секунды). Страница живого фона рисуется ещё раз в закадровом
     /// контексте со своими часами; чтобы переход экранов шёл в такт и там, время берём отсюда.
     pub frame_time: f64,
-    /// Смена главной и результатов поиска (анимация под шапкой, см. `ui/home/search_swap.rs`).
-    pub search_swap: crate::ui::home::SearchSwap,
+    pub(crate) search_menu: crate::ui::search_menu::SearchMenu,
     /// Смена разделов на экране артиста (слайд под вкладками, см. `ui/artist_swap.rs`).
     pub(crate) artist_swap: crate::ui::artist_swap::ArtistSwap,
     /// Номера посещений экранов: по ним прокрутка каждый раз начинается сверху (см. `ui/scroll_visits.rs`).
     pub(crate) scroll_visits: crate::ui::scroll_visits::ScrollVisits,
     /// Состояние левой панели «Моя медиатека»: плашка-фильтр, поиск, порядок списка.
     pub(crate) library: crate::ui::library_entries::PanelState,
-    /// Поле поиска главной: по своим файлам и сервисам сразу.
-    pub home_query: String,
     pub filtered: Vec<Track>,
     /// Какой сервис выбран вкладкой на экране «Понравившиеся» (`All` = все лайки).
     pub(crate) liked_scope: SearchScope,
@@ -157,7 +150,8 @@ pub struct McrateApp {
     /// а применяет его `refresh_filter` в начале следующего кадра.
     pub(crate) liked_scope_pick: Cell<Option<SearchScope>>,
     pub(crate) filter_key: Option<(usize, View)>,
-    pub seek_drag: Option<f32>,
+    pub(crate) seek_preview: crate::ui::player_bar::SeekPreview,
+    pub(crate) player_slide: crate::ui::player_bar::TrackSlide,
     /// Переключение обложки и текста на экране «Сейчас играет».
     pub np: NowPlayingState,
     /// Всплывающее сообщение над мини-плеером (`ui/toast.rs`).
@@ -190,7 +184,9 @@ pub struct McrateApp {
     pub open_album: Option<mcrate_core::AlbumRef>,
     /// История экранов для кнопок мыши «Назад»/«Вперёд», Alt+стрелок и Esc (см. `ui/nav_history.rs`, `ui/shortcuts.rs`).
     pub nav: NavHistory,
-    /// Глобальные медиаклавиши (`None`: не Windows или клавиши заняты другой программой).
+    #[cfg(windows)]
+    smtc: Option<crate::smtc::Smtc>,
+    /// Глобальные медиаклавиши на случай, если системная панель воспроизведения недоступна.
     pub media_keys: Option<MediaKeys>,
     /// Было ли в конце прошлого кадра в фокусе текстовое поле (нужно Esc: egui снимает фокус до нашего кода).
     pub text_focused_last_frame: bool,
@@ -202,7 +198,7 @@ pub struct McrateApp {
     pub tray_menu: Option<OpenTrayMenu>,
     /// Окно сейчас скрыто в трей (интерфейс не рисуется, работает только `App::logic`).
     pub hidden_to_tray: bool,
-    /// Окно перекрыто другим окном целиком: интерфейс не строится, как у окна в трее (см. `occlusion.rs`).
+    /// При полном перекрытии ограничиваем частоту обновления, сохраняя содержимое для DWM.
     pub occlusion: OcclusionWatch,
     /// Пользователь выбрал «Выход» в меню иконки: закрытие окна больше не прячет его в трей.
     pub quitting: bool,
@@ -213,7 +209,7 @@ pub struct McrateApp {
 impl McrateApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open_paths: Vec<std::path::PathBuf>, instance: SingleInstance) -> Self {
         // Сохранённые настройки (если есть) или значения по умолчанию.
-        let settings: GraphicsSettings = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
+        let mut settings: GraphicsSettings = cc.storage.and_then(|s| eframe::get_value(s, STORAGE_KEY)).unwrap_or_default();
 
         let prefs: Preferences = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY)).unwrap_or_default();
 
@@ -228,9 +224,11 @@ impl McrateApp {
         // GlassContext = egui_glass::init + LiveBackdrop одним вызовом (1 = без MSAA, как у eframe).
         let glass = egui_glass::GlassContext::new(&cc.egui_ctx, &render_state, 1).expect("не удалось запустить egui_glass");
 
-        // Один набор шрифтов (текст дизайна + иконки) отдаём и основному контексту, и закадровому
-        // контексту стекла: set_fonts делает оба сразу.
-        Self::install_fonts(&glass, settings.design);
+        let blur = crate::ui::backdrop_blur::BackdropBlur::new(&render_state);
+        if let Some(font) = &mut settings.custom_font {
+            font.load();
+        }
+        Self::install_fonts(&glass, &blur, &settings);
 
         let mut ctl = Controller::new();
         // Обложки: окно перерисуется, когда картинка догрузится (без этого она появилась бы только после движения мыши).
@@ -244,6 +242,14 @@ impl McrateApp {
             ctl.add_paths(&open_paths); // файлы/папки из командной строки («Открыть с помощью»)
         }
 
+        // RegisterHotKey перехватывает медиаклавиши у SMTC: слушаем только один источник.
+        #[cfg(windows)]
+        let smtc = crate::smtc::Smtc::new(cc);
+        #[cfg(windows)]
+        let media_keys = if smtc.is_none() { MediaKeys::new(&cc.egui_ctx) } else { None };
+        #[cfg(not(windows))]
+        let media_keys = MediaKeys::new(&cc.egui_ctx);
+
         Self {
             theme: Theme::new(&settings),
             settings,
@@ -255,15 +261,13 @@ impl McrateApp {
             wallpaper_tex: None,
             test_backdrop: false,
             bottom_inset: 0.0,
-            side_lyrics_open: false,
             side_mode: Default::default(),
             side_page: Pager::new(SidePage::NowPlaying),
             side_tab: Pager::new(SideTab::Queue),
             side_now: None,
             side_artist_dialog: false,
-            side_credits_dialog: false,
             bleed: Bleed::default(),
-            blur: crate::ui::backdrop_blur::BackdropBlur::new(&render_state),
+            blur,
             backdrop_error: None,
             gpu_backend,
             ctl,
@@ -272,16 +276,16 @@ impl McrateApp {
             view_before_np: View::Home,
             transition: None,
             frame_time: 0.0,
-            search_swap: Default::default(),
+            search_menu: Default::default(),
             artist_swap: Default::default(),
             scroll_visits: Default::default(),
             library: Default::default(),
-            home_query: String::new(),
             filtered: Vec::new(),
             liked_scope: SearchScope::All,
             liked_scope_pick: Cell::new(None),
             filter_key: None,
-            seek_drag: None,
+            seek_preview: Default::default(),
+            player_slide: Default::default(),
             np: NowPlayingState::default(),
             toast: Default::default(),
             robot_token_dialog: false,
@@ -298,7 +302,9 @@ impl McrateApp {
             artist_section: crate::ui::artist::ArtistSection::default(),
             open_album: None,
             nav: NavHistory::new(Place::at(View::Home)),
-            media_keys: MediaKeys::new(&cc.egui_ctx),
+            #[cfg(windows)]
+            smtc,
+            media_keys,
             text_focused_last_frame: false,
             autoscroll: AutoScroll::default(),
             tray: Tray::new(&cc.egui_ctx),
@@ -329,10 +335,11 @@ impl McrateApp {
         }
     }
 
-    /// Ставит шрифты дизайна (Open Sans для Material 3, Segoe UI для стекла) и иконки в оба контекста.
-    fn install_fonts(glass: &egui_glass::GlassContext, design: Design) {
-        let mut font_defs = fonts::definitions(design);
+    /// Текст и иконки должны совпадать в окне, за стеклом и под размытием меню.
+    fn install_fonts(glass: &egui_glass::GlassContext, blur: &crate::ui::backdrop_blur::BackdropBlur, settings: &GraphicsSettings) {
+        let mut font_defs = fonts::definitions(settings.design, settings.custom_font.as_ref());
         icons::add_to_definitions(&mut font_defs);
+        blur.set_fonts(font_defs.clone());
         glass.set_fonts(font_defs);
     }
 
@@ -349,8 +356,8 @@ impl McrateApp {
             return;
         }
         // Шрифт зависит от дизайна. При первом применении (applied == None) он уже поставлен в `new`.
-        if self.applied.as_ref().is_some_and(|a| a.design != self.settings.design) {
-            Self::install_fonts(&self.glass, self.settings.design);
+        if self.applied.as_ref().is_some_and(|a| a.design != self.settings.design || a.custom_font != self.settings.custom_font) {
+            Self::install_fonts(&self.glass, &self.blur, &self.settings);
         }
         self.theme = Theme::new(&self.settings);
         self.theme.apply(ctx);
@@ -440,6 +447,12 @@ impl McrateApp {
                     theme.surface(ui, Surface::Content, |ui| self.screen(ui, theme));
                     return;
                 };
+                if !theme.page_blur_active() {
+                    // Для плавного перехода к фотографии не нужен второй проход отрисовки.
+                    theme.surface(ui, Surface::Content, |ui| self.screen(ui, theme));
+                    crate::app_background::fade_photo_edges(ui, content_pane, window, photo, false);
+                    return;
+                }
                 // В снимок попадает только центральная панель с фотографией, без плеера и навигации.
                 let live = self.glass.live_backdrop().clone();
                 let main = ui.ctx().clone();
@@ -451,7 +464,7 @@ impl McrateApp {
                     }
                     theme.surface(page, Surface::Content, |ui| self.screen(ui, theme));
                 });
-                crate::app_background::fade_photo_edges(ui, content_pane, window, photo);
+                crate::app_background::fade_photo_edges(ui, content_pane, window, photo, true);
             });
 
         self.side_panel(ui, theme, side_panel_rect(full, side));
@@ -488,8 +501,7 @@ impl McrateApp {
         // Плеер лежит над панелью: закрытая им часть считается от низа ПАНЕЛИ, а не окна.
         self.bottom_inset = bottom_inset(content_pane, bar);
 
-        // Поля поиска страница заказывает заново (в обоих проходах), поля прошлого кадра не нужны.
-        self.clear_search_glass_slots(ui);
+        self.clear_tab_glass_slots(ui);
 
         let live = self.glass.live_backdrop().clone(); // дёшево: клоны делят один закадровый контекст
         let style = ui.style().clone(); // закадровый контекст не знает нашу тему: стиль передаём сами
@@ -522,16 +534,13 @@ impl McrateApp {
                 (false, true) => egui::Color32::TRANSPARENT,
                 (false, false) => theme.palette.surface,
             };
-            crate::ui::components::fade_to_wallpaper(ui, content_pane, window, image, tint);
+            crate::ui::components::fade_to_wallpaper(ui, content_pane, window, image, tint, true);
         }
 
-        // Общая верхняя панель лежит над страницей; её поле поиска заказывает стеклянный слой ниже.
+        // Общая верхняя панель лежит над страницей.
         let top_bar = Rect::from_min_max(window.min, egui::pos2(window.right(), full.top()));
         self.top_bar(ui, theme, top_bar);
 
-        // Поля поиска тоже стеклянные и лежат над страницей: стекло преломляет уходящие под него треки. Страница сама
-        // стекло не получает (она не может преломлять себя), поэтому поля рисуются здесь, до рейки и плеера.
-        self.search_glass_overlays(ui, theme);
         self.tab_glass_overlays(ui, theme);
 
         // Стекло. Прозрачный «щит» (Sense::click_and_drag) идёт до содержимого и не даёт кликам
@@ -575,16 +584,6 @@ impl McrateApp {
             self.ctl.set_playback_settings(wanted);
             self.applied_playback = Some(wanted);
         }
-    }
-
-    /// Передаёт движку текст поиска главной. До отрисовки, а не внутри неё: страница Liquid Glass
-    /// рисуется дважды за кадр. Тот же текст движок пропускает.
-    fn sync_home_search(&mut self) {
-        // Ушли с главной: поиск не должен ждать там открытым (см. `home_search_is_stale`).
-        if self.home_search_is_stale() {
-            self.reset_home_search();
-        }
-        self.ctl.find.set_query(&self.home_query, Instant::now());
     }
 
     /// Пересчитываем список только при изменении источника, вкладки сервиса или числа треков.
@@ -661,15 +660,16 @@ impl eframe::App for McrateApp {
     /// Работа, которая нужна и при скрытом окне: закрытие, трей, медиаклавиши (см. `background.rs`).
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.background_logic(ctx, frame);
+        #[cfg(windows)]
+        if let Some(smtc) = &mut self.smtc {
+            smtc.poll(&mut self.ctl, ctx);
+            smtc.sync(&self.ctl);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Окно перекрыто другим окном целиком: интерфейса всё равно не видно. Ничего не строим и не просим
-        // перерисовку; движок опрашивает и следующий проход заказывает `background_logic`. Исключение: открытое
-        // меню трея, оно рисуется отсюда и иначе не появилось бы, пока окно закрыто другим окном.
-        if self.occlusion.is_occluded() && !self.tray_menu_is_open() {
-            return;
-        }
+        // Даже у перекрытого окна eframe публикует кадр. Пустой кадр стирал миниатюру Alt+Tab.
+        let covered = self.occlusion.is_occluded() && !self.tray_menu_is_open();
         let ctx = ui.ctx().clone();
         self.sync_theme(&ctx, frame);
         // «Размер текста» из настроек: масштаб всего интерфейса. Ставим только при изменении.
@@ -683,11 +683,14 @@ impl eframe::App for McrateApp {
             self.ctl.sync_now();
         }
         self.ctl.tick();
+        #[cfg(windows)]
+        if let Some(smtc) = &mut self.smtc {
+            smtc.sync(&self.ctl);
+        }
         self.sync_row_state(&ctx);
         crate::ui::thanos::begin_frame(&ctx);
         crate::ui::like_reveal::begin_frame(&ctx, &self.ctl.liked_keys(), self.theme.settings.reduce_motion);
         self.refresh_filter();
-        self.sync_home_search();
         self.update_transition(&ctx);
         self.step_now_playing(&ctx); // анимация панели текста: ровно один раз за кадр
 
@@ -709,6 +712,7 @@ impl eframe::App for McrateApp {
         let side = self.side_panel_width(&ctx, full.width(), rail_goal);
         let shell = ShellWidths { rail: rail_width, compact, side };
 
+        let search_fade = self.search_menu.advance(&ctx, theme.settings.reduce_motion);
         if theme.glass_active() {
             self.glass_layout(ui, &theme, (window, full), shell);
         } else {
@@ -717,16 +721,19 @@ impl eframe::App for McrateApp {
             let origin = crate::ui::backdrop_blur::origin(ui);
             self.panel_layout(ui, &theme, (window, full), shell);
             // Проверяем после раскладки: настройки могли открыть щелчком в этом же кадре.
-            if self.settings_menu.is_some() && !theme.window_backdrop_active() {
+            if (self.settings_menu.is_some() || search_fade > 0.0) && !theme.window_backdrop_active() {
                 let blur = self.blur.clone();
                 blur.capture(&ctx, &theme, origin, |ui| self.panel_layout(ui, &theme, (window, full), shell));
+                if search_fade > 0.0 && self.settings_menu.is_none() {
+                    ui.painter().add(blur.shape(window, search_fade));
+                }
             }
         }
 
+        self.show_search_menu(&ctx, &theme);
         self.show_track_menu(&ctx, &theme);
         self.show_side_artist_dialog(&ctx, &theme);
         self.show_share(&ctx, &theme);
-        self.show_side_credits_dialog(&ctx, &theme);
         crate::ui::thanos::paint(&ctx, self.frame_time);
         self.finish_thanos_removals(&ctx, self.frame_time);
         let bar = mini_bar_rect(content_pane_rect(full, rail_width, side), full.bottom());
@@ -734,6 +741,7 @@ impl eframe::App for McrateApp {
         self.show_robot_token_dialog(&ctx, &theme);
         self.show_playlist_dialog(&ctx, &theme);
         self.show_settings_menu(&ctx, &theme);
+        fonts::apply_selection(&ctx, &mut self.settings);
         // После настроек: окно открывают из них, и оно должно лежать сверху.
         self.show_background_editor(&ctx, &theme);
         self.show_tray_menu(&ctx, &theme);
@@ -747,14 +755,12 @@ impl eframe::App for McrateApp {
         if self.view != self.shown_view {
             ctx.request_repaint();
         }
-        // Поле поиска изменилось во время этой отрисовки: результаты покажет следующий кадр.
-        if self.home_query.trim() != self.ctl.find.query() {
-            ctx.request_repaint();
-        }
 
         // Пока музыка играет, рисуем каждый кадр монитора: ползунок прогресса идёт плавно. В остальное время
         // редкий опрос движка, чтобы не тратить CPU впустую.
-        if self.ctl.needs_repaint() {
+        if covered {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if self.ctl.needs_repaint() {
             if self.ctl.is_playing() && !self.ctl.is_loading() && !theme.settings.reduce_motion {
                 ctx.request_repaint();
             } else {

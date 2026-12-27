@@ -1,10 +1,12 @@
 //! Лента главной: когда пересчитывать и когда спрашивать сервис. Сам подбор в ядре (`home_feed`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mcrate_core::genres::now_secs;
-use mcrate_core::{ArtistRef, FeedSources, HomeFeed, ProviderKind, TagCache, Track, build_feed, paths, taste_profile};
+use mcrate_core::tags::tag_key;
+use mcrate_core::{ArtistRef, FeedSources, HomeFeed, Mix, ProviderKind, TagCache, Track, build_feed, paths, taste_profile};
 use mcrate_providers::{AvatarLoader, Discovery, DiscoveryPlan, Page, PageLookup};
 
 use super::Controller;
@@ -20,7 +22,7 @@ const MAX_TAGS: usize = 4;
 /// От чего зависит лента: изменилось хоть что-то, значит пересчитываем.
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
-    last_played: Option<String>,
+    last_played: Option<(ProviderKind, String)>,
     likes: usize,
     subscriptions: usize,
     library: usize,
@@ -35,6 +37,8 @@ pub(super) struct HomeState {
     pages: Option<PageLookup>,
     candidates: Vec<Track>,
     feed: Arc<HomeFeed>,
+    /// Обложка принадлежит тегу, а не позиции трека в меняющейся очереди рекомендаций.
+    pick_covers: HashMap<String, Track>,
     stamp: Option<Stamp>,
     /// Растёт с каждым ответом сервиса.
     generation: u32,
@@ -51,6 +55,7 @@ impl HomeState {
             pages,
             candidates: Vec::new(),
             feed: Default::default(),
+            pick_covers: HashMap::new(),
             stamp: None,
             generation: 0,
             asked: None,
@@ -63,7 +68,37 @@ impl HomeState {
     }
 }
 
+/// Сохраняем обложку, пока видна подборка: после прослушивания её первый трек может даже выпасть из списка.
+fn pick_covers(picks: &[Mix], previous: &mut HashMap<String, Track>) -> HashMap<String, Track> {
+    let mut covers = HashMap::new();
+    for mix in picks {
+        let tag = tag_key(&mix.title);
+        if let Some(cover) = previous.remove(&tag).or_else(|| mix.tracks.first().cloned()) {
+            covers.insert(tag, cover);
+        }
+    }
+    covers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_cover_survives_played_track_leaving_the_mix() {
+        let mix = |id: &str| Mix { title: "Рок".into(), tracks: vec![Track { id: id.to_owned(), ..Default::default() }] };
+        let mut covers = pick_covers(&[mix("old")], &mut HashMap::new());
+        let updated = pick_covers(&[mix("new")], &mut covers);
+        assert_eq!(updated[&tag_key("Рок")].id, "old");
+    }
+}
+
 impl Controller {
+    /// Обложка подборки не влияет на порядок воспроизведения.
+    pub(crate) fn pick_cover(&self, mix: &Mix) -> Option<&Track> {
+        self.home.pick_covers.get(&tag_key(&mix.title))
+    }
+
     /// Лента главной (дёшево копируется: `Arc`).
     pub(crate) fn home_feed(&self) -> Arc<HomeFeed> {
         Arc::clone(&self.home.feed)
@@ -111,7 +146,7 @@ impl Controller {
             self.home.generation += 1;
         }
         let stamp = Stamp {
-            last_played: self.history.items().first().map(|t| t.id.clone()),
+            last_played: self.history.items().first().map(|t| (t.provider, t.id.clone())),
             likes: self.likes.items().len(),
             subscriptions: self.subscriptions.items().len(),
             library: self.library.len(),
@@ -121,6 +156,7 @@ impl Controller {
         if self.home.stamp.as_ref() != Some(&stamp) {
             let tags = &self.home.tags;
             let feed = build_feed(&self.feed_sources(), &|t| tags.tags_of(t));
+            self.home.pick_covers = pick_covers(&feed.picks, &mut self.home.pick_covers);
             self.home.feed = Arc::new(feed);
             self.home.stamp = Some(stamp);
         }

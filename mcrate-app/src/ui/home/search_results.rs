@@ -1,7 +1,7 @@
-//! Результаты поиска главной: что происходит с источниками и общий список треков.
+//! Результаты поиска: что происходит с источниками и общий список треков.
 //! Сам поиск, порядок результатов и состояния источников ведёт `mcrate_providers::UnifiedSearch`.
 
-use egui::{Align, Context, Layout, Rect, RichText, Ui, UiBuilder, Vec2};
+use egui::{Align, Layout, Rect, RichText, Ui, UiBuilder, Vec2};
 use mcrate_core::ProviderKind;
 use mcrate_providers::{SearchScope, SourceStatus};
 
@@ -9,9 +9,7 @@ use crate::app::McrateApp;
 use crate::controller::provider_label;
 use crate::icons::Icon;
 use crate::theme::Theme;
-use crate::ui::components::{
-    Tab, TabsField, badged_track_list, draw_header_in, empty_state, floating_tab_strip, header_tabs_rect, pinned_tab_strip, same_track_as,
-};
+use crate::ui::components::{badged_track_list, empty_state, same_track_as};
 use crate::ui::format::tracks_word;
 use crate::ui::layout::{TRACK_LIST_MAX_WIDTH, centered_column, rows_in_view};
 use crate::ui::widgets::{apply_list_gap, error_banner, loading_indicator};
@@ -24,23 +22,21 @@ const EMPTY_TOP_SPACE: f32 = 24.0;
 const NOTE_GAP: f32 = 8.0;
 
 /// Вкладки выбора сервиса: подпись и область поиска, в порядке показа.
-pub(crate) const SCOPE_TABS: [(&str, SearchScope); 3] = [
+pub(crate) const SCOPE_TABS: [(&str, SearchScope); 6] = [
     ("Все", SearchScope::All),
     ("SoundCloud", SearchScope::Only(ProviderKind::SoundCloud)),
     ("YouTube Music", SearchScope::Only(ProviderKind::YoutubeMusic)),
+    ("Deezer", SearchScope::Only(ProviderKind::Deezer)),
+    ("Яндекс Музыка", SearchScope::Only(ProviderKind::Yandex)),
+    ("VK Музыка", SearchScope::Only(ProviderKind::Vk)),
 ];
 
 /// Вкладки «Понравившихся»: те же, что в поиске, и ещё «Локальные» (лайки своих файлов). В поиск «Локальные» не входят:
 /// свои файлы там ищутся вместе со всем остальным во вкладке «Все».
-pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 4] =
-    [SCOPE_TABS[0], SCOPE_TABS[1], SCOPE_TABS[2], ("Локальные", SearchScope::Only(ProviderKind::Local))];
-
-/// Вкладки набора `scopes` и номер выбранной (`current`).
-fn scope_tabs<'a>(ui: &Ui, theme: &Theme, scopes: &[(&'a str, SearchScope)], current: SearchScope) -> (Vec<Tab<'a>>, usize) {
-    let selected = scopes.iter().position(|(_, scope)| *scope == current).unwrap_or(0);
-    let tabs = scopes.iter().map(|(label, _)| Tab::fit(ui, theme, label)).collect();
-    (tabs, selected)
-}
+pub(crate) const LIKED_SCOPE_TABS: [(&str, SearchScope); 7] = [
+    SCOPE_TABS[0], SCOPE_TABS[1], SCOPE_TABS[2], SCOPE_TABS[3], SCOPE_TABS[4], SCOPE_TABS[5],
+    ("Локальные", SearchScope::Only(ProviderKind::Local)),
+];
 
 /// Строка над списком про один источник.
 #[derive(Debug, PartialEq)]
@@ -50,8 +46,8 @@ enum Note {
 }
 
 impl McrateApp {
-    /// Всё под шапкой главной, пока идёт или показан поиск: состояние источников и список.
-    pub(super) fn home_search_results(&mut self, ui: &mut Ui, theme: &Theme) {
+    /// Состояние источников и список найденных треков в меню поиска.
+    pub(crate) fn home_search_results(&mut self, ui: &mut Ui, theme: &Theme) {
         centered_column(ui, TRACK_LIST_MAX_WIDTH, |ui| {
             // У сервиса без источника искать нечем: говорим об этом прямо, а не «ничего не найдено».
             if let SearchScope::Only(kind) = self.ctl.find.scope()
@@ -59,6 +55,12 @@ impl McrateApp {
             {
                 let text = format!("{} пока нельзя искать: сервис ещё не подключён", provider_label(kind));
                 empty_state(ui, theme, EMPTY_TOP_SPACE, Icon::Search, "Сервис не подключён", &text);
+                return;
+            }
+            if let SearchScope::Only(kind) = self.ctl.find.scope()
+                && let Some((_, SourceStatus::Unavailable(reason))) = self.ctl.find.statuses().find(|(k, _)| *k == kind)
+            {
+                empty_state(ui, theme, EMPTY_TOP_SPACE, Icon::Search, provider_label(kind), reason);
                 return;
             }
             self.search_notes(ui, theme);
@@ -72,58 +74,11 @@ impl McrateApp {
         });
     }
 
-    /// Место вкладок сервисов при строке заголовка `row` (см. `header_tabs_rect`).
-    pub(super) fn home_tabs_rect(&self, ui: &Ui, theme: &Theme, row: Rect) -> Rect {
-        let (tabs, _) = scope_tabs(ui, theme, &SCOPE_TABS, self.ctl.find.scope());
-        header_tabs_rect(ui, theme, row, self.home_title(), &tabs)
-    }
-
-    /// Закреплённые вкладки сервисов: «Все» и по одному сервису. `strip` = их место в шапке, `alpha` = прозрачность
-    /// слоя результатов при смене с главной. Рисуются ПОСЛЕ прокрутки и вне слоёв `home_body`: полоса не едет вместе с телом,
-    /// а только проявляется и растворяется.
-    pub(super) fn home_scope_pinned(&mut self, ui: &mut Ui, theme: &Theme, strip: Rect, alpha: f32) {
-        // Прозрачнее одного шага 8-битного канала не видно: не рисуем и не перехватываем клики.
-        if alpha < 1.0 / 255.0 {
-            return;
-        }
-        draw_header_in(ui, strip, |ui| {
-            ui.multiply_opacity(alpha);
-            if theme.glass_active() {
-                self.home_scope_glass(ui, theme);
-            } else {
-                self.home_scope_material3(ui, theme);
-            }
-        });
-    }
-
-    /// Liquid Glass: страница только заказывает место, стеклянную полосу рисует `tab_glass_overlays`.
-    fn home_scope_glass(&self, ui: &mut Ui, theme: &Theme) {
-        let (tabs, selected) = scope_tabs(ui, theme, &SCOPE_TABS, self.ctl.find.scope());
-        pinned_tab_strip(ui, TabsField::HomeScope, &tabs, selected);
-    }
-
-    /// Material 3: подчёркнутые вкладки без подложки прямо поверх списка.
-    fn home_scope_material3(&mut self, ui: &mut Ui, theme: &Theme) {
-        let (tabs, selected) = scope_tabs(ui, theme, &SCOPE_TABS, self.ctl.find.scope());
-        if let Some(index) = floating_tab_strip(ui, theme, "home_scope_indicator", &tabs, selected) {
-            self.pick_home_scope(ui.ctx(), SCOPE_TABS[index].1);
-        }
-    }
-
-    /// Щелчок по вкладке сервиса. Пока полоса растворяется после закрытия поиска, щелчки не в счёт.
-    pub(crate) fn pick_home_scope(&mut self, ctx: &Context, scope: SearchScope) {
-        if self.ctl.find.query().is_empty() {
-            return;
-        }
-        self.ctl.find.set_scope(scope);
-        ctx.request_repaint(); // список уже нарисован: без запроса новый кадр мог бы не прийти, пока мышь не двинется
-    }
-
     /// Индикатор поиска по середине окна содержимого `pane`, пока показывать ещё нечего. Рисуется вне прокрутки,
-    /// поэтому стоит на месте; с первыми результатами пропадает, чтобы не лежать поверх списка.
-    /// `alpha`: прозрачность слоя результатов при смене с главной.
-    pub(super) fn home_search_loading(&self, ui: &mut Ui, theme: &Theme, pane: Rect, alpha: f32) {
-        if alpha < 1.0 / 255.0 || !self.ctl.find.is_busy() || !self.ctl.find.results().is_empty() {
+    /// поэтому стоит на месте. Наличие результатов в выбранной категории проверяет меню поиска.
+    /// `alpha`: прозрачность слоя результатов.
+    pub(crate) fn home_search_loading(&self, ui: &mut Ui, theme: &Theme, pane: Rect, alpha: f32) {
+        if alpha < 1.0 / 255.0 || !self.ctl.find.is_busy() {
             return;
         }
         // На вкладке неподключённого сервиса по середине стоит пояснение: индикатор лёг бы на него.
@@ -143,6 +98,13 @@ impl McrateApp {
     fn search_notes(&self, ui: &mut Ui, theme: &Theme) {
         let has_results = !self.ctl.find.results().is_empty();
         for (kind, status) in self.ctl.find.statuses() {
+            // Неподключённые аккаунты не должны закрывать выдачу остальных источников двумя баннерами.
+            if self.ctl.find.scope() == SearchScope::All
+                && matches!(kind, ProviderKind::Yandex | ProviderKind::Vk)
+                && matches!(status, SourceStatus::Unavailable(_))
+            {
+                continue;
+            }
             let Some(note) = source_note(kind, status, has_results) else { continue };
             match note {
                 Note::Error(text) => error_banner(ui, theme, &text),
@@ -163,7 +125,7 @@ impl McrateApp {
         let results = self.ctl.find.results();
         let count = results.len();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Результаты по «{}»", self.ctl.find.query())).size(18.0).strong());
+            ui.label(RichText::new("Треки").size(15.0).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let total = format!("{count} {}", tracks_word(count));
                 ui.label(RichText::new(total).size(13.0).color(theme.palette.on_surface_variant));
@@ -180,8 +142,7 @@ impl McrateApp {
             badged_track_list(ui, theme, rows, count, |track| same_track_as(current.as_ref(), track), playing)
         });
         if let Some(index) = clicked {
-            let items = results.to_vec();
-            self.ctl.play_list(items, index);
+            self.ctl.play_list(results.to_vec(), index);
         }
     }
 }
@@ -198,6 +159,7 @@ fn source_note(kind: ProviderKind, status: &SourceStatus, has_results: bool) -> 
             let what = if kind == ProviderKind::SoundCloud { "полных треков" } else { "треков" };
             Some(Note::Info(format!("{name}: {what} не нашлось")))
         }
+        SourceStatus::Done(1..) if kind == ProviderKind::Deezer => Some(Note::Info("Deezer: только превью до 30 секунд".into())),
         // Идущий поиск показывает общий индикатор (`home_search_loading`), без подписей.
         SourceStatus::Waiting | SourceStatus::Searching | SourceStatus::Done(_) | SourceStatus::Idle => None,
     }
@@ -235,6 +197,7 @@ mod tests {
         assert_eq!(source_note(ProviderKind::SoundCloud, &nothing, false), None);
         assert_eq!(source_note(ProviderKind::Local, &nothing, true), None);
         assert_eq!(source_note(ProviderKind::SoundCloud, &SourceStatus::Done(3), true), None);
+        assert!(matches!(source_note(ProviderKind::Deezer, &SourceStatus::Done(1), true), Some(Note::Info(t)) if t.contains("превью")));
     }
 
     #[test]
@@ -257,5 +220,9 @@ mod tests {
         let unique: std::collections::HashSet<_> = kinds.iter().collect();
         assert_eq!(kinds.len(), unique.len());
         assert!(!kinds.contains(&ProviderKind::Local));
+        for kind in [ProviderKind::Deezer, ProviderKind::Yandex, ProviderKind::Vk] {
+            assert!(kinds.contains(&kind));
+            assert!(LIKED_SCOPE_TABS.contains(&(provider_label(kind), SearchScope::Only(kind))));
+        }
     }
 }

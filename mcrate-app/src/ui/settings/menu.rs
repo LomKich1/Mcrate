@@ -2,10 +2,9 @@
 //!
 //! Это не экран (`View`), а окно поверх приложения: оно не попадает в историю переходов, закрывается крестиком,
 //! Esc или щелчком по затемнению. Вид зависит от темы:
-//! - Material 3: плотная поверхность с контуром, выбранный раздел подсвечен тональной плашкой, вверху раздела
-//!   карточка с названием;
+//! - Material 3: список сегментов, выбранный раздел подсвечен тональной плашкой;
 //! - Liquid Glass: обычное «яблочное» окно без стекла: цветные плитки у разделов, выбранный раздел залит акцентом,
-//!   крупный заголовок вместо карточки.
+//!   в узкой раскладке остаются только значки и заголовок содержимого.
 //!
 //! Содержимое разделов общее (`screens.rs`, `profile.rs`, `more.rs`), здесь только каркас.
 
@@ -22,9 +21,12 @@ use crate::app::McrateApp;
 use crate::theme::{ShapeRole, TextRole, Theme, with_alpha};
 use crate::ui::components::fading_modal_frame;
 use crate::ui::layout::{Bleed, pane_scroll, scroll_end_padding, wheel_scroll_area};
+use crate::ui::pager::{Pager, Slide};
 use crate::ui::ripple::{LayerArea, press_sparkles};
 use crate::ui::side_panel::dialog_fade;
-use crate::ui::widgets::{glide_begin, press_content, press_layout, press_rect};
+use crate::ui::widgets::{
+    SegmentPos, glide_begin, plate_shape, press_content, press_layout, press_rect, pressed_radius, segment_gap, segment_radius, snap_plate,
+};
 
 /// Наибольшая ширина и высота окна, px. Как на макете: окно не растягивается на весь большой монитор.
 const MENU_MAX_SIZE: (f32, f32) = (1020.0, 860.0);
@@ -48,30 +50,35 @@ const CONTENT_PAD: i8 = 24;
 const NAV_TILE: f32 = 28.0;
 
 /// Раздел меню настроек. Порядок в `ALL` это порядок в списке слева.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) enum SettingsSection {
     General,
     Profile,
-    Personalization,
+    Design,
+    Colors,
+    Background,
+    Typography,
+    Home,
+    Effects,
     Playback,
-    Privacy,
-    Performance,
+    Window,
     Integrations,
     Storage,
-    /// Скрыт из меню, пока в нём только «скоро» (нужен сервер). Вернуть: добавить в `ALL`.
-    #[allow(dead_code)]
-    Account,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 9] = [
+    pub(crate) const ALL: [SettingsSection; 13] = [
         Self::General,
         Self::Profile,
-        Self::Personalization,
+        Self::Design,
+        Self::Colors,
+        Self::Background,
+        Self::Typography,
+        Self::Home,
+        Self::Effects,
+        Self::Window,
         Self::Playback,
-        Self::Privacy,
-        Self::Performance,
         Self::Integrations,
         Self::Storage,
         Self::About,
@@ -81,13 +88,16 @@ impl SettingsSection {
         match self {
             Self::General => "Общее",
             Self::Profile => "Профиль",
-            Self::Personalization => "Персонализация",
+            Self::Design => "Дизайн",
+            Self::Colors => "Цветовая тема",
+            Self::Background => "Фон приложения",
+            Self::Typography => "Шрифт и размер",
+            Self::Home => "Главный экран",
+            Self::Effects => "Эффекты",
             Self::Playback => "Воспроизведение",
-            Self::Privacy => "Приватность",
-            Self::Performance => "Производительность",
+            Self::Window => "Окно и панели",
             Self::Integrations => "Интеграции",
             Self::Storage => "Хранилище и кеш",
-            Self::Account => "Аккаунт",
             Self::About => "О приложении",
         }
     }
@@ -96,13 +106,16 @@ impl SettingsSection {
         match self {
             Self::General => mi::ICON_SETTINGS,
             Self::Profile => mi::ICON_PERSON,
-            Self::Personalization => mi::ICON_PALETTE,
+            Self::Design => mi::ICON_DASHBOARD,
+            Self::Colors => mi::ICON_PALETTE,
+            Self::Background => mi::ICON_IMAGE,
+            Self::Typography => mi::ICON_TEXT_FIELDS,
+            Self::Home => mi::ICON_HOME,
+            Self::Effects => mi::ICON_AUTO_AWESOME,
             Self::Playback => mi::ICON_MUSIC_NOTE,
-            Self::Privacy => mi::ICON_LOCK_PERSON,
-            Self::Performance => mi::ICON_SPEED,
+            Self::Window => mi::ICON_WINDOW,
             Self::Integrations => mi::ICON_SETTINGS_INPUT_COMPONENT,
             Self::Storage => mi::ICON_STORAGE,
-            Self::Account => mi::ICON_WORKSPACE_PREMIUM,
             Self::About => mi::ICON_INFO,
         }
     }
@@ -154,8 +167,8 @@ fn style(theme: &Theme) -> Style {
             window: p.surface_container,
             sidebar: p.surface_container,
             line: with_alpha(p.outline_variant, 120),
-            selected: p.surface_container_highest,
-            selected_text: p.on_surface,
+            selected: p.secondary_container,
+            selected_text: p.on_secondary_container,
             radius: theme.shape_radius(ShapeRole::ExtraLarge),
             header_h: 76.0,
             scrim: 82,
@@ -181,6 +194,7 @@ impl McrateApp {
         let open = self.settings_menu.is_some();
         let fade = dialog_fade(ctx, theme, "settings_menu", open);
         if fade <= 0.0 {
+            ctx.data_mut(|d| d.remove::<Pager<SettingsSection>>(Id::unique("settings_pager")));
             return; // закрыто и уже погасло
         }
         // Пока меню гаснет, раздел уже не хранится в `settings_menu`: берём последний показанный.
@@ -242,8 +256,7 @@ impl McrateApp {
             let area = ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
             wheel_scroll_area(ui, "settings_sidebar", area, |area, ui| {
                 area.show(ui, |ui| {
-                    crate::ui::autoscroll::apply_to_area(ui);
-                    ui.spacing_mut().item_spacing.y = NAV_GAP;
+                    ui.spacing_mut().item_spacing.y = if st.apple { NAV_GAP } else { segment_gap(ui) };
                     for item in SettingsSection::ALL {
                         if nav_item(ui, theme, st, (item, item == *section, compact)) {
                             *section = item;
@@ -253,19 +266,23 @@ impl McrateApp {
             });
         });
 
-        ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-            // Прокрутка как на экранах «Понравившиеся» и «Библиотека»: `pane_scroll` (колесо со сглаживанием, полоса
-            // с отступами от скруглённых углов). Свой id у каждого раздела, чтобы смещения не переезжали между ними.
+        let pager_id = Id::unique("settings_pager");
+        let mut pager = ui.ctx().data(|d| d.get_temp::<Pager<SettingsSection>>(pager_id)).unwrap_or_else(|| Pager::new(*section));
+        let slide = if section.index() > pager.shown().index() { Slide::Up } else { Slide::Down };
+        pager.go(*section, slide, ui.input(|i| i.time), !theme.settings.reduce_motion);
+        pager.show(ui, content, |ui, section| {
+            ui.shrink_clip_rect(content);
             let key = ("settings_content", section.index());
             ui.push_id(key, |ui| {
                 let area = ScrollArea::vertical().id_salt(key).auto_shrink([false, false]);
                 pane_scroll(ui, Bleed::default(), area, |area, ui| {
                     area.show(ui, |ui| {
-                        crate::ui::autoscroll::apply_to_area(ui);
                         Frame::new().inner_margin(Margin::symmetric(CONTENT_PAD, 0)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add_space(20.0);
-                            section_header(ui, theme, st, *section);
+                            if compact {
+                                ui.label(RichText::new(section.title()).size(theme.text_size(TextRole::TitleLarge)).strong());
+                            }
                             self.settings_section_content(ui, theme, *section);
                         });
                         scroll_end_padding(ui, 12.0);
@@ -273,6 +290,7 @@ impl McrateApp {
                 });
             });
         });
+        ui.ctx().data_mut(|d| d.insert_temp(pager_id, pager));
         closed
     }
 
@@ -281,13 +299,16 @@ impl McrateApp {
         match section {
             SettingsSection::General => self.settings_general_content(ui, theme),
             SettingsSection::Profile => self.settings_profile_content(ui, theme),
-            SettingsSection::Personalization => self.settings_personalization_content(ui, theme),
+            SettingsSection::Design => self.personalization_design(ui, theme),
+            SettingsSection::Colors => self.settings_colors(ui, theme),
+            SettingsSection::Background => self.personalization_background(ui, theme),
+            SettingsSection::Typography => self.settings_typography(ui, theme),
+            SettingsSection::Home => self.personalization_home_visual(ui, theme),
+            SettingsSection::Effects => self.personalization_effects(ui, theme),
             SettingsSection::Playback => self.settings_playback_content(ui, theme),
-            SettingsSection::Privacy => self.settings_privacy_content(ui, theme),
-            SettingsSection::Performance => self.settings_performance_content(ui, theme),
+            SettingsSection::Window => self.settings_performance_content(ui, theme),
             SettingsSection::Integrations => self.settings_integrations_content(ui, theme),
             SettingsSection::Storage => self.settings_storage_content(ui, theme),
-            SettingsSection::Account => self.settings_account_content(ui, theme),
             SettingsSection::About => self.settings_about_content(ui, theme),
         }
     }
@@ -297,7 +318,7 @@ impl McrateApp {
 /// Возвращает `true`, если нажали на крестик.
 fn menu_header(ui: &mut Ui, theme: &Theme, st: &Style, header: Rect) -> bool {
     let p = &theme.palette;
-    let title = RichText::new("Настройки").size(theme.text_size(TextRole::TitleLarge)).strong().color(p.on_surface);
+    let title = RichText::new("Настройки").family(crate::fonts::bold()).size(theme.text_size(TextRole::TitleLarge)).color(p.on_surface);
     let (area, layout) = if st.apple {
         (header, Layout::centered_and_justified(Direction::LeftToRight))
     } else {
@@ -332,22 +353,36 @@ fn nav_item(ui: &mut Ui, theme: &Theme, st: &Style, (section, selected, compact)
     let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     // При нажатии плашка вдавливается, как остальные элементы приложения (`widgets/press.rs`).
     let plate = press_rect(ui, resp.id, &resp, base);
-    let radius = if st.apple { 10.0 } else { 14.0 };
-    if selected {
-        ui.painter().rect_filled(plate, radius, st.selected);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(plate, radius, with_alpha(p.on_surface, 12));
-    }
+    let radius = if st.apple {
+        if selected {
+            ui.painter().rect_filled(plate, 10.0, st.selected);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(plate, 10.0, with_alpha(p.on_surface, 12));
+        }
+        CornerRadius::same(10)
+    } else {
+        let corners = segment_radius(theme, SegmentPos { index: section.index(), count: SettingsSection::ALL.len() });
+        let fill = if selected {
+            st.selected
+        } else if resp.hovered() || resp.has_focus() {
+            p.surface_container_highest
+        } else {
+            p.surface_container_high
+        };
+        ui.painter().add(plate_shape(theme, snap_plate(ui, plate), corners, (base, plate), fill));
+        pressed_radius(theme, corners, (base, plate))
+    };
     // Крапинки нажатия лежат над плашкой и под значком с текстом, как в строках настроек.
     let wave_slot = glide_begin(ui);
-    press_sparkles(ui, theme, wave_slot, &resp, LayerArea { rect: plate, corner: radius.into() });
+    press_sparkles(ui, theme, wave_slot, &resp, LayerArea { rect: plate, corner: radius });
 
     let (area, shift) = press_layout(theme, base, plate);
     press_content(ui, shift, |ui| {
         let color = if selected { st.selected_text } else { p.on_surface };
         let painter = ui.painter().with_clip_rect(area);
         let cy = area.center().y;
-        let font = FontId::proportional(theme.text_size(TextRole::BodyLarge));
+        let family = if selected { crate::fonts::bold() } else { egui::FontFamily::Proportional };
+        let font = FontId::new(theme.text_size(TextRole::BodyLarge), family);
         if st.apple {
             let tile_x = if compact { area.center().x } else { area.left() + 8.0 + NAV_TILE * 0.5 };
             paint_tile(ui, pos2(tile_x, cy), NAV_TILE, tile_color(section.index()), section.icon());
@@ -366,24 +401,6 @@ fn nav_item(ui: &mut Ui, theme: &Theme, st: &Style, (section, selected, compact)
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, section.title()));
     let resp = if compact { crate::ui::tooltip::tip(resp, theme, section.title()) } else { resp };
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
-/// Верх раздела. Material 3: карточка с контуром, названием, пояснением и значком справа. Liquid Glass: крупный
-/// заголовок и пояснение под ним.
-fn section_header(ui: &mut Ui, theme: &Theme, st: &Style, section: SettingsSection) {
-    let p = &theme.palette;
-    if st.apple {
-        ui.label(RichText::new(section.title()).size(theme.text_size(TextRole::HeadlineSmall) + 2.0).strong().color(p.on_surface));
-        return;
-    }
-    let frame =
-        Frame::new().fill(p.surface_container_high).corner_radius(theme.shape_radius(ShapeRole::ExtraLarge)).inner_margin(Margin::same(20));
-    let shown = frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(section.title()).size(theme.text_size(TextRole::HeadlineSmall)).strong().color(p.on_surface));
-    });
-    let card = shown.response.rect;
-    paint_symbol(ui.painter(), section.icon(), pos2(card.right() - 38.0, card.top() + 38.0), 24.0, p.on_surface_variant);
 }
 
 /// Можно ли сейчас принимать закрытие меню. Нельзя, пока окно без фокуса, сразу после возврата фокуса и при зажатом Alt:

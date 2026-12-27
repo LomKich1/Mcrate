@@ -58,6 +58,8 @@ pub enum Icon {
     Download,
     /// Удалить трек или убрать его из коллекции.
     Trash,
+    Pin,
+    Edit,
     /// Три точки по вертикали: меню действий трека.
     MoreVertical,
     /// Две стрелки по кругу: синхронизация с аккаунтами.
@@ -75,7 +77,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const COUNT: usize = 36;
+    const COUNT: usize = 38;
 
     const ALL: [Self; Self::COUNT] = [
         Self::Play,
@@ -107,6 +109,8 @@ impl Icon {
         Self::HeartOutline,
         Self::Download,
         Self::Trash,
+        Self::Pin,
+        Self::Edit,
         Self::MoreVertical,
         Self::Sync,
         Self::Share,
@@ -147,6 +151,8 @@ impl Icon {
             Self::HeartOutline => mi::ICON_FAVORITE.outlined(),
             Self::Download => mi::ICON_DOWNLOAD,
             Self::Trash => mi::ICON_DELETE,
+            Self::Pin => mi::ICON_PUSH_PIN,
+            Self::Edit => mi::ICON_EDIT,
             Self::MoreVertical => mi::ICON_MORE_VERT,
             Self::Sync => mi::ICON_SYNC,
             Self::Share => mi::ICON_SHARE,
@@ -190,6 +196,8 @@ impl Icon {
             Self::HeartOutline => ("heart", Style::Regular),
             Self::Download => ("arrow-download", Style::Filled),
             Self::Trash => ("delete", Style::Filled),
+            Self::Pin => ("pin", Style::Filled),
+            Self::Edit => ("edit", Style::Filled),
             Self::MoreVertical => ("more-vertical", Style::Filled),
             Self::Sync => ("arrow-sync", Style::Filled),
             Self::Share => ("share", Style::Filled),

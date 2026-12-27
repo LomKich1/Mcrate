@@ -3,89 +3,33 @@
 //! НЕОФИЦИАЛЬНО. У YouTube Music нет открытого API для плееров: мы говорим с InnerTube (внутренний
 //! API самого сайта и приложений YouTube) так, как это делают клиенты сайта. Ничего здесь не гарантировано:
 //! формат ответов, версии клиентов и требования к запросам Google меняет без предупреждения.
-//! Если поиск или звук вдруг перестали работать, первым делом смотрим `WEB_REMIX_VERSION` и `PlayerClient`.
 //!
-//! Если встроенный клиент отклонён, используем yt-dlp. Его приложение скачивает само в `%APPDATA%\Mcrate\tools`
-//! (см. `ytdlp_install`) и пробует клиентов YouTube по очереди, начиная с сработавшего в прошлый раз
-//! (см. `ytdlp_clients`). Конфигурацию yt-dlp можно явно указать через MCRATE_YTDLP_CONFIG;
-//! браузерные cookies автоматически не читаем.
-//!
-//! Что умеем: поиск песен и воспроизведение (AAC из `audio/mp4`). Со входом по cookie браузера (`account`) ещё лайки
-//! и плейлисты аккаунта; без входа они отвечают `NotAuthorized`. Подписки не поддерживаются (`Unsupported`).
+//! Для воспроизведения нужна прямая HTTPS-ссылка на AAC от самого сайта. Потоки, требующие
+//! дополнительной подписи или защиты DRM, не поддерживаются. Cookie аккаунта (`account`)
+//! используются для лайков и плейлистов, но не для поиска и воспроизведения.
 
-use std::{
-    future::Future,
-    path::PathBuf,
-    process::Stdio,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use mcrate_core::{MusicProvider, ProviderError, ProviderKind, ProviderResult, StreamSource, Track};
 use mcrate_net::http::{build_client, net_err};
 use serde_json::{Value, json};
 
-use crate::{ytdlp_clients::ClientOrder, ytdlp_install::YtdlpInstaller};
-
 mod account; // вход по cookie, лайки и плейлисты аккаунта
 
-/// Адрес InnerTube для поиска (сайт music.youtube.com).
+/// Поиск и воспроизведение используют тот же API сайта, что и запросы аккаунта.
 const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1";
-/// Адрес InnerTube для ссылки на звук: клиенты приложений ходят на основной домен YouTube.
-const PLAYER_API: &str = "https://www.youtube.com/youtubei/v1";
 /// Версия веб-клиента YouTube Music, которую мы называем в запросе. Сервер принимает не любую выдуманную:
 /// слишком старая версия может перестать работать. Обновлять при сбоях поиска.
 const WEB_REMIX_VERSION: &str = "1.20250115.01.00";
 /// Готовый фильтр поиска «только песни» (закодированный параметр сайта; так его шлёт и сам сайт).
 const SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
-/// Сколько символов брать из текста причины отказа в сообщении об ошибке (текст короткий, но чужой).
-const REASON_MAX_CHARS: usize = 120;
-/// Ограничиваем получение метаданных player API, а не скачивание аудио.
-const PLAYER_TIMEOUT: Duration = Duration::from_secs(6);
-/// Лимит ОДНОЙ попытки yt-dlp, включая несколько его запросов к YouTube. Раньше было 25 секунд, и на
-/// медленной сети (таймаут чтения m3u8 у manifest.googlevideo.com) трек сразу считался неудачным.
-const YTDLP_TIMEOUT: Duration = Duration::from_secs(60);
-/// Таймаут сокета внутри yt-dlp (`--socket-timeout`): отдельный запрос к YouTube может быть медленным.
-const YTDLP_SOCKET_TIMEOUT_SECS: &str = "20";
-/// Сколько раз всего пробуем получить ссылку через yt-dlp с пользовательской конфигурацией (первая попытка + повторы).
-/// Без конфигурации повторы заменяет перебор клиентов (`first_working_client`).
-const YTDLP_ATTEMPTS: u32 = 4;
-/// Пауза перед повтором растёт линейно: 1.5 с, 3 с, 4.5 с. Даёт сети и YouTube прийти в себя.
-const YTDLP_RETRY_STEP: Duration = Duration::from_millis(1500);
 /// Размер обложки, который просим у сервера (квадрат, пикселей). В списке приходит миниатюра 60 на 60: для сетки мало.
 const COVER_PX: u32 = 544;
 
-/// Клиент InnerTube, от имени которого просим ссылку на звук. Приложения YouTube отдают прямые ссылки
-/// без подписи, а сайт шифрует их (нужен разбор скриптов плеера). НЕ проверено на живом сервисе: выбор клиента
-/// взят из того, как работают открытые загрузчики; Google может потребовать «PO-токен» и для него.
-struct PlayerClient {
-    name: &'static str,
-    version: &'static str,
-    user_agent: &'static str,
-    /// Дополнительные поля `context.client` (устройство и версия Android).
-    extra: fn() -> Value,
-}
-
-/// Клиент VR-гарнитуры: на сегодня один из немногих, кто получает прямые ссылки без PO-токена.
-const ANDROID_VR: PlayerClient = PlayerClient {
-    name: "ANDROID_VR",
-    version: "1.60.19",
-    user_agent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-    extra: android_vr_extra,
-};
-
-fn android_vr_extra() -> Value {
-    json!({
-        "deviceMake": "Oculus",
-        "deviceModel": "Quest 3",
-        "osName": "Android",
-        "osVersion": "12L",
-        "androidSdkVersion": 32,
-    })
+/// Тело запроса к InnerTube с контекстом клиента сайта (дальше в него добавляют свои поля).
+fn context_body() -> Value {
+    json!({ "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": "ru" }, "user": {} } })
 }
 
 /// Провайдер YouTube Music; вход в аккаунт необязателен (см. `account`).
@@ -95,41 +39,29 @@ pub struct YoutubeMusicProvider {
     music_api: String,
     /// Вход в аккаунт: cookie и `SAPISID` из него. Обычный замок: держим на миг, без `.await` внутри.
     auth: Mutex<Option<account::Auth>>,
-    /// После отказа не тратим время на тот же недоступный API у каждого следующего трека.
-    skip_player: AtomicBool,
-    /// Скачивает и обновляет yt-dlp в папке приложения.
-    installer: YtdlpInstaller,
-    /// Порядок клиентов yt-dlp, сработавший на этом компьютере. Обычный (не tokio) замок: держим его
-    /// только на время перестановки и записи маленького файла, без `.await` внутри.
-    clients: Mutex<ClientOrder>,
 }
 
 impl YoutubeMusicProvider {
     pub fn new() -> ProviderResult<Self> {
-        let client = build_client()?;
         Ok(Self {
-            installer: YtdlpInstaller::new(client.clone(), mcrate_core::paths::tools_dir()),
-            clients: Mutex::new(ClientOrder::load(mcrate_core::paths::ytdlp_clients_file())),
+            client: build_client()?,
             music_api: MUSIC_API.to_string(),
             auth: Mutex::new(None),
-            client,
-            skip_player: AtomicBool::new(false),
         })
     }
 
     /// POST с JSON-телом; ответ разбираем в `Value`. Тело ответа в сообщения об ошибках не кладём:
     /// в нём бывают ссылки с подписями.
-    async fn post_json(&self, url: &str, body: &Value, user_agent: Option<&str>) -> ProviderResult<Value> {
-        let mut request = self
+    async fn post_json(&self, url: &str, body: &Value) -> ProviderResult<Value> {
+        let resp = self
             .client
             .post(url)
             .header("Content-Type", "application/json")
             .header("Origin", "https://music.youtube.com")
-            .body(body.to_string());
-        if let Some(agent) = user_agent {
-            request = request.header("User-Agent", agent); // перекрывает «браузерный» из общего клиента
-        }
-        let resp = request.send().await.map_err(net_err)?;
+            .body(body.to_string())
+            .send()
+            .await
+            .map_err(net_err)?;
         let status = resp.status();
         if !status.is_success() {
             return Err(ProviderError::Network(format!("код {status} от YouTube")));
@@ -146,12 +78,10 @@ impl MusicProvider for YoutubeMusicProvider {
     }
 
     async fn search(&self, query: &str) -> ProviderResult<Vec<Track>> {
-        let body = json!({
-            "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": "ru" } },
-            "query": query,
-            "params": SONGS_FILTER,
-        });
-        let json = self.post_json(&format!("{}/search?prettyPrint=false", self.music_api), &body, None).await?;
+        let mut body = context_body();
+        body["query"] = json!(query);
+        body["params"] = json!(SONGS_FILTER);
+        let json = self.post_json(&format!("{}/search?prettyPrint=false", self.music_api), &body).await?;
         parse_search(&json)
     }
 
@@ -159,12 +89,11 @@ impl MusicProvider for YoutubeMusicProvider {
         if track.provider != ProviderKind::YoutubeMusic || !is_video_id(&track.id) {
             return Err(ProviderError::Unsupported);
         }
-        // Явный путь или конфигурация выбирают yt-dlp сразу. Браузерную сессию
-        // автоматически не читаем: её подключает только пользовательская конфигурация.
-        if std::env::var_os("MCRATE_YTDLP_CONFIG").is_some() || std::env::var_os("MCRATE_YTDLP_PATH").is_some() {
-            return self.resolve_via_ytdlp(&track.id).await;
-        }
-        stream_with_fallback(&self.skip_player, PLAYER_TIMEOUT, self.innertube_stream(&track.id), || self.resolve_via_ytdlp(&track.id)).await
+        let mut body = context_body();
+        body["videoId"] = json!(track.id);
+        let json = self.post_json(&format!("{}/player?prettyPrint=false", self.music_api), &body).await?;
+        check_playability(&json)?;
+        pick_audio_url(&json).map(StreamSource::DirectUrl)
     }
 
     async fn set_like(&self, track: &Track, liked: bool) -> ProviderResult<()> {
@@ -182,202 +111,6 @@ impl MusicProvider for YoutubeMusicProvider {
     async fn playlist_tracks(&self, playlist_id: &str) -> ProviderResult<Vec<Track>> {
         self.account_playlist_tracks(playlist_id).await
     }
-}
-
-impl YoutubeMusicProvider {
-    async fn innertube_stream(&self, video_id: &str) -> ProviderResult<StreamSource> {
-        let client = &ANDROID_VR;
-        let mut info = json!({ "clientName": client.name, "clientVersion": client.version, "hl": "en" });
-        if let (Some(base), Value::Object(extra)) = (info.as_object_mut(), (client.extra)()) {
-            base.extend(extra);
-        }
-        let body = json!({
-            "context": { "client": info },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-        });
-        let json = self.post_json(&format!("{PLAYER_API}/player?prettyPrint=false"), &body, Some(client.user_agent)).await?;
-        check_playability(&json)?;
-        pick_audio_url(&json).map(StreamSource::DirectUrl)
-    }
-}
-
-/// Сетевой отказ player API тоже требует резервного пути. timeout отменяет зависший запрос;
-/// флаг действует до перезапуска провайдера и не мешает отмене задачи воспроизведения.
-async fn stream_with_fallback<P, F, B>(skip_player: &AtomicBool, limit: Duration, primary: P, fallback: F) -> ProviderResult<StreamSource>
-where
-    P: Future<Output = ProviderResult<StreamSource>>,
-    F: FnOnce() -> B,
-    B: Future<Output = ProviderResult<StreamSource>>,
-{
-    if skip_player.load(Ordering::Relaxed) {
-        return fallback().await;
-    }
-    match tokio::time::timeout(limit, primary).await {
-        Ok(Ok(source)) => Ok(source),
-        Ok(Err(ProviderError::Network(_) | ProviderError::BotCheck | ProviderError::UnexpectedResponse(_))) | Err(_) => {
-            skip_player.store(true, Ordering::Relaxed);
-            fallback().await
-        }
-        Ok(Err(error)) => Err(error),
-    }
-}
-
-impl YoutubeMusicProvider {
-    /// Ссылка через yt-dlp. С пользовательской конфигурацией клиентов выбирает она, и мы только повторяем;
-    /// без неё перебираем клиентов, начиная с сработавшего в прошлый раз, и запоминаем удачного.
-    async fn resolve_via_ytdlp(&self, video_id: &str) -> ProviderResult<StreamSource> {
-        let program = self.ytdlp_program().await?;
-        if std::env::var_os("MCRATE_YTDLP_CONFIG").is_some() {
-            return retry_resolve(YTDLP_ATTEMPTS, YTDLP_RETRY_STEP, || resolve_with_ytdlp(&program, video_id, None)).await;
-        }
-        let order = self.clients.lock().map(|o| o.clients()).unwrap_or_default();
-        let (worked, result) = first_working_client(&order, |client| {
-            let program = program.clone();
-            async move { resolve_with_ytdlp(&program, video_id, Some(&client)).await }
-        }).await;
-        if let (Some(client), Ok(mut clients)) = (worked, self.clients.lock()) {
-            clients.remember_success(&client);
-        }
-        result
-    }
-
-    /// Какой yt-dlp запускать. Явный MCRATE_YTDLP_PATH главнее всего. Иначе своя копия в `%APPDATA%\Mcrate\tools`
-    /// (скачивается и обновляется сама). Если скачать не вышло (нет сети до GitHub), пробуем старые места:
-    /// рядом с mcrate-app.exe и PATH, а при неудаче запуска пользователь увидит ошибку установки.
-    async fn ytdlp_program(&self) -> ProviderResult<PathBuf> {
-        if let Some(path) = std::env::var_os("MCRATE_YTDLP_PATH") {
-            return Ok(PathBuf::from(path));
-        }
-        match self.installer.ensure().await {
-            Ok(path) => Ok(path),
-            Err(error) => legacy_ytdlp_program().ok_or(error),
-        }
-    }
-}
-
-/// Копия yt-dlp, положенная вручную рядом с приложением (как было раньше), иначе имя для поиска в PATH.
-/// `None` только когда ни рядом, ни в PATH ничего нет: тогда честнее показать ошибку скачивания.
-fn legacy_ytdlp_program() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|dir| dir.join(name)));
-    if let Some(path) = beside.filter(|p| p.is_file()) {
-        return Some(path);
-    }
-    let in_path = std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()));
-    in_path.then(|| PathBuf::from(name))
-}
-
-/// Пробует клиентов по порядку и возвращает первого сработавшего вместе с результатом.
-/// `LocalFile` (yt-dlp не запускается) останавливает перебор: другой клиент тут не поможет.
-/// Если не сработал никто, отдаём ошибку последней попытки.
-async fn first_working_client<F, Fut>(clients: &[String], mut attempt: F) -> (Option<String>, ProviderResult<StreamSource>)
-where
-    F: FnMut(String) -> Fut, // имя по значению: возвращаемая future не может занимать ссылку из цикла
-    Fut: Future<Output = ProviderResult<StreamSource>>,
-{
-    let mut last = Err(ProviderError::UnexpectedResponse("нет клиентов YouTube для yt-dlp".to_string()));
-    for client in clients {
-        match attempt(client.clone()).await {
-            Ok(source) => return (Some(client.clone()), Ok(source)),
-            Err(error @ ProviderError::LocalFile(_)) => return (None, Err(error)),
-            Err(error) => last = Err(error),
-        }
-    }
-    (None, last)
-}
-
-/// Повторяет `attempt` до `attempts` раз всего. `LocalFile` (нет yt-dlp или конфигурации) не повторяем:
-/// от повтора файл не появится. Остальное, включая «подтвердите сессию», повторяем: на практике то же
-/// видео через несколько секунд нередко проходит. Если все попытки неудачны, отдаём ошибку последней.
-async fn retry_resolve<F, Fut>(attempts: u32, step: Duration, mut attempt: F) -> ProviderResult<StreamSource>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = ProviderResult<StreamSource>>,
-{
-    let mut tried: u32 = 0;
-    loop {
-        tried += 1;
-        let result = attempt().await;
-        let retryable = matches!(&result, Err(e) if !matches!(e, ProviderError::LocalFile(_)));
-        if !retryable || tried >= attempts {
-            return result;
-        }
-        tokio::time::sleep(step * tried).await; // пауза растёт с номером попытки
-    }
-}
-
-/// yt-dlp поддерживает меняющиеся клиенты и подписи YouTube. Возвращаем только один HTTPS AAC-поток:
-/// HLS и WebM требуют другого пути загрузки/декодирования. Сам звук здесь не скачиваем.
-/// `client` = один клиент YouTube (имя из `ytdlp_clients::KNOWN_CLIENTS`); `None` = как решит конфигурация.
-async fn resolve_with_ytdlp(program: &std::path::Path, video_id: &str, client: Option<&str>) -> ProviderResult<StreamSource> {
-    let mut command = tokio::process::Command::new(program);
-    command.arg("--ignore-config");
-    if let Some(config) = std::env::var_os("MCRATE_YTDLP_CONFIG") {
-        if !PathBuf::from(&config).is_file() {
-            return Err(ProviderError::LocalFile("файл MCRATE_YTDLP_CONFIG не найден".to_string()));
-        }
-        command.arg("--config-locations").arg(config);
-    }
-    command.args([
-        "--no-playlist", "--no-progress", "--quiet", "--no-warnings", "--skip-download",
-        "--socket-timeout", YTDLP_SOCKET_TIMEOUT_SECS, "--retries", "0", "--extractor-retries", "2",
-        // Нам нужен обычный HTTPS m4a, а не HLS: без загрузки m3u8 (manifest.googlevideo.com) исчезает
-        // главный источник таймаутов из лога.
-        "--extractor-args", &extractor_args(client),
-        "--format", "bestaudio[ext=m4a][protocol=https][acodec^=mp4a]", "--get-url", "--",
-    ]);
-    command.arg(format!("https://music.youtube.com/watch?v={video_id}"));
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    // Не открываем консоль при каждом треке в Windows.
-    #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    let output = tokio::time::timeout(YTDLP_TIMEOUT, command.output())
-        .await
-        .map_err(|_| ProviderError::Network("yt-dlp не ответил за 60 секунд; проверьте доступ к YouTube и конфигурацию yt-dlp".to_string()))?
-        .map_err(|_| ProviderError::LocalFile(
-            "не удалось запустить yt-dlp; приложение скачивает его само в папку tools, проверьте доступ к github.com или задайте MCRATE_YTDLP_PATH".to_string(),
-        ))?;
-    if !output.status.success() {
-        // stderr может содержать подписанные URL, пути и cookies: не передаём его в UI/логи.
-        return Err(ytdlp_error(&String::from_utf8_lossy(&output.stderr)));
-    }
-    parse_ytdlp_url(&output.stdout).map(StreamSource::DirectUrl)
-}
-
-/// Аргументы извлечения YouTube: без HLS и, если задан, только один клиент. Несколько настроек одного
-/// извлекателя yt-dlp разделяет точкой с запятой.
-fn extractor_args(client: Option<&str>) -> String {
-    match client {
-        Some(name) => format!("youtube:skip=hls;player_client={name}"),
-        None => "youtube:skip=hls".to_string(),
-    }
-}
-
-fn ytdlp_error(stderr: &str) -> ProviderError {
-    let text = stderr.to_lowercase();
-    let message = if text.contains("not a bot") || text.contains("confirm you") || text.contains("sign in") {
-        "YouTube требует подтверждение сессии; одного входа на сайте недостаточно. Настройте сессию для yt-dlp через MCRATE_YTDLP_CONFIG (docs/YOUTUBE_MUSIC.md)"
-    } else {
-        "yt-dlp не получил AAC-поток; обновите yt-dlp и проверьте его запуск для этого трека отдельно. Возможно, нужны сессия или PO-токен (docs/YOUTUBE_MUSIC.md)"
-    };
-    ProviderError::Network(message.to_string())
-}
-
-/// Не принимаем плейлисты, несколько ссылок и другие протоколы вместо ожидаемого файла.
-fn parse_ytdlp_url(stdout: &[u8]) -> ProviderResult<String> {
-    let invalid = || ProviderError::UnexpectedResponse("yt-dlp не вернул единственную HTTPS-ссылку на звук".to_string());
-    let text = std::str::from_utf8(stdout).map_err(|_| invalid())?;
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let url = lines.next().ok_or_else(invalid)?;
-    let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
-    if lines.next().is_some() || parsed.scheme() != "https" || parsed.host_str().is_none()
-        || !parsed.username().is_empty() || parsed.password().is_some()
-    {
-        return Err(invalid());
-    }
-    Ok(url.to_string())
 }
 
 /// Настоящий id видео YouTube: ровно 11 символов из латиницы, цифр, `-` и `_`. Проверка нужна, потому что
@@ -476,191 +209,83 @@ fn parse_cover(item: &Value) -> Option<String> {
     })
 }
 
-/// Можно ли играть видео. Сообщения для людей коротки и не содержат ссылок.
+/// Сервер может вернуть ссылку с параметрами даже в причине отказа. Не копируем её в ошибку.
 fn check_playability(json: &Value) -> ProviderResult<()> {
-    let status = json["playabilityStatus"]["status"].as_str().unwrap_or("");
-    let reason = json["playabilityStatus"]["reason"].as_str().unwrap_or("");
-    match status {
-        "OK" => Ok(()),
-        // «Подтвердите, что вы не робот»: повторять запрос бесполезно (см. `ProviderError::BotCheck`).
-        "LOGIN_REQUIRED" if reason.to_lowercase().contains("bot") => Err(ProviderError::BotCheck),
-        "" => Err(ProviderError::UnexpectedResponse("в ответе YouTube нет playabilityStatus (формат мог измениться)".to_string())),
-        other => Err(ProviderError::UnexpectedResponse(format!("YouTube не отдаёт трек ({other}): {}", short_reason(reason)))),
-    }
+    let status = &json["playabilityStatus"];
+    let message = match status["status"].as_str() {
+        Some("OK") => return Ok(()),
+        Some("LOGIN_REQUIRED") => {
+            let reason = status["reason"].as_str().unwrap_or_default().to_lowercase();
+            if reason.contains("bot") || reason.contains("робот") {
+                return Err(ProviderError::BotCheck);
+            }
+            "YouTube Music требует входа для воспроизведения, а плеер запрашивает звук без аккаунта"
+        }
+        Some("UNPLAYABLE") => "трек недоступен для воспроизведения в YouTube Music (UNPLAYABLE)",
+        Some(_) => "YouTube Music не разрешил воспроизведение трека",
+        None => "в ответе YouTube Music нет статуса воспроизведения",
+    };
+    Err(ProviderError::UnexpectedResponse(message.to_string()))
 }
 
-fn short_reason(reason: &str) -> String {
-    mcrate_net::http::short(reason, REASON_MAX_CHARS)
-}
-
-/// Выбирает аудиопоток: только `audio/mp4` (AAC, его декодер плеера знает; WebM/Opus нет) с прямой ссылкой,
-/// из них самый «тяжёлый» по битрейту. Потоки только с `signatureCipher` пропускаем: ссылку из них без разбора
-/// скриптов плеера не получить.
+/// Из прямых аудиопотоков выбираем максимальный битрейт. Манифесты и шифрованные ссылки не разбираем.
 fn pick_audio_url(json: &Value) -> ProviderResult<String> {
-    let formats = json["streamingData"]["adaptiveFormats"]
+    json["streamingData"]["adaptiveFormats"]
         .as_array()
-        .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе YouTube нет списка потоков".to_string()))?;
-    formats
-        .iter()
-        .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/mp4")))
-        .filter_map(|f| Some((f["bitrate"].as_u64().unwrap_or(0), f["url"].as_str().filter(|u| u.starts_with("https://"))?)))
+        .into_iter()
+        .flatten()
+        .filter_map(|format| Some((format["bitrate"].as_u64().unwrap_or(0), direct_audio_url(format)?)))
         .max_by_key(|(bitrate, _)| *bitrate)
         .map(|(_, url)| url.to_string())
-        .ok_or_else(|| ProviderError::UnexpectedResponse("у трека нет аудиопотока audio/mp4 с прямой ссылкой".to_string()))
+        .ok_or_else(|| ProviderError::UnexpectedResponse(
+            "YouTube Music не предоставил прямую HTTPS-ссылку на незащищённый звук AAC (audio/mp4)".to_string(),
+        ))
+}
+
+/// В контейнере MP4 бывает не только AAC. Явно указанный неподдерживаемый кодек пропускаем.
+fn direct_audio_url(format: &Value) -> Option<&str> {
+    let mut mime = format["mimeType"].as_str()?.split(';').map(str::trim);
+    if mime.next()? != "audio/mp4" || mime.any(|param| {
+        param.strip_prefix("codecs=").is_some_and(|codec| !codec.trim_matches('"').starts_with("mp4a.40."))
+    }) {
+        return None;
+    }
+    if ["drmFamilies", "drmTrackType", "signatureCipher", "cipher"].iter().any(|key| !format[*key].is_null()) {
+        return None;
+    }
+    let url = format["url"].as_str()?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !url.starts_with("https://") || url.contains(char::is_whitespace) || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    // Подписанный адрес должен уйти на сервер без изменений.
+    Some(url)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn network_failure_uses_fallback_and_skips_player_for_next_track() {
-        let skip = AtomicBool::new(false);
-        let source = stream_with_fallback(&skip, PLAYER_TIMEOUT,
-            async { Err(ProviderError::Network("connection failed".to_string())) },
-            || async { Ok(StreamSource::DirectUrl("https://example.test/first".to_string())) },
-        ).await.unwrap();
-        assert!(matches!(source, StreamSource::DirectUrl(url) if url.ends_with("/first")));
-        assert!(skip.load(Ordering::Relaxed));
-        let next = stream_with_fallback(&skip, PLAYER_TIMEOUT,
-            async { panic!("недоступный player не должен запрашиваться повторно") },
-            || async { Ok(StreamSource::DirectUrl("https://example.test/next".to_string())) },
-        ).await.unwrap();
-        assert!(matches!(next, StreamSource::DirectUrl(url) if url.ends_with("/next")));
-    }
-
-    #[tokio::test]
-    async fn hanging_player_is_cancelled_and_fallback_error_is_returned() {
-        let skip = AtomicBool::new(false);
-        let result = stream_with_fallback(&skip, Duration::from_millis(1),
-            std::future::pending::<ProviderResult<StreamSource>>(),
-            || async { Err(ProviderError::LocalFile("yt-dlp missing".to_string())) },
-        ).await;
-        assert!(skip.load(Ordering::Relaxed));
-        assert!(matches!(result, Err(ProviderError::LocalFile(message)) if message == "yt-dlp missing"));
-    }
-
-    #[tokio::test]
-    async fn successful_player_does_not_run_fallback_or_disable_player() {
-        let skip = AtomicBool::new(false);
-        let result = stream_with_fallback(&skip, PLAYER_TIMEOUT,
-            async { Ok(StreamSource::DirectUrl("https://example.test/audio".to_string())) },
-            || async { panic!("резервный путь не нужен при успешном ответе") },
-        ).await;
-        assert!(result.is_ok());
-        assert!(!skip.load(Ordering::Relaxed));
-    }
-
-    #[tokio::test]
-    async fn ytdlp_resolve_is_retried_until_success() {
-        let calls = std::sync::atomic::AtomicU32::new(0);
-        let result = retry_resolve(4, Duration::from_millis(1), || async {
-            if calls.fetch_add(1, Ordering::Relaxed) < 2 {
-                Err(ProviderError::Network("timeout".to_string()))
-            } else {
-                Ok(StreamSource::DirectUrl("https://example.test/ok".to_string()))
-            }
-        })
-        .await;
-        assert!(matches!(result, Ok(StreamSource::DirectUrl(url)) if url.ends_with("/ok")));
-        assert_eq!(calls.load(Ordering::Relaxed), 3);
-    }
-
-    #[tokio::test]
-    async fn ytdlp_resolve_gives_up_after_all_attempts_with_last_error() {
-        let calls = std::sync::atomic::AtomicU32::new(0);
-        let result = retry_resolve(4, Duration::from_millis(1), || async {
-            let n = calls.fetch_add(1, Ordering::Relaxed) + 1;
-            Err(ProviderError::Network(format!("попытка {n}")))
-        })
-        .await;
-        assert_eq!(calls.load(Ordering::Relaxed), 4);
-        assert!(matches!(result, Err(ProviderError::Network(m)) if m == "попытка 4"));
-    }
-
-    #[tokio::test]
-    async fn missing_ytdlp_is_not_retried() {
-        let calls = std::sync::atomic::AtomicU32::new(0);
-        let result = retry_resolve(4, Duration::from_millis(1), || async {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Err(ProviderError::LocalFile("нет yt-dlp".to_string()))
-        })
-        .await;
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(matches!(result, Err(ProviderError::LocalFile(_))));
-    }
-
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[tokio::test]
-    async fn first_working_client_is_reported_and_later_ones_are_skipped() {
-        let tried = std::sync::Mutex::new(Vec::new());
-        let (worked, result) = first_working_client(&names(&["android_vr", "tv", "mweb"]), |client| {
-            tried.lock().unwrap().push(client.clone());
-            let ok = client == "tv";
-            async move { if ok { Ok(StreamSource::DirectUrl("https://example.test/a".into())) } else { Err(ProviderError::BotCheck) } }
-        })
-        .await;
-        assert_eq!(worked.as_deref(), Some("tv"));
-        assert!(result.is_ok());
-        assert_eq!(*tried.lock().unwrap(), ["android_vr", "tv"]);
-    }
-
-    #[tokio::test]
-    async fn missing_ytdlp_stops_client_search() {
-        let calls = std::sync::atomic::AtomicU32::new(0);
-        let (worked, result) = first_working_client(&names(&["android_vr", "tv"]), |_| {
-            calls.fetch_add(1, Ordering::Relaxed);
-            async { Err(ProviderError::LocalFile("нет yt-dlp".into())) }
-        })
-        .await;
-        assert!(worked.is_none());
-        assert!(matches!(result, Err(ProviderError::LocalFile(_))));
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
-    async fn all_clients_failing_returns_last_error() {
-        let (worked, result) = first_working_client(&names(&["android_vr", "tv"]), |client| {
-            let last = client == "tv";
-            async move { Err(if last { ProviderError::BotCheck } else { ProviderError::Network("сеть".into()) }) }
-        })
-        .await;
-        assert!(worked.is_none());
-        assert!(matches!(result, Err(ProviderError::BotCheck)));
-    }
-
     #[test]
-    fn extractor_args_pin_single_client() {
-        assert_eq!(extractor_args(None), "youtube:skip=hls");
-        assert_eq!(extractor_args(Some("tv")), "youtube:skip=hls;player_client=tv");
-    }
-
-    #[test]
-    fn ytdlp_accepts_one_https_url() {
-        assert_eq!(parse_ytdlp_url(b"https://example.test/audio?signature=fake\n").unwrap(),
-            "https://example.test/audio?signature=fake");
-    }
-
-    #[test]
-    fn ytdlp_rejects_multiple_urls_and_non_https_output() {
-        for output in ["", "http://example.test/audio", "file:///tmp/audio", "https://a.test/\nhttps://b.test/",
-            "https://user:password@example.test/audio", "WARNING: text\nhttps://a.test/"]
-        {
-            assert!(parse_ytdlp_url(output.as_bytes()).is_err(), "{output}");
+    fn direct_audio_url_rejects_unsafe_urls_unsupported_codecs_and_protected_streams() {
+        for url in ["http://example.test/audio", "https://", "https://user:pass@example.test/audio", "https://a.test/\nhttps://b.test/"] {
+            assert!(direct_audio_url(&json!({ "mimeType": "audio/mp4", "url": url })).is_none());
         }
-        assert!(parse_ytdlp_url(&[0xff]).is_err());
+        for mime in ["audio/mp4x", "audio/mp4; codecs=\"opus\"", "video/mp4"] {
+            assert!(direct_audio_url(&json!({ "mimeType": mime, "url": "https://example.test/audio" })).is_none());
+        }
+        for key in ["drmFamilies", "drmTrackType", "signatureCipher", "cipher"] {
+            let format = json!({ "mimeType": "audio/mp4", "url": "https://example.test/audio", (key): "fake" });
+            assert!(direct_audio_url(&format).is_none());
+        }
     }
 
     #[test]
-    fn ytdlp_errors_explain_session_without_leaking_diagnostics() {
-        let error = ytdlp_error("Sign in to confirm you're not a bot: https://example.test/?secret=fake").to_string();
-        assert!(error.contains("MCRATE_YTDLP_CONFIG"));
-        assert!(!error.contains("secret"));
-        assert!(!error.contains("example.test"));
-        assert!(!ytdlp_error("failed: token=fake").to_string().contains("token=fake"));
+    fn player_errors_never_echo_server_text() {
+        for status in ["LOGIN_REQUIRED", "UNPLAYABLE", "unknown-fake"] {
+            let reply = json!({ "playabilityStatus": { "status": status, "reason": "https://example.test/?secret=fake" } });
+            assert!(!check_playability(&reply).unwrap_err().to_string().contains("fake"));
+        }
     }
 
     /// Строка результата в том виде, как её отдаёт сайт (данные выдуманные, структура настоящая по описанию открытых библиотек).

@@ -10,7 +10,6 @@ use egui::epaint::Primitive;
 use egui::{ClippedPrimitive, Color32, Context, Id, Layout, Rect, Shape, TexturesDelta, Ui, UiBuilder};
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 
-use crate::settings::Design;
 use crate::theme::Theme;
 
 /// Во сколько раз текстура фона меньше экрана: 1 полный размер, 2 или 4 дешевле, сила размытия та же.
@@ -45,8 +44,8 @@ impl Drop for PendingTextures {
 #[derive(Clone)]
 pub(crate) struct BackdropBlur {
     twin: Context,
-    /// Дизайн, чьи шрифты уже стоят во втором контексте: ставить их каждый кадр дорого.
-    fonts: Arc<Mutex<Option<Design>>>,
+    /// Копирование памяти стирает ожидающий набор шрифтов, поэтому передаём его после копирования.
+    fonts: Arc<Mutex<Option<egui::FontDefinitions>>>,
     scene: Arc<Mutex<Option<Scene>>>,
     textures: Arc<PendingTextures>,
 }
@@ -58,6 +57,11 @@ impl BackdropBlur {
         Self { twin: Context::default(), fonts: Arc::default(), scene: Arc::default(), textures: Arc::default() }
     }
 
+    /// Передаём уже загруженные шрифты, не открывая файл повторно при показе меню.
+    pub(crate) fn set_fonts(&self, fonts: egui::FontDefinitions) {
+        *self.fonts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fonts);
+    }
+
     /// Раскладывает `draw` во втором контексте и запоминает результат до вывода (`shape`).
     pub(crate) fn capture(&self, ctx: &Context, theme: &Theme, (id, rect, clip, layer, layout): Origin, mut draw: impl FnMut(&mut Ui)) {
         let mut input = ctx.input(|i| i.raw.clone());
@@ -65,13 +69,8 @@ impl BackdropBlur {
         input.dropped_files.clear();
         input.hovered_files.clear();
         self.twin.memory_mut(|memory| *memory = ctx.memory(|memory| memory.clone()));
-        // Стиль и масштаб приезжают с копией памяти, а шрифты ставим после неё и только при смене дизайна.
-        let mut installed = self.fonts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *installed != Some(theme.settings.design) {
-            let mut fonts = crate::fonts::definitions(theme.settings.design);
-            crate::icons::add_to_definitions(&mut fonts);
+        if let Some(fonts) = self.fonts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
             self.twin.set_fonts(fonts);
-            *installed = Some(theme.settings.design);
         }
         let twin = self.twin.clone();
         let output = self.twin.run_ui(input, |_root| {

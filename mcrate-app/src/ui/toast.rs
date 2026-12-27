@@ -189,11 +189,12 @@ impl McrateApp {
         }
 
         let error = self.ctl.soundcloud_error().map(str::to_owned);
+        let (instructions, hint) = crate::account::Service::SoundCloud.login_help();
         let spec = TokenDialog {
             key: "soundcloud_robot_token",
             title: "Авторизация SoundCloud",
-            instructions: "Скопируйте заголовок Authorization или cookies из DevTools на soundcloud.com (Network → api-v2.soundcloud.com).",
-            hint: "Authorization или oauth_token",
+            instructions,
+            hint,
             error: error.as_deref(),
             busy: matches!(self.ctl.soundcloud_state(), AccountState::Checking),
             confirm_label: "Сохранить",

@@ -17,7 +17,6 @@ mod play_pause;
 mod press;
 mod press_content;
 mod search;
-mod search_glass;
 mod search_text;
 mod segment;
 mod selectable;
@@ -32,14 +31,15 @@ mod wavy_bar;
 pub(crate) use buttons::{
     ButtonKind, IconButton, dialog_button, glass_icon_button, icon_button, like_button, pill_button, pill_button_width, place_at,
 };
+pub(super) use cover::cover_hover;
 pub(crate) use cover::{artist_avatar, collage_sample, cover_tile, loading_outline, playlist_cover, remote_cover, track_cover, track_cover_shaped};
 pub(crate) use cover_images::{edge_colors, install as install_cover_hub, paint_image, paint_remote_image, paint_track_image};
 pub(crate) use feedback::{error_banner, loading_indicator};
 pub(crate) use glide::{glide_begin, glide_end};
 pub(super) use press::{press_button, press_progress, press_rect};
 pub(super) use press_content::{PressShift, press_content, press_layout};
-pub(crate) use search::{search_bar_fixed, search_height};
-pub(crate) use search_glass::{clear_slots as clear_glass_search_slots, paint_glass_search, take_slots as take_glass_search_slots};
+pub(super) use search::{search_bar_fixed, search_height, search_hint};
+pub(super) use search_text::animated_edit;
 pub(crate) use segment::{SegmentPos, apply_list_gap, plate_shape, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use selectable::{SelectableText, selectable_galley};
 pub(super) use slider::smooth_rect;

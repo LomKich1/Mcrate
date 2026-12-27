@@ -395,6 +395,26 @@ fn layout_chips(ui: &Ui, theme: &Theme, choice: &Choice<'_>, total_w: f32, text_
     (chip_slots, chips_h)
 }
 
+/// Те же сегменты без заголовка строки настроек. Дополнительная ширина делится поровну.
+pub(in crate::ui) fn segmented_choice(ui: &mut Ui, theme: &Theme, id: Id, width: f32, labels: &[&str], selected: &mut usize) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, CHIP_H), Sense::hover());
+    let font = FontId::proportional(theme.text_size(TextRole::LabelLarge));
+    let widths: Vec<_> =
+        labels.iter().map(|s| ui.painter().layout_no_wrap((*s).to_owned(), font.clone(), theme.palette.on_surface).size().x).collect();
+    let padding = (width - widths.iter().sum::<f32>()) / labels.len() as f32;
+    let mut x = 0.0;
+    let slots: Vec<_> = widths
+        .into_iter()
+        .map(|w| {
+            let slot = (x, 0.0, w + padding);
+            x += w + padding;
+            slot
+        })
+        .collect();
+    let mut choice = Choice { chips: labels.iter().map(|label| Chip::new(label)).collect(), selected, stretch: true };
+    paint_choice(ui, theme, id, &mut choice, &slots, rect.min);
+}
+
 /// Рисует и обрабатывает чипы ряда: нажатие на доступный чип меняет `choice.selected`.
 /// `chip_slots` это раскладка из `layout_chips`, `origin` левый верхний угол ряда чипов.
 fn paint_choice(ui: &Ui, theme: &Theme, row_id: Id, choice: &mut Choice<'_>, chip_slots: &[(f32, f32, f32)], origin: Pos2) {

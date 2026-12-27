@@ -124,7 +124,12 @@ impl McrateApp {
                 self.ctl.playlists.delete(id);
                 if self.open_playlist == Some(id) {
                     self.open_playlist = None;
-                    self.view = View::Home;
+                    if self.view == View::CollectionPlaylist {
+                        self.view = View::Home;
+                    }
+                    if self.view_before_np == View::CollectionPlaylist {
+                        self.view_before_np = View::Home;
+                    }
                 }
                 None
             }

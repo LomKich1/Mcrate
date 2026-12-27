@@ -35,6 +35,8 @@ pub(super) struct CarouselSpec<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub count: usize,
+    /// Стабильные ключи «Недавно слушали»: при смене первого трека сдвигается только затронутая часть ряда.
+    pub keys: Option<&'a [egui::Id]>,
     /// Желаемая ширина крупной карточки: по ней выбирается, сколько их помещается.
     pub target_w: f32,
     pub height: f32,
@@ -65,6 +67,34 @@ struct State {
     dir: f32,
     /// Перелистывание: откуда, куда, когда началось.
     anim: Option<(f32, f32, f64)>,
+}
+
+#[derive(Clone, Default)]
+struct RecentInsert {
+    keys: Vec<egui::Id>,
+    start: f64,
+    moved: usize,
+}
+
+impl RecentInsert {
+    fn step(&mut self, keys: &[egui::Id], now: f64, reduced: bool) -> (usize, f32) {
+        if self.keys != keys {
+            self.moved = if keys.len() == 1 {
+                1
+            } else if !self.keys.is_empty() && self.keys.first() != keys.first() {
+                self.keys.iter().position(|key| Some(key) == keys.first()).unwrap_or(keys.len()).min(keys.len().saturating_sub(1))
+            } else {
+                0
+            };
+            self.keys = keys.to_vec();
+            self.start = now;
+        }
+        let t = ((now - self.start) / 0.42).clamp(0.0, 1.0) as f32;
+        if reduced || t >= 1.0 {
+            self.moved = 0;
+        }
+        (self.moved, if self.moved == 0 { 0.0 } else { 1.0 - cubic_bezier(EMPHASIZED_DECELERATE, t) })
+    }
 }
 
 /// Размеры: сколько крупных помещается.
@@ -108,7 +138,7 @@ pub(super) fn corner(theme: &Theme, rect: Rect) -> f32 {
 
 /// Карусель с заголовком. `paint` рисует и обслуживает одну карточку.
 pub(super) fn carousel(ui: &mut Ui, theme: &Theme, spec: &CarouselSpec, mut paint: impl FnMut(&mut Ui, &Item)) {
-    ui.label(RichText::new(spec.title).size(theme.text_size(TextRole::TitleLarge)).strong());
+    ui.label(RichText::new(spec.title).size(theme.text_size(TextRole::TitleLarge)).family(crate::fonts::bold()).strong());
     ui.add_space(12.0);
     let width = ui.available_width();
     let (area, _) = ui.allocate_exact_size(vec2(width, spec.height), Sense::hover());
@@ -121,8 +151,26 @@ pub(super) fn carousel(ui: &mut Ui, theme: &Theme, spec: &CarouselSpec, mut pain
     let clip = ui.clip_rect();
     ui.set_clip_rect(clip.intersect(area.expand2(vec2(0.0, 2.0))));
     let end = if l.max > 0.0 { (state.pos - (l.max - 1.0)).clamp(0.0, 1.0) } else { 0.0 };
+    let (moved, shift) = if let Some(keys) = spec.keys {
+        let key = id.with("insert");
+        let now = ui.input(|i| i.time);
+        let frame =
+            ui.ctx().data_mut(|data| data.get_temp_mut_or_default::<RecentInsert>(key).step(keys, now, theme.settings.reduce_motion));
+        if frame.1 > 0.0 {
+            ui.request_repaint();
+        }
+        frame
+    } else {
+        (0, 0.0)
+    };
     for index in 0..spec.count {
-        let (x, w) = slot(index as f32 - state.pos, end, l);
+        let d = index as f32 - state.pos;
+        let (mut x, mut w) = slot(d, end, l);
+        if index <= moved && shift > 0.0 {
+            let (prev_x, prev_w) = slot(d - 1.0, end, l);
+            x = egui::lerp(x..=prev_x, shift);
+            w = egui::lerp(w..=prev_w, shift);
+        }
         let left = area.left() + x;
         let rect = Rect::from_min_max(pos2(left.max(area.left()), area.top()), pos2((left + w).min(area.right()), area.bottom()));
         if rect.width() < 2.0 || !ui.is_rect_visible(rect) {
@@ -130,7 +178,7 @@ pub(super) fn carousel(ui: &mut Ui, theme: &Theme, spec: &CarouselSpec, mut pain
         }
         let full = ((w - PEEK) / (l.large - PEEK).max(1.0)).clamp(0.0, 1.0);
         let item = Item {
-            id: id.with(index),
+            id: spec.keys.map_or_else(|| id.with(index), |keys| keys[index]),
             index,
             rect,
             anchor_x: left,
@@ -263,8 +311,20 @@ pub(super) fn round_button(ui: &mut Ui, theme: &Theme, button: RoundButton) -> b
 mod tests {
     use super::*;
 
+    #[test]
+    fn recent_insert_moves_only_the_cards_before_a_replayed_track() {
+        let [a, b, c] = [1, 2, 3].map(egui::Id::unique);
+        let mut anim = RecentInsert::default();
+        assert_eq!(anim.step(&[a, b, c], 0.0, false), (0, 0.0));
+        assert_eq!(anim.step(&[b, a, c], 1.0, false), (1, 1.0));
+        let (_, shift) = anim.step(&[b, a, c], 1.1, false);
+        assert!(shift > 0.0 && shift < 1.0);
+        assert_eq!(anim.step(&[b, a, c], 1.5, false), (0, 0.0));
+        assert_eq!(anim.step(&[a, b, c], 2.0, true), (0, 0.0));
+    }
+
     fn sample() -> (Layout, f32) {
-        let spec = CarouselSpec { id: "t", title: "", count: 8, target_w: 180.0, height: 180.0 };
+        let spec = CarouselSpec { id: "t", title: "", count: 8, keys: None, target_w: 180.0, height: 180.0 };
         (layout(900.0, &spec), 900.0)
     }
 

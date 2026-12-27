@@ -9,11 +9,11 @@ use egui::{
 };
 use mcrate_core::ArtistRef;
 
-use super::autoscroll;
 use super::layout::rail_scroll_area;
 use super::library_entries::{Chip, Entry, EntryKind, Target, visible};
 use super::playlists::{PlaylistDialog, tracks_count_text};
 use super::ripple;
+use super::track_menu::{MENU_WIDTH, glass_frame, m3_frame, menu_item};
 use super::widgets::{
     IconButton, artist_avatar, collage_sample, elided, icon_button, playlist_cover, press_content, press_layout, press_rect,
 };
@@ -101,7 +101,7 @@ impl McrateApp {
                 kind: EntryKind::Playlist,
                 title: playlist.name.clone(),
                 subtitle: format!("Плейлист · {}", tracks_count_text(playlist.tracks.len())),
-                pinned: false,
+                pinned: self.ctl.playlists.is_pinned(playlist.id),
             });
         }
         for (index, sub) in self.ctl.subscriptions.items().iter().enumerate() {
@@ -251,7 +251,7 @@ impl McrateApp {
     }
 
     /// Прокручиваемый список. Возвращает запись, по которой кликнули.
-    fn library_list(&self, ui: &mut Ui, theme: &Theme, entries: &[Entry], nav_view: View) -> Option<Target> {
+    fn library_list(&mut self, ui: &mut Ui, theme: &Theme, entries: &[Entry], nav_view: View) -> Option<Target> {
         let shown = visible(entries, &self.library);
         if shown.is_empty() {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
@@ -275,9 +275,10 @@ impl McrateApp {
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
             rail_scroll_area(ui, "library_list", area, |area, ui| {
                 area.show_rows(ui, ROW_HEIGHT, shown.len(), |ui, range| {
-                    autoscroll::apply_to_area(ui);
                     for entry in &shown[range] {
-                        if self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
+                        let resp = self.entry_row(ui, theme, entry, self.library_target_selected(nav_view, entry.target));
+                        self.playlist_context_menu(theme, entry, &resp);
+                        if resp.clicked() {
                             clicked = Some(entry.target);
                         }
                     }
@@ -288,7 +289,7 @@ impl McrateApp {
     }
 
     /// Узкая панель: столбик обложек, название в подсказке. Возвращает запись, по которой кликнули.
-    fn library_compact(&self, ui: &mut Ui, theme: &Theme, entries: &[Entry], nav_view: View) -> Option<Target> {
+    fn library_compact(&mut self, ui: &mut Ui, theme: &Theme, entries: &[Entry], nav_view: View) -> Option<Target> {
         ui.add_space(HEADER_HEIGHT / 2.0);
         let shown = visible(entries, &self.library);
         let mut clicked = None;
@@ -300,9 +301,10 @@ impl McrateApp {
                 .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
             rail_scroll_area(ui, "library_list_compact", area, |area, ui| {
                 area.show_rows(ui, COMPACT_ROW_HEIGHT, shown.len(), |ui, range| {
-                    autoscroll::apply_to_area(ui);
                     for entry in &shown[range] {
-                        if self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target)) {
+                        let resp = self.compact_entry(ui, theme, entry, self.library_target_selected(nav_view, entry.target));
+                        self.playlist_context_menu(theme, entry, &resp);
+                        if resp.clicked() {
                             clicked = Some(entry.target);
                         }
                     }
@@ -312,8 +314,39 @@ impl McrateApp {
         clicked
     }
 
-    /// Строка списка. Возвращает `true`, если по ней кликнули.
-    fn entry_row(&self, ui: &mut Ui, theme: &Theme, entry: &Entry, selected: bool) -> bool {
+    /// Меню привязано к id плейлиста, а не к позиции в прокручиваемом списке или названию.
+    fn playlist_context_menu(&mut self, theme: &Theme, entry: &Entry, resp: &egui::Response) {
+        let Target::Playlist(id) = entry.target else { return };
+        let frame = if theme.glass_active() { glass_frame(theme) } else { m3_frame(theme) };
+        egui::Popup::context_menu(resp).id(egui::Id::unique(("library_playlist_menu", id))).frame(frame).show(|ui| {
+            ui.set_width(MENU_WIDTH);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let Some(playlist) = self.ctl.playlists.get(id) else { return };
+            let favorite = self.ctl.playlists.is_favorite(id);
+            let play = ui.add_enabled_ui(!playlist.tracks.is_empty(), |ui| menu_item(ui, theme, Icon::Play, "Слушать")).inner;
+            if play {
+                self.ctl.play_list(playlist.tracks.clone(), 0);
+            } else if menu_item(ui, theme, Icon::Pin, if entry.pinned { "Открепить" } else { "Закрепить" }) {
+                self.ctl.playlists.toggle_pin(id);
+            } else if menu_item(
+                ui,
+                theme,
+                if favorite { Icon::Heart } else { Icon::HeartOutline },
+                if favorite { "Убрать из избранного" } else { "В избранное" },
+            ) {
+                self.ctl.playlists.toggle_favorite(id);
+            } else if menu_item(ui, theme, Icon::Edit, "Переименовать") {
+                self.playlist_dialog = Some(PlaylistDialog::Rename { id, text: entry.title.clone() });
+            } else if menu_item(ui, theme, Icon::Trash, "Удалить плейлист") {
+                self.playlist_dialog = Some(PlaylistDialog::Delete(id));
+            } else {
+                return;
+            }
+            ui.close();
+        });
+    }
+
+    fn entry_row(&self, ui: &mut Ui, theme: &Theme, entry: &Entry, selected: bool) -> egui::Response {
         let (base, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
         // Вдавливание при нажатии: общий для приложения вид (`widgets/press.rs`).
         let rect = press_rect(ui, resp.id, &resp, base);
@@ -329,14 +362,14 @@ impl McrateApp {
         });
 
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &entry.title));
-        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+        resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
     /// Обложка записи в узкой панели. Нажимается и вдавливается сама обложка; выбранную обводит акцентное кольцо.
-    fn compact_entry(&self, ui: &mut Ui, theme: &Theme, entry: &Entry, selected: bool) -> bool {
+    fn compact_entry(&self, ui: &mut Ui, theme: &Theme, entry: &Entry, selected: bool) -> egui::Response {
         let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), COMPACT_ROW_HEIGHT), Sense::hover());
         let base = Rect::from_center_size(slot.center(), Vec2::splat(COMPACT_ITEM_DIAMETER));
-        let id = ui.scope_id().with(("library_compact", entry.title.as_str(), entry.kind as u8));
+        let id = ui.scope_id().with(("library_compact", entry.target));
         let resp = ui.interact(base, id, Sense::click());
         let rect = press_rect(ui, resp.id, &resp, base);
         self.paint_entry_cover(ui, theme, entry, rect);
@@ -344,7 +377,7 @@ impl McrateApp {
             let ring = egui::Stroke::new(2.0, theme.palette.primary);
             ui.painter().rect_stroke(rect.expand(3.0), COVER_RADIUS + 3.0, ring, egui::StrokeKind::Inside);
         }
-        crate::ui::tooltip::tip(resp, theme, &entry.title).on_hover_cursor(CursorIcon::PointingHand).clicked()
+        crate::ui::tooltip::tip(resp, theme, &entry.title).on_hover_cursor(CursorIcon::PointingHand)
     }
 
     /// Обложка записи: плитка со значком у своих коллекций, коллаж у плейлиста, круглый аватар у автора.
@@ -394,12 +427,17 @@ fn paint_row_text(ui: &Ui, theme: &Theme, entry: &Entry, (rect, left): (Rect, f3
     let title_color = if selected { p.primary } else { p.on_surface };
     let title_font = if selected { FontId::new(TITLE_SIZE, fonts::semibold()) } else { FontId::proportional(TITLE_SIZE) };
     let title = elided(ui.painter(), &entry.title, title_font, title_color, max_w);
-    let note = elided(ui.painter(), &entry.subtitle, FontId::proportional(NOTE_SIZE), p.on_surface_variant, max_w);
+    let pinned = entry.pinned && entry.kind == EntryKind::Playlist;
+    let pin_width = if pinned { 18.0 } else { 0.0 };
+    let note = elided(ui.painter(), &entry.subtitle, FontId::proportional(NOTE_SIZE), p.on_surface_variant, (max_w - pin_width).max(0.0));
     let block = title.size().y + TEXT_LINE_GAP + note.size().y;
     let top = rect.center().y - block * 0.5;
     let note_top = top + title.size().y + TEXT_LINE_GAP;
     ui.painter().galley(pos2(left, top), title, title_color);
-    ui.painter().galley(pos2(left, note_top), note, p.on_surface_variant);
+    if pinned {
+        icons::paint_centered(theme, ui.painter(), Icon::Pin, pos2(left + 7.0, note_top + note.size().y * 0.5), 14.0, p.primary);
+    }
+    ui.painter().galley(pos2(left + pin_width, note_top), note, p.on_surface_variant);
 }
 
 #[cfg(test)]

@@ -92,7 +92,7 @@ fn shelf_header(ui: &mut Ui, theme: &Theme, spec: &ShelfSpec, st: &mut ShelfStat
         text_ui = text_ui.layout(Layout::left_to_right(Align::Center));
     }
     ui.scope_builder(text_ui, |ui| {
-        ui.add(egui::Label::new(RichText::new(title).size(22.0).strong()).truncate());
+        ui.add(egui::Label::new(RichText::new(title).size(22.0).family(crate::fonts::bold()).strong()).truncate());
         if let Some(subtitle) = subtitle {
             ui.add(egui::Label::new(RichText::new(subtitle).size(13.0).color(p.on_surface_variant)).truncate());
         }

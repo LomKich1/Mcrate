@@ -12,8 +12,8 @@ use crate::theme::{ShapeRole, TextRole, Theme, with_alpha, with_alpha_over};
 use crate::ui::format::artists_text;
 use crate::ui::ripple;
 use crate::ui::widgets::{
-    PressShift, album_or_single, artist_avatar, collage_sample, cover_tile, edge_colors, elided, playlist_cover, press_content, press_rect,
-    track_cover, track_cover_shaped,
+    COVER_SCRIM_ALPHA, PressShift, album_or_single, artist_avatar, collage_sample, cover_hover, cover_tile, edge_colors, elided,
+    playlist_cover, press_content, press_rect, track_cover, track_cover_shaped,
 };
 
 /// Зазор между разделами.
@@ -31,7 +31,9 @@ const PLAY_R: f32 = 22.0;
 const PLAY_INSET: f32 = 10.0;
 /// Появление подписи и кнопки при наведении, с.
 const REVEAL_SECS: f32 = 0.18;
-/// Доля высоты карточки, затемнённая под подписью.
+/// Слабое затемнение широкой карточки сохраняет контраст тёмных подписей светлой темы.
+const PICK_DIM: f32 = 0.18;
+/// Доля высоты карточки, затемнённая под постоянной подписью плейлиста.
 const SCRIM_SHARE: f32 = 0.6;
 /// Насколько цвет обложки окрашивает карточку.
 const TINT: f32 = 0.45;
@@ -79,7 +81,7 @@ impl McrateApp {
         if picks.is_empty() {
             return;
         }
-        ui.label(RichText::new("Подборки для тебя").size(theme.text_size(TextRole::TitleLarge)).strong());
+        ui.label(RichText::new("Подборки для тебя").size(theme.text_size(TextRole::TitleLarge)).family(crate::fonts::bold()).strong());
         ui.add_space(12.0);
         let width = ui.available_width();
         let columns = (((width + PICK_GAP) / (PICK_MIN_W + PICK_GAP)) as usize).clamp(1, 3);
@@ -91,7 +93,7 @@ impl McrateApp {
                 for mix in row {
                     let (rect, resp) = ui.allocate_exact_size(vec2(card_w, PICK_H), Sense::click());
                     let card = WideCard { rect, title: &mix.title, subtitle: tracks_text(mix.tracks.len()) };
-                    if let Some(h) = wide_card(ui, theme, &card, mix.tracks.first(), resp) {
+                    if let Some(h) = wide_card(ui, theme, &card, self.ctl.pick_cover(mix), resp) {
                         hit = Some((mix.clone(), h));
                     }
                 }
@@ -133,15 +135,17 @@ impl McrateApp {
         if feed.recent.is_empty() {
             return;
         }
-        let current = self.ctl.now.as_ref().map(|t| t.id.clone());
+        let is_current = |track: &Track| self.ctl.now.as_ref().is_some_and(|t| t.provider == track.provider && t.id == track.id);
         let playing = self.ctl.is_playing();
-        let spec = square_spec("recent", "Недавно слушали", feed.recent.len(), RECENT_SIDE);
+        let keys: Vec<_> = feed.recent.iter().map(|t| ui.scope_id().with(("recent", t.provider, &t.id))).collect();
+        let mut spec = square_spec("recent", "Недавно слушали", keys.len(), RECENT_SIDE);
+        spec.keys = Some(&keys);
         let mut hit = None;
         carousel(ui, theme, &spec, |ui, item| {
             let track = &feed.recent[item.index];
             let subtitle = artists_text(track);
-            let is_current = current.as_deref() == Some(track.id.as_str());
-            let card = CoverCard { title: &track.title, subtitle: &subtitle, on_hover: true, playing: is_current && playing, round: false };
+            let card =
+                CoverCard { title: &track.title, subtitle: &subtitle, on_hover: true, playing: is_current(track) && playing, round: false };
             if let Some(h) = cover_card(ui, theme, item, &card, |ui, rect, r| track_cover(ui, theme, rect, track, r)) {
                 hit = Some((item.index, h));
             }
@@ -152,7 +156,7 @@ impl McrateApp {
         match h {
             Hit::Open => self.open_album(album_or_single(track)),
             // У играющего трека кнопка ставит паузу.
-            Hit::Play if current.as_deref() == Some(track.id.as_str()) => self.ctl.toggle_pause(),
+            Hit::Play if is_current(track) => self.ctl.toggle_pause(),
             Hit::Play => self.ctl.play_list(feed.recent.clone(), i),
         }
     }
@@ -239,7 +243,7 @@ impl McrateApp {
 }
 
 fn square_spec<'a>(id: &'a str, title: &'a str, count: usize, side: f32) -> CarouselSpec<'a> {
-    CarouselSpec { id, title, count, target_w: side, height: side }
+    CarouselSpec { id, title, count, keys: None, target_w: side, height: side }
 }
 
 fn tracks_text(count: usize) -> String {
@@ -276,19 +280,21 @@ fn cover_card(ui: &mut Ui, theme: &Theme, item: &Item, card: &CoverCard, cover: 
     let radius = if card.round { rest.width() / 2.0 } else { corner(theme, rest) };
     item.shape.set((rest, radius));
     let resp = ui.interact(rest, id, Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(id.with("reveal"), ui.rect_contains_pointer(rest), REVEAL_SECS);
+    let hover = card_hover(ui, theme, id, rest);
     let reveal = if card.on_hover { hover } else { 1.0 } * item.full * item.full;
     let (scale, shift) = squish(ui, id, &resp, rest);
     item.scale.set(scale);
     let mut play = false;
     press_content(ui, shift, |ui| {
-        cover(ui, rest, radius);
-        if reveal > 0.01 {
-            if card.round {
-                ui.painter().circle_filled(rest.center(), radius - 0.5, Color32::from_black_alpha((150.0 * reveal) as u8));
-            } else {
-                scrim(ui, rest, radius, reveal);
-            }
+        let alpha = f32::from(COVER_SCRIM_ALPHA) * hover;
+        if !card.on_hover && hover > 0.0 {
+            // Через зазоры коллажа виден фон страницы. Затемняем его под плитками, не перекрывая сами фото.
+            ui.painter().rect_filled(rest, radius, Color32::from_black_alpha(alpha.round() as u8));
+        }
+        cover_hover(ui, hover, alpha / 255.0, |ui| cover(ui, rest, radius));
+        // Подпись плейлиста видна и в покое. При наведении градиент уступает место сплошному затемнению.
+        if !card.on_hover && hover < 1.0 {
+            scrim(ui, rest, radius, reveal * (1.0 - hover));
         }
         if reveal > 0.01 {
             let a = (255.0 * reveal) as u8;
@@ -299,7 +305,8 @@ fn cover_card(ui: &mut Ui, theme: &Theme, item: &Item, card: &CoverCard, cover: 
             let font = |role| FontId::proportional(theme.text_size(role));
             let white = with_alpha(Color32::WHITE, a);
             let sub = elided(&painter, card.subtitle, font(TextRole::BodySmall), white, max_w);
-            let title = elided(&painter, card.title, font(TextRole::TitleSmall), white, max_w);
+            let title_font = FontId::new(theme.text_size(TextRole::TitleSmall), crate::fonts::semibold());
+            let title = elided(&painter, card.title, title_font, white, max_w);
             let (title_h, sub_h) = (title.size().y, sub.size().y);
             let (title_at, sub_at) = if card.round {
                 let c = rest.center();
@@ -325,6 +332,12 @@ fn cover_card(ui: &mut Ui, theme: &Theme, item: &Item, card: &CoverCard, cover: 
     });
     let open = resp.on_hover_cursor(CursorIcon::PointingHand).clicked();
     play.then_some(Hit::Play).or(open.then_some(Hit::Open))
+}
+
+/// Кнопка воспроизведения внутри карточки не должна прерывать приближение фото.
+fn card_hover(ui: &Ui, theme: &Theme, id: Id, rest: Rect) -> f32 {
+    let secs = if theme.settings.reduce_motion { 0.0 } else { REVEAL_SECS };
+    ui.ctx().animate_bool_with_time(id.with("reveal"), ui.rect_contains_pointer(rest), secs)
 }
 
 /// Вжатие карточки, как у кнопок: всё рисуется в покое и сжимается готовой картинкой вокруг центра. Если каждый кадр
@@ -366,17 +379,18 @@ fn wide_card(ui: &mut Ui, theme: &Theme, card: &WideCard, track: Option<&Track>,
     let rest = card.rect;
     let radius = theme.shape_radius(ShapeRole::Large).min((rest.width() / 2.0 - 1.0).max(0.0) as u8);
     let cover = Rect::from_min_size(rest.min, vec2(rest.height().min(rest.width()), rest.height()));
+    let hover = card_hover(ui, theme, id, rest);
     let (_, shift) = squish(ui, id, &resp, rest);
     let mut play = false;
     press_content(ui, shift, |ui| {
-        diffusion(ui, theme, (rest, cover), track, radius);
+        cover_hover(ui, hover, PICK_DIM * hover, |ui| diffusion(ui, theme, (rest, cover), track, radius));
         let p = &theme.palette;
         let left = rest.left() + rest.height() + 16.0;
         let max_w = (rest.right() - left - 16.0).max(0.0);
         let painter = ui.painter().with_clip_rect(rest.intersect(ui.clip_rect()));
         let font = |role| FontId::proportional(theme.text_size(role));
         let role = if rest.height() > PICK_H { TextRole::HeadlineSmall } else { TextRole::TitleMedium };
-        let title = elided(&painter, card.title, font(role), p.on_surface, max_w);
+        let title = elided(&painter, card.title, FontId::new(theme.text_size(role), crate::fonts::bold()), p.on_surface, max_w);
         let top = rest.top() + 18.0;
         let sub_y = top + title.size().y + 4.0;
         painter.galley(pos2(left, top), title, p.on_surface);

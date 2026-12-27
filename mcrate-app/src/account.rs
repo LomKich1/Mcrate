@@ -46,6 +46,20 @@ pub enum Service {
 }
 
 impl Service {
+    /// Подсказка описывает способ подключения именно в Mcrate, а не вход на сайт сервиса.
+    pub(crate) fn login_help(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SoundCloud => (
+                "Для синхронизации нужен токен доступа вашего аккаунта SoundCloud (access_token). Вставьте только его значение.\n\nclient_id, секрет приложения и код авторизации не подходят. Mcrate не обновляет токен автоматически.",
+                "Токен доступа SoundCloud",
+            ),
+            Self::YoutubeMusic => (
+                "Для поиска вход не нужен. Для лайков и плейлистов Mcrate использует Cookie веб-сеанса YouTube Music, а не вход через Google OAuth.\n\nCookie даёт доступ к аккаунту Google. Используйте только свой сеанс на доверенном устройстве. Не вводите пароль или код подтверждения.",
+                "Cookie для music.youtube.com",
+            ),
+        }
+    }
+
     /// Название для сообщений.
     pub fn name(self) -> &'static str {
         match self {
@@ -112,7 +126,7 @@ impl Account {
         self.state = AccountState::SignedOut;
         self.error = None;
         self.waiting_name = false;
-        self.notice = storage_error.map(|e| format!("Токен не удалось удалить из хранилища паролей: {e}"));
+        self.notice = storage_error.map(|e| format!("Данные входа не удалось удалить из системного хранилища: {e}"));
     }
 
     /// Окно ввода закрыли: старая ошибка при следующем открытии не нужна.
@@ -128,8 +142,8 @@ impl Account {
                 self.state = AccountState::SignedIn { name: Some(me.name) };
                 self.error = None;
                 self.waiting_name = false;
-                self.notice =
-                    storage_error.map(|e| format!("Вход выполнен, но токен не сохранился: при следующем запуске войдите снова. ({e})"));
+                self.notice = storage_error
+                    .map(|e| format!("Вход выполнен, но доступ не сохранился. При следующем запуске подключите аккаунт заново. ({e})"));
                 false
             }
             AccountEvent::SignIn { result: Err(e), .. } => {
@@ -150,7 +164,8 @@ impl Account {
                     }
                     Err(ProviderError::NotAuthorized) => {
                         self.state = AccountState::SignedOut;
-                        self.notice = Some(format!("Вход в {} устарел. Введите токен заново.", self.service.name()));
+                        self.notice =
+                            Some(format!("Вход в {} устарел. Подключите аккаунт заново в разделе «Интеграции».", self.service.name()));
                         true
                     }
                     Err(_) => false, // нет сети и подобное: вход оставляем, имя покажем позже
@@ -165,10 +180,10 @@ pub fn sign_in_error_text(service: Service, error: &ProviderError) -> String {
     let name = service.name();
     match (error, service) {
         (ProviderError::NotAuthorized, Service::SoundCloud) => {
-            "SoundCloud не принял токен. Проверьте, что скопировано всё значение oauth_token и что вы вошли в аккаунт на сайте.".to_string()
+            "SoundCloud не принял токен. Проверьте срок действия и доступ к аккаунту. Нужен пользовательский access_token, а не client_id.".to_string()
         }
         (ProviderError::NotAuthorized, Service::YoutubeMusic) => {
-            "YouTube Music не принял cookie. Проверьте, что скопирован весь заголовок Cookie (в нём должен быть SAPISID) и что вы вошли в аккаунт на music.youtube.com.".to_string()
+            "YouTube Music не подтвердил сеанс. Cookie может быть неполным или устаревшим. Проверьте вход на music.youtube.com. Для поиска подключать аккаунт не нужно.".to_string()
         }
         (ProviderError::Network(_), _) => format!("Не удалось связаться с {name}. Проверьте соединение и повторите."),
         (ProviderError::UnexpectedResponse(_), _) => format!("{name} ответил неожиданно. Попробуйте ещё раз позже."),
@@ -309,6 +324,15 @@ mod tests {
         assert_eq!(a.error(), Some("SoundCloud сейчас недоступен."));
         a.clear_error();
         assert!(a.error().is_none());
+    }
+
+    #[test]
+    fn login_help_distinguishes_account_tokens_and_web_sessions() {
+        let (sc, _) = Service::SoundCloud.login_help();
+        assert!(sc.contains("access_token") && sc.contains("client_id"));
+        let (yt, hint) = Service::YoutubeMusic.login_help();
+        assert!(yt.contains("Cookie") && hint.contains("music.youtube.com"));
+        assert!(yt.contains("Для поиска вход не нужен"));
     }
 
     #[test]

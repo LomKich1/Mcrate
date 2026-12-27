@@ -43,7 +43,7 @@ fn fade_stops(height: f32, solid: f32) -> Vec<(f32, u8)> {
 /// Края панели возвращаются к исходным пикселям обоев, а не к однотонной заливке.
 /// `image` задаёт текстуру и её UV для всего окна, а не для каждой полосы отдельно.
 pub(crate) fn fade_to_wallpaper(
-    ui: &egui::Ui, pane: Rect, window: Rect, image: Option<(egui::TextureId, Rect)>, tint: Color32,
+    ui: &egui::Ui, pane: Rect, window: Rect, image: Option<(egui::TextureId, Rect)>, tint: Color32, fade_sides: bool,
 ) {
     let height = 32.0_f32.min(pane.height() * 0.5);
     if height <= 0.0 || !pane.is_positive() || !window.is_positive() {
@@ -58,6 +58,9 @@ pub(crate) fn fade_to_wallpaper(
         (pane.with_min_x(pane.right() - width), Direction::RightToLeft),
     ];
     for (strip, direction) in strips {
+        if !fade_sides && direction.is_horizontal() {
+            continue;
+        }
         // Для Mica/Acrylic сначала убираем непрозрачность сцены, открывая материал окна.
         if tint.a() < 255 {
             egui_glass::fade_to_transparent(ui, strip, direction);

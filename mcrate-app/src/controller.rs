@@ -40,8 +40,9 @@ use mcrate_core::{
 };
 use mcrate_lyrics::Lyrics;
 use mcrate_providers::{
-    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, LocalProvider, Part, SoundCloudProvider,
-    UnifiedSearch, YoutubeMusicProvider, avatar as avatar_store, known_album_tracks,
+    AlbumPage, AlbumPages, ArtistInfoLoader, ArtistPage, ArtistPages, CoverImage, CoverStore, DeezerProvider, LocalProvider, Part,
+    SoundCloudProvider, UnifiedSearch, VkMusicProvider, YandexMusicProvider, YoutubeMusicProvider, avatar as avatar_store,
+    known_album_tracks,
 };
 
 use crate::account::{Account, AccountEvent, AccountState, Service};
@@ -52,6 +53,7 @@ pub fn provider_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::Local => "Свои файлы",
         ProviderKind::SoundCloud => "SoundCloud",
+        ProviderKind::Deezer => "Deezer",
         ProviderKind::Yandex => "Яндекс Музыка",
         ProviderKind::Vk => "VK Музыка",
         ProviderKind::Spotify => "Spotify",
@@ -153,6 +155,7 @@ pub struct Controller {
     downloaded_times: std::collections::HashMap<(ProviderKind, String), u64>,
     /// Текущий трек (в том числе пока он грузится): копия `state().current` движка.
     pub now: Option<Track>,
+    pub(crate) moved_back: bool,
     pub volume: Volume,
     pub status: Option<String>,
     /// Ошибка пользовательской загрузки; успешное сохранение не вызывает уведомление.
@@ -312,6 +315,7 @@ impl Controller {
         if let Some(yt) = &youtube {
             providers.push(yt.clone());
         }
+        let find = register_catalogs(&rt, find, &mut providers, &TokenStore::new());
         let (engine, audio_error) = match PlaybackEngine::new(providers) {
             Ok(e) => (Some(e), None),
             Err(e) => (None, Some(e.to_string())),
@@ -334,7 +338,11 @@ impl Controller {
         let (likes_tx, likes_rx) = std::sync::mpsc::channel();
         let (mut downloaded, downloaded_times) = split_download_times(PlaybackEngine::list_downloaded_tracks_dated());
         restore_download_metadata(&mut downloaded, &history, &likes, &playlists);
-        let home = home::HomeState::new(new_discovery(&rt, soundcloud.as_ref()), new_avatars(&rt, soundcloud.as_ref()), new_pages(&rt, soundcloud.as_ref()));
+        let home = home::HomeState::new(
+            new_discovery(&rt, soundcloud.as_ref()),
+            new_avatars(&rt, soundcloud.as_ref()),
+            new_pages(&rt, soundcloud.as_ref()),
+        );
         let now = restore_playback(engine.as_ref(), &history, QueueStore::new(paths::queue_file()));
         Self {
             rt: Some(rt),
@@ -360,6 +368,7 @@ impl Controller {
             downloaded,
             downloaded_times,
             now,
+            moved_back: false,
             volume,
             status,
             download_status: None,
@@ -409,6 +418,31 @@ impl Controller {
 
     fn rt(&self) -> &tokio::runtime::Runtime {
         self.rt.as_ref().expect("среда tokio живёт до Drop")
+    }
+
+    /// Обновляем поиск и аудиодвижок одной и той же сессией только после успешного сохранения.
+    pub(crate) fn set_catalog_token(&mut self, kind: ProviderKind, token: Option<&str>) -> Result<(), String> {
+        if !matches!(kind, ProviderKind::Yandex | ProviderKind::Vk) {
+            return Err("Неизвестный каталог".into());
+        }
+        let store = TokenStore::new();
+        let provider: Option<Arc<dyn MusicProvider>> = if let Some(token) = token {
+            let _guard = self.rt().enter();
+            let client: Arc<dyn MusicProvider> = match kind {
+                ProviderKind::Yandex => Arc::new(YandexMusicProvider::new(token).map_err(|e| e.to_string())?),
+                _ => Arc::new(VkMusicProvider::new(token).map_err(|e| e.to_string())?),
+            };
+            store.save(kind, token).map_err(|_| "Не удалось сохранить токен в системном хранилище".to_owned())?;
+            Some(client)
+        } else {
+            store.delete(kind).map_err(|_| "Не удалось удалить токен из системного хранилища".to_owned())?;
+            None
+        };
+        self.find.set_remote(kind, provider.clone());
+        if let Some(engine) = &self.engine {
+            engine.set_provider(kind, provider);
+        }
+        Ok(())
     }
 
     // ---------- библиотека ----------
@@ -565,7 +599,11 @@ impl Controller {
             (self.downloaded, self.downloaded_times) = split_download_times(engine.downloaded_tracks_dated());
             restore_download_metadata(&mut self.downloaded, &self.history, &self.likes, &self.playlists);
         }
+        if self.now.as_ref().map(|t| (&t.id, t.provider)) != state.current.as_ref().map(|t| (&t.id, t.provider)) {
+            self.seek_hold = None;
+        }
         self.now = state.current;
+        self.moved_back = state.moved_back;
         self.next_track = state.next;
         self.upcoming = state.upcoming;
         self.playing = state.is_playing;
@@ -1255,6 +1293,42 @@ fn new_discovery(rt: &tokio::runtime::Runtime, soundcloud: Option<&Arc<SoundClou
     soundcloud.map(|sc| mcrate_providers::Discovery::new(rt.handle().clone(), sc.clone()))
 }
 
+/// Поиск и движок получают один и тот же клиент. Без сохранённого токена источник остаётся видимым, но запросов не делает.
+fn register_catalogs(
+    rt: &tokio::runtime::Runtime,
+    mut find: UnifiedSearch,
+    providers: &mut Vec<Arc<dyn MusicProvider>>,
+    store: &TokenStore,
+) -> UnifiedSearch {
+    fn shared<P: MusicProvider + 'static>(provider: mcrate_core::ProviderResult<P>) -> Result<Arc<dyn MusicProvider>, String> {
+        Ok(Arc::new(provider.map_err(|e| e.to_string())?))
+    }
+
+    let _guard = rt.enter();
+    let token = |kind| {
+        store
+            .load(kind)
+            .map_err(|_| "не удалось прочитать токен из хранилища".to_owned())?
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| "Откройте «Настройки → Интеграции» и выберите сервис в разделе «Доступ по OAuth».".to_owned())
+    };
+    let (yandex, vk) = (ProviderKind::Yandex, ProviderKind::Vk);
+    for (kind, provider) in [
+        (ProviderKind::Deezer, shared(DeezerProvider::new())),
+        (yandex, token(yandex).and_then(|t| shared(YandexMusicProvider::new(&t)))),
+        (vk, token(vk).and_then(|t| shared(VkMusicProvider::new(&t)))),
+    ] {
+        find = match provider {
+            Ok(p) => {
+                providers.push(p.clone());
+                find.with_remote(p)
+            }
+            Err(reason) => find.with_unavailable(kind, reason),
+        };
+    }
+    find
+}
+
 /// Запускает провайдер SoundCloud и в фоне готовит ему `client_id`. Ошибка: не создался HTTP-клиент.
 fn start_soundcloud(rt: &tokio::runtime::Runtime) -> Result<Arc<SoundCloudProvider>, String> {
     // `enter()` = «считать, что мы внутри среды tokio»: HTTP-клиенту это может понадобиться при создании.
@@ -1389,6 +1463,19 @@ mod tests {
             duration_secs: 1,
             cover_url: None,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn catalogs_without_tokens_only_register_deezer_for_playback() {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let mut providers = Vec::new();
+        let store = TokenStore::with_service("mcrate-test-empty-catalogs");
+        let find = register_catalogs(&rt, UnifiedSearch::new(rt.handle().clone()), &mut providers, &store);
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].kind(), ProviderKind::Deezer);
+        for kind in [ProviderKind::Yandex, ProviderKind::Vk] {
+            assert!(find.statuses().any(|(k, status)| k == kind && matches!(status, mcrate_providers::SourceStatus::Unavailable(_))));
         }
     }
 

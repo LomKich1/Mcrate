@@ -4,8 +4,43 @@ use super::cover_images::{paint_remote_image, paint_track_image};
 use crate::icons::{self, Icon};
 use crate::settings::Design;
 use crate::theme::{Theme, with_alpha};
-use egui::{CornerRadius, Pos2, Rect, Shape, Stroke, Ui, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, Ui, epaint::shape_transform, layers::ShapeIdx, pos2, vec2};
 use mcrate_core::{ProviderKind, Track};
+
+/// Насколько приближаем фото при полном наведении, не меняя границы обложки.
+const COVER_ZOOM: f32 = 0.08;
+
+/// Обрабатываем только фигуры обложки до подписей и кнопок. Затемняем их собственные цвета: у отдельного
+/// чёрного слоя сглаживание по краям не совпадает с краем фото и оставляет светлый ободок.
+pub(in crate::ui) fn cover_hover(ui: &mut Ui, hover: f32, dim: f32, paint: impl FnOnce(&mut Ui)) {
+    if hover <= 0.0 && dim <= 0.0 {
+        return paint(ui);
+    }
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx().0);
+    paint(ui);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for i in start..list.next_idx().0 {
+            list.mutate_shape(ShapeIdx(i), |clipped| {
+                let shape = &mut clipped.shape;
+                // UV — видимая область текстуры. У каждой плитки коллажа уже есть своя обрезка по пропорциям.
+                if hover > 0.0
+                    && let Shape::Rect(rect) = shape
+                    && let Some(brush) = &mut rect.brush
+                {
+                    let uv = &mut std::sync::Arc::make_mut(brush).uv;
+                    *uv = Rect::from_center_size(uv.center(), uv.size() / (1.0 + COVER_ZOOM * hover));
+                }
+                shape_transform::adjust_colors(shape, move |color| {
+                    if *color != Color32::PLACEHOLDER {
+                        *color = color.lerp_to_gamma(Color32::from_black_alpha(color.a()), dim);
+                    }
+                });
+            });
+        }
+    });
+}
 
 /// Радиус скругления настолько велик, что прямоугольник превращается в круг (у круглых обложек исполнителей он равен
 /// половине стороны). Такой `rect_filled` у egui строит вырожденный контур, и полупрозрачная заливка показывает
@@ -247,6 +282,61 @@ mod tests {
 
     fn square() -> Rect {
         Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0))
+    }
+
+    #[test]
+    fn cover_hover_zooms_each_texture_without_moving_collage_tiles_or_dimming_controls() {
+        use egui::{TextureId, epaint::RectShape};
+
+        egui::__run_test_ui(|ui| {
+            let uv = Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0));
+            let tiles = collage_tiles(square(), 2);
+            let radius = CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 };
+            let image = |rect| RectShape::filled(rect, radius, Color32::WHITE).with_texture(TextureId::User(1), uv);
+            ui.painter().add(image(square()));
+            cover_hover(ui, 1.0, 0.5, |ui| {
+                for tile in &tiles {
+                    ui.painter().add(image(tile.rect));
+                }
+            });
+            ui.painter().add(image(square()));
+            let mut images = Vec::new();
+            ui.painter().for_each_shape(|clipped| {
+                if let Shape::Rect(rect) = &clipped.shape
+                    && rect.brush.is_some()
+                {
+                    images.push(rect.clone());
+                }
+            });
+            assert_eq!(images.len(), 4);
+            assert_eq!(images[0], image(square()));
+            assert_eq!(images[3], image(square()));
+            for (rect, tile) in images[1..3].iter().zip(tiles) {
+                assert_eq!(rect.rect, tile.rect);
+                assert_eq!(rect.corner_radius, radius);
+                assert_eq!(rect.fill, Color32::from_gray(128));
+                let crop = rect.brush.as_ref().unwrap().uv;
+                assert_eq!(crop.center(), uv.center());
+                assert!(crop.width() < uv.width() && crop.height() < uv.height());
+                assert!((crop.aspect_ratio() - uv.aspect_ratio()).abs() < 1e-6);
+            }
+        });
+    }
+
+    #[test]
+    fn cover_hover_dims_translucent_placeholders_without_changing_opacity() {
+        egui::__run_test_ui(|ui| {
+            cover_hover(ui, 0.0, 0.5, |ui| {
+                ui.painter().circle_filled(square().center(), 50.0, Color32::from_white_alpha(180));
+            });
+            let mut fills = Vec::new();
+            ui.painter().for_each_shape(|clipped| {
+                if let Shape::Circle(circle) = &clipped.shape {
+                    fills.push(circle.fill);
+                }
+            });
+            assert_eq!(fills, [Color32::from_rgba_premultiplied(90, 90, 90, 180)]);
+        });
     }
 
     fn online(id: &str, cover: Option<&str>) -> Track {

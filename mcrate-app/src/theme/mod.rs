@@ -140,7 +140,7 @@ impl Theme {
 
     /// Края страницы размываются по живому снимку вместо заливки цветом панели.
     pub fn page_blur_active(&self) -> bool {
-        self.glass_active() || self.settings.background.is_some()
+        self.glass_active() || (self.settings.background.is_some() && self.settings.photo_edge_blur)
     }
 
     /// Есть ли что-то за панелями: системный материал (Mica/Acrylic) или своя картинка фона.
@@ -271,7 +271,7 @@ impl Theme {
             // Подсказки egui (Liquid Glass) ждут столько же, сколько свои (`ui/tooltip.rs`).
             style.interaction.tooltip_delay = TOOLTIP_DELAY;
             use egui::{FontFamily::Proportional, FontId, TextStyle};
-            style.text_styles.insert(TextStyle::Heading, FontId::new(self.text_size(TextRole::HeadlineSmall), Proportional));
+            style.text_styles.insert(TextStyle::Heading, FontId::new(self.text_size(TextRole::HeadlineSmall), crate::fonts::bold()));
             style.text_styles.insert(TextStyle::Body, FontId::new(self.text_size(TextRole::BodyMedium), Proportional));
             style.text_styles.insert(TextStyle::Button, FontId::new(self.text_size(TextRole::LabelLarge), Proportional));
             let small_size = if self.glass_active() { 12.0 } else { self.text_size(TextRole::BodySmall) };
@@ -443,6 +443,12 @@ mod pane_fill_tests {
         assert!(!Theme::new(&settings).page_blur_active());
         settings.background = Some(Default::default());
         assert!(Theme::new(&settings).page_blur_active());
+        settings.photo_edge_blur = false;
+        assert!(!Theme::new(&settings).page_blur_active());
+        settings.design = Design::LiquidGlass;
+        assert!(Theme::new(&settings).page_blur_active());
+        settings.design = Design::Material3;
+        settings.photo_edge_blur = true;
         settings.background = None;
         assert!(!Theme::new(&settings).page_blur_active());
     }

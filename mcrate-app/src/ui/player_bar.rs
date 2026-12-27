@@ -1,19 +1,21 @@
-//! Нижняя панель плеера: трек слева, управление и перемотка по центру, громкость справа.
+//! Мини-плеер: трек слева, управление и перемотка по центру, экран и текст справа.
 
+use super::artist_swap::{Direction, Pose, poses};
 use egui::{Align, Align2, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 use mcrate_audio::RepeatMode;
+use mcrate_core::Track;
 
 use super::format::{artists_text, fmt_time};
 use super::layout::bar_columns;
 use super::ripple;
 use super::widgets::{
-    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, like_button, loading_outline,
-    place_at, press_button, seek_bar, slider_bar, title_link, track_cover,
+    ArtistLinks, ButtonKind, IconButton, TitleLink, album_or_single, artist_links, elided, icon_button, loading_outline, place_at,
+    press_button, seek_bar, slider_bar, title_link, track_cover,
 };
 use crate::app::{McrateApp, View};
 use crate::icons::Icon;
 use crate::theme::glass::PLAYER_COVER_RADIUS;
-use crate::theme::{TextRole, Theme, with_alpha};
+use crate::theme::{TextRole, Theme};
 
 /// Высота содержимого панели: ряд кнопок + зазор + строка перемотки.
 const CONTROLS_H: f32 = 52.0; // высота главной кнопки «играть»
@@ -21,27 +23,92 @@ const SEEK_H: f32 = 24.0; // высота слайдера (как в slider_bar
 const ROW_GAP: f32 = 4.0;
 const BAR_H: f32 = CONTROLS_H + ROW_GAP + SEEK_H;
 /// Зазор между кнопками управления. Задан явно, чтобы положение каждой кнопки считалось точно.
-const BTN_GAP: f32 = 10.0;
-/// Диаметр сердечка «Нравится» у правого края колонки с треком.
-const LIKE_SIZE: f32 = 36.0;
-/// Сколько места слева от сердечка отдано зазору, чтобы текст трека не упирался в кнопку.
-const LIKE_GAP: f32 = 8.0;
+const BTN_GAP: f32 = 6.0;
+const SIZES: [f32; 7] = [36.0, 36.0, 40.0, CONTROLS_H, 40.0, 36.0, 36.0];
 const SIDE_BUTTON: f32 = 36.0;
-const VOLUME_GAP: f32 = 4.0;
 
-/// На узкой панели кнопки экрана встают над громкостью: каждой строке остаётся 40 px под область нажатия.
-fn right_controls(rect: Rect, gap: f32, now_playing: bool) -> (Rect, Rect, f32) {
-    let buttons_w = if now_playing { 2.0 * SIDE_BUTTON + gap } else { SIDE_BUTTON };
-    let volume_w = rect.width() - buttons_w - gap - VOLUME_GAP;
-    let preferred = ((rect.width() - SIDE_BUTTON) * 0.45).clamp(64.0, 180.0);
-    if now_playing && volume_w < SIDE_BUTTON + gap + 64.0 {
-        let buttons = rect.with_max_y(rect.center().y);
-        let volume = rect.with_min_y(rect.center().y);
-        return (buttons, volume, volume.width() - SIDE_BUTTON - gap);
+fn control_row(rect: Rect) -> [Rect; 7] {
+    let width = SIZES.iter().sum::<f32>() + BTN_GAP * 6.0;
+    let mut x = rect.center().x - width * 0.5;
+    SIZES.map(|d| {
+        let center = pos2(x + d * 0.5, rect.top() + CONTROLS_H * 0.5);
+        x += d + BTN_GAP;
+        Rect::from_center_size(center, Vec2::splat(d))
+    })
+}
+
+// Меняем только отрисовку: при наведении соседние цели не уезжают из-под мыши.
+fn player_button(ui: &mut Ui, theme: &Theme, rect: Rect, spec: IconButton<'_>) -> egui::Response {
+    place_at(ui, rect.center(), rect.width(), |ui| icon_button(ui, theme, spec.player()))
+}
+
+fn remember_volume_hold(ui: &Ui, id: Id, response: &egui::Response) {
+    // has_focus() читает Context: внутри data_mut он уже заблокирован на запись.
+    let held = response.is_pointer_button_down_on() || response.has_focus();
+    ui.ctx().data_mut(|d| d.insert_temp(id.with("held"), held));
+}
+
+fn volume_width(speaker: Rect, limit: f32) -> f32 {
+    (limit - speaker.right() - 4.0).clamp(32.0, 150.0)
+}
+
+/// Движок получает одну команду. Только каретка и подпись времени едут к цели.
+#[derive(Default)]
+pub(crate) enum SeekPreview {
+    #[default]
+    Idle,
+    Drag(f32),
+    Glide {
+        from: f32,
+        to: f32,
+        start: f64,
+    },
+}
+
+impl SeekPreview {
+    fn fraction(&mut self, actual: f32, now: f64, reduced: bool) -> f32 {
+        match *self {
+            Self::Idle => actual,
+            Self::Drag(v) => v,
+            Self::Glide { from, to, start } => {
+                let t = ((now - start) / 0.24).max(0.0) as f32;
+                if reduced || t >= 1.0 {
+                    *self = Self::Idle;
+                    actual
+                } else {
+                    egui::lerp(from..=to, t * t * (3.0 - 2.0 * t))
+                }
+            }
+        }
     }
-    let volume = rect.with_max_x(rect.left() + volume_w);
-    let slider_w = if now_playing { preferred.min(volume_w - SIDE_BUTTON - gap) } else { preferred };
-    (rect.with_min_x(rect.right() - buttons_w), volume, slider_w)
+}
+
+/// Снимок уходящего трека нужен и после обновления состояния аудиодвижка.
+#[derive(Default)]
+pub(crate) struct TrackSlide {
+    shown: Option<Track>,
+    outgoing: Option<(Track, Direction, f64)>,
+}
+
+impl TrackSlide {
+    fn step(&mut self, current: Option<&Track>, back: bool, now: f64, reduced: bool) -> (Pose, Pose) {
+        let Some(track) = current else {
+            *self = Self::default();
+            return (Pose::REST, Pose::REST);
+        };
+        if self.shown.as_ref().is_none_or(|old| old.provider != track.provider || old.id != track.id) {
+            let dir = if back { Direction::Backward } else { Direction::Forward };
+            self.outgoing = self.shown.replace(track.clone()).map(|old| (old, dir, now));
+        }
+        if !reduced && let Some((_, direction, start)) = &self.outgoing {
+            let progress = ((now - start) / 0.36).max(0.0) as f32;
+            if progress < 1.0 {
+                return poses(*direction, progress);
+            }
+        }
+        self.outgoing = None;
+        (Pose::REST, Pose::REST)
+    }
 }
 
 impl McrateApp {
@@ -59,31 +126,54 @@ impl McrateApp {
         let center = Rect::from_min_size(pos2(full.left() + left_w + gap, full.top()), vec2(center_w, BAR_H));
         let right = Rect::from_min_max(pos2(full.right() - right_w, full.top()), full.max);
 
-        ui.scope_builder(UiBuilder::new().max_rect(left).layout(Layout::left_to_right(Align::Center)), |ui| {
-            self.pb_track_info(ui, theme, left_w);
-        });
-        self.pb_center(ui, theme, center);
+        if self.player_slide.shown.as_ref().map(|t| (&t.id, t.provider)) != self.ctl.now.as_ref().map(|t| (&t.id, t.provider)) {
+            self.seek_preview = SeekPreview::Idle;
+        }
+        let (out, incoming) =
+            self.player_slide.step(self.ctl.now.as_ref(), self.ctl.moved_back, self.frame_time, theme.settings.reduce_motion);
+        if let Some((old, _, _)) = &self.player_slide.outgoing {
+            ui.request_repaint();
+            self.pb_track_info(ui, theme, left, Some(old.clone()), out, false);
+        }
+        self.pb_track_info(ui, theme, left, self.ctl.now.clone(), incoming, true);
+        let row = control_row(center);
+        self.pb_controls(ui, theme, row);
+        self.pb_seek(ui, theme, center);
         let now_playing = self.view == View::NowPlaying;
-        let (buttons, volume, slider_w) = right_controls(right, gap, now_playing);
+        // Одна шкала времени для стрелки, громкости и кнопки текста, в том числе при смене направления.
+        let secs = if theme.settings.reduce_motion { 0.0 } else { 0.30 };
+        let t = ui.ctx().animate_bool_with_time(Id::unique("np_toggle_arrow"), now_playing, secs);
+        let shown = t * t * (3.0 - 2.0 * t);
+        let buttons = right.with_min_x(right.right() - SIDE_BUTTON - (SIDE_BUTTON + gap) * shown);
+        self.pb_volume(ui, theme, row[6], buttons.left());
         let rtl = Layout::right_to_left(Align::Center);
         ui.scope_builder(UiBuilder::new().max_rect(buttons).layout(rtl), |ui| {
-            self.pb_now_playing_toggle(ui, theme);
-            if now_playing {
+            self.pb_now_playing_toggle(ui, theme, shown);
+            let alpha = egui::remap_clamp(t, 0.55..=1.0, 0.0..=1.0);
+            if alpha > 0.0 {
+                ui.multiply_opacity(alpha);
                 let open = self.np.lyrics_open;
                 let tip = if open { "Скрыть текст трека" } else { "Показать текст трека" };
-                if icon_button(ui, theme, IconButton::new(Icon::Lyrics, SIDE_BUTTON, tip).active(open)).clicked() {
+                if icon_button(ui, theme, IconButton::new(Icon::Lyrics, SIDE_BUTTON, tip).active(open).player()).clicked() && now_playing {
                     self.toggle_lyrics(ui.ctx());
                 }
             }
         });
-        ui.scope_builder(UiBuilder::new().max_rect(volume).layout(rtl), |ui| {
-            self.pb_volume(ui, theme, slider_w);
-        });
     }
 
-    fn pb_track_info(&mut self, ui: &mut Ui, theme: &Theme, width: f32) {
+    fn pb_track_info(&mut self, ui: &mut Ui, theme: &Theme, slot: Rect, track: Option<Track>, pose: Pose, live: bool) {
+        if pose.alpha <= 0.0 {
+            return;
+        }
+        let width = slot.width();
+        let area = slot.translate(vec2(pose.slide * width, 0.0));
+        let mut child =
+            ui.new_child(UiBuilder::new().id_salt(("player_info", live)).max_rect(area).layout(Layout::left_to_right(Align::Center)));
+        let ui = &mut child;
+        ui.shrink_clip_rect(slot);
+        ui.multiply_opacity(pose.alpha);
         let p = &theme.palette;
-        match self.ctl.now.clone() {
+        match track {
             Some(t) => {
                 let compact = width < 220.0;
                 let cover_size = if compact { 40.0 } else { 52.0 };
@@ -92,17 +182,16 @@ impl McrateApp {
                 let cover_radius = if compact && !theme.glass_active() { 10.0 } else { PLAYER_COVER_RADIUS };
                 track_cover(ui, theme, rect, &t, cover_radius);
                 // Пока трек грузится или докачивается, по периметру обложки бежит контур (без чисел).
-                if self.ctl.is_loading() || self.ctl.download_percent().is_some() {
+                if live && (self.ctl.is_loading() || self.ctl.download_percent().is_some()) {
                     let time = ui.input(|i| i.time);
                     loading_outline(ui, theme, rect, cover_radius, time);
                 }
                 // Текст по вертикали центрируется по обложке: считаем высоту блока по реальным строкам
                 // и кладём его вровень с центром обложки (ui.vertical прижимал текст к верху колонки).
-                // В узкой колонке (compact) сердечка нет: места мало, лайк доступен в «Сейчас играет».
-                let like_slot = if compact { 0.0 } else { LIKE_SIZE + LIKE_GAP };
-                let text_w = (width - cover_size - 14.0 - like_slot).max(60.0);
+                let text_w = (width - cover_size - 14.0).max(1.0);
                 let painter = ui.painter().clone();
-                let title = elided(&painter, &t.title, FontId::proportional(if compact { 13.5 } else { 15.0 }), p.on_surface, text_w);
+                let title_font = FontId::new(if compact { 13.5 } else { 15.0 }, crate::fonts::bold());
+                let title = elided(&painter, &t.title, title_font, p.on_surface, text_w);
                 let artists = (!compact).then(|| {
                     elided(
                         &painter,
@@ -121,13 +210,17 @@ impl McrateApp {
                 let clip = ui.clip_rect();
                 let title_h = title.size().y;
                 let spec = TitleLink { id: Id::unique("pb_track_title_link"), pos: pos2(x, y), color: p.on_surface, clip };
-                if title_link(ui, spec, title, true) {
+                if title_link(ui, spec, title, live) {
                     self.open_album(album_or_single(&t));
                 }
                 y += title_h + gap;
                 // Исполнители кликабельны (клик открывает экран автора), поэтому не `selectable_galley`:
                 // выделение мышью и нажатие на одном тексте мешают друг другу.
-                if artists.is_some() {
+                if let Some(text) = artists {
+                    if !live {
+                        painter.galley(pos2(x, y), text, p.on_surface_variant);
+                        return;
+                    }
                     let spec = ArtistLinks {
                         id: Id::unique("pb_track_artists"),
                         pos: pos2(x, y),
@@ -139,13 +232,6 @@ impl McrateApp {
                         self.open_artist(artist);
                     }
                 }
-                if !compact {
-                    let center = pos2(ui.max_rect().right() - LIKE_SIZE / 2.0, rect.center().y);
-                    let liked = self.ctl.is_liked(&t);
-                    if place_at(ui, center, LIKE_SIZE, |ui| like_button(ui, theme, liked, LIKE_SIZE)).clicked() {
-                        crate::ui::track_menu::like_from_player(self, ui.ctx(), &t);
-                    }
-                }
             }
             None => {
                 ui.label(RichText::new("Ничего не играет").color(p.on_surface_variant));
@@ -153,48 +239,26 @@ impl McrateApp {
         }
     }
 
-    /// Центральная колонка: ряд кнопок сверху, строка перемотки снизу.
-    fn pb_center(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) {
-        self.pb_controls(ui, theme, rect);
-        self.pb_seek(ui, theme, rect);
-    }
-
-    /// Ряд кнопок: перемешать, назад, играть, вперёд, повтор.
-    fn pb_controls(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect) {
-        let cy_controls = rect.top() + CONTROLS_H / 2.0;
-
-        // Диаметры кнопок слева направо: перемешать, назад, играть, вперёд, повтор.
-        let sizes = [36.0_f32, 40.0, CONTROLS_H, 40.0, 36.0];
-        let row_w: f32 = sizes.iter().sum::<f32>() + BTN_GAP * (sizes.len() as f32 - 1.0);
-        let mut x = rect.center().x - row_w / 2.0;
-        let mut centers = [Pos2::ZERO; 5];
-        for (i, d) in sizes.iter().enumerate() {
-            centers[i] = pos2(x + d / 2.0, cy_controls);
-            x += d + BTN_GAP;
+    fn pb_controls(&mut self, ui: &mut Ui, theme: &Theme, row: [Rect; 7]) {
+        let liked = self.ctl.now.as_ref().is_some_and(|t| self.ctl.is_liked(t));
+        if player_button(ui, theme, row[0], IconButton::like(theme, liked, SIZES[0])).clicked()
+            && let Some(track) = self.ctl.now.clone()
+        {
+            crate::ui::track_menu::like_from_player(self, ui.ctx(), &track);
         }
 
         let shuffle = self.ctl.queue.shuffle();
-        if place_at(ui, centers[0], sizes[0], |ui| {
-            icon_button(ui, theme, IconButton::new(Icon::Shuffle, sizes[0], "Перемешать").active(shuffle))
-        })
-        .clicked()
-        {
+        if player_button(ui, theme, row[1], IconButton::new(Icon::Shuffle, SIZES[1], "Перемешать").active(shuffle)).clicked() {
             self.ctl.toggle_shuffle();
         }
-        if place_at(ui, centers[1], sizes[1], |ui| icon_button(ui, theme, IconButton::new(Icon::Prev, sizes[1], "Предыдущий"))).clicked()
-        {
+        if player_button(ui, theme, row[2], IconButton::new(Icon::Prev, SIZES[2], "Предыдущий")).clicked() {
             self.ctl.prev();
         }
         let (play_icon, tip) = if self.ctl.is_playing() { (Icon::Pause, "Пауза") } else { (Icon::Play, "Играть") };
-        if place_at(ui, centers[2], sizes[2], |ui| {
-            icon_button(ui, theme, IconButton::new(play_icon, sizes[2], tip).kind(ButtonKind::Filled))
-        })
-        .clicked()
-        {
+        if player_button(ui, theme, row[3], IconButton::new(play_icon, SIZES[3], tip).kind(ButtonKind::Filled)).clicked() {
             self.ctl.toggle_pause();
         }
-        if place_at(ui, centers[3], sizes[3], |ui| icon_button(ui, theme, IconButton::new(Icon::Next, sizes[3], "Следующий"))).clicked()
-        {
+        if player_button(ui, theme, row[4], IconButton::new(Icon::Next, SIZES[4], "Следующий")).clicked() {
             self.ctl.next();
         }
         let (rep_icon, rep_active, rep_tip) = match self.ctl.repeat_mode() {
@@ -202,9 +266,7 @@ impl McrateApp {
             RepeatMode::All => (Icon::Repeat, true, "Повтор: все"),
             RepeatMode::One => (Icon::RepeatOne, true, "Повтор: один трек"),
         };
-        if place_at(ui, centers[4], sizes[4], |ui| icon_button(ui, theme, IconButton::new(rep_icon, sizes[4], rep_tip).active(rep_active)))
-            .clicked()
-        {
+        if player_button(ui, theme, row[5], IconButton::new(rep_icon, SIZES[5], rep_tip).active(rep_active)).clicked() {
             self.ctl.cycle_repeat();
         }
     }
@@ -214,8 +276,12 @@ impl McrateApp {
         let p = &theme.palette;
         let dur = self.ctl.now.as_ref().map(|t| t.duration_secs as f32).unwrap_or(0.0);
         let pos = self.ctl.position().as_secs_f32().min(dur.max(0.0));
-        let frac = self.seek_drag.unwrap_or(if dur > 0.0 { pos / dur } else { 0.0 });
-        let shown = if self.seek_drag.is_some() { frac * dur } else { pos };
+        let actual = if dur > 0.0 { pos / dur } else { 0.0 };
+        let frac = self.seek_preview.fraction(actual, self.frame_time, theme.settings.reduce_motion);
+        if matches!(self.seek_preview, SeekPreview::Glide { .. }) {
+            ui.request_repaint();
+        }
+        let shown = if matches!(self.seek_preview, SeekPreview::Idle) { pos } else { frac * dur };
 
         let seek = Rect::from_min_size(pos2(rect.left(), rect.top() + CONTROLS_H + ROW_GAP), vec2(rect.width(), SEEK_H));
         let time_w = 44.0;
@@ -241,41 +307,43 @@ impl McrateApp {
         let playing = self.ctl.is_playing() && !self.ctl.is_loading();
         let state = (frac, dur > 0.0, playing);
         let out = ui.scope_builder(UiBuilder::new().max_rect(bar_rect), |ui| seek_bar(ui, theme, bar_rect.width(), state)).inner;
-        if out.response.is_pointer_button_down_on() {
+        // Не прыгать к курсору в момент нажатия: сначала отличаем щелчок от перетаскивания.
+        if out.response.dragged() {
             if let Some(v) = out.value {
-                self.seek_drag = Some(v);
+                self.seek_preview = SeekPreview::Drag(v);
             }
-        } else if out.response.has_focus() && !out.response.clicked() && !out.response.drag_stopped() {
-            // Изменение с клавиатуры применяется сразу, без имитации мышиного drag.
-            if let Some(v) = out.value {
-                self.ctl.seek_to(v * dur);
-                self.seek_drag = None;
-            }
-        }
-        // Перематываем один раз при отпускании (или при клике), а не на каждом кадре.
-        if out.response.drag_stopped() || out.response.clicked() {
-            let v = out.value.or(self.seek_drag).unwrap_or(frac);
+        } else if out.response.clicked() || out.response.drag_stopped() {
+            let to = out.value.unwrap_or(frac);
+            self.ctl.seek_to(to * dur);
+            self.seek_preview = if out.response.clicked() && !theme.settings.reduce_motion {
+                SeekPreview::Glide { from: frac, to, start: self.frame_time }
+            } else {
+                SeekPreview::Idle
+            };
+            ui.request_repaint();
+        } else if !out.response.is_pointer_button_down_on()
+            && out.response.has_focus()
+            && let Some(v) = out.value
+        {
             self.ctl.seek_to(v * dur);
-            self.seek_drag = None;
+            self.seek_preview = SeekPreview::Idle;
+        } else if !out.response.is_pointer_button_down_on() && matches!(self.seek_preview, SeekPreview::Drag(_)) {
+            self.seek_preview = SeekPreview::Idle;
         }
     }
 
     /// Стрелка «Сейчас играет»: ^ когда экран закрыт, v когда открыт; поворачивается плавно.
     /// Открытие запоминает текущий экран, закрытие возвращает на него.
-    fn pb_now_playing_toggle(&mut self, ui: &mut Ui, theme: &Theme) {
+    fn pb_now_playing_toggle(&mut self, ui: &mut Ui, theme: &Theme, shown: f32) {
         let p = &theme.palette;
         let open = self.view == View::NowPlaying;
-        let t = ui.ctx().animate_bool_with_time(Id::unique("np_toggle_arrow"), open, 0.30);
-        let e = t * t * (3.0 - 2.0 * t); // smoothstep: плавный старт и остановка
         let (base_rect, resp) = ui.allocate_exact_size(Vec2::splat(SIDE_BUTTON), Sense::click());
         let (rect, scale) = press_button(ui, resp.id, &resp, base_rect); // кружок и стрелка сжимаются вместе
-        let pressed = resp.is_pointer_button_down_on();
-        if resp.hovered() && !pressed {
-            let fill = if theme.glass_active() { theme.hover_lift(1.0) } else { with_alpha(p.on_surface, 20) };
-            ui.painter().circle_filled(rect.center(), 18.0 * scale, fill);
-        }
         ripple::state_layer(ui, theme, ui.painter(), &resp, rect, 18.0 * scale);
-        let (s, c) = (e * std::f32::consts::PI).sin_cos();
+        let secs = if theme.settings.reduce_motion { 0.0 } else { 0.16 };
+        let hover = ui.ctx().animate_bool_with_time(resp.id.with("player_hover"), resp.hovered(), secs);
+        let scale = scale * (1.0 + 0.16 * hover);
+        let (s, c) = (shown * std::f32::consts::PI).sin_cos();
         let pts: Vec<Pos2> = [vec2(-7.0, 3.5), vec2(0.0, -3.5), vec2(7.0, 3.5)]
             .iter()
             .map(|v| rect.center() + vec2(v.x * c - v.y * s, v.x * s + v.y * c) * scale)
@@ -291,15 +359,37 @@ impl McrateApp {
         }
     }
 
-    fn pb_volume(&mut self, ui: &mut Ui, theme: &Theme, slider_w: f32) {
-        let out = slider_bar(ui, theme, slider_w, self.ctl.volume.level(), true, "Громкость");
+    fn pb_volume(&mut self, ui: &mut Ui, theme: &Theme, speaker: Rect, limit: f32) {
+        let icon = if self.ctl.volume.is_muted() { Icon::VolumeMute } else { Icon::Volume };
+        let button = player_button(ui, theme, speaker, IconButton::new(icon, SIDE_BUTTON, "Громкость"));
+        if button.clicked() {
+            self.ctl.toggle_mute();
+        }
+        let width = volume_width(speaker, limit);
+        let slider = Rect::from_min_size(speaker.right_center() - vec2(0.0, 12.0), vec2(width, 24.0));
+        let id = button.id.with("volume_open");
+        let was_open = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        let open = button.hovered()
+            || button.has_focus()
+            || button.is_pointer_button_down_on()
+            || (was_open && ui.rect_contains_pointer(speaker.union(slider)));
+        let secs = if theme.settings.reduce_motion { 0.0 } else { 0.18 };
+        let held = ui.ctx().data(|d| d.get_temp::<bool>(id.with("held")).unwrap_or(false));
+        let t = ui.ctx().animate_bool_with_time(id, open || held, secs);
+        ui.ctx().data_mut(|d| d.insert_temp(id, open || held));
+        if t <= 0.0 {
+            return;
+        }
+        let out = ui
+            .scope_builder(UiBuilder::new().max_rect(slider).layout(Layout::left_to_right(Align::Center)), |ui| {
+                ui.multiply_opacity(t);
+                ui.shrink_clip_rect(slider.expand(5.0).with_max_x(slider.left() + width * t));
+                slider_bar(ui, theme, width, self.ctl.volume.level(), true, "Громкость")
+            })
+            .inner;
+        remember_volume_hold(ui, id, &out.response);
         if let Some(v) = out.value {
             self.ctl.set_volume(v);
-        }
-        let muted = self.ctl.volume.is_muted();
-        let icon = if muted { Icon::VolumeMute } else { Icon::Volume };
-        if icon_button(ui, theme, IconButton::new(icon, SIDE_BUTTON, "Громкость")).clicked() {
-            self.ctl.toggle_mute();
         }
     }
 }
@@ -310,18 +400,77 @@ mod tests {
     use crate::settings::GraphicsSettings;
 
     #[test]
+    fn click_glides_from_current_display_and_drag_stays_direct() {
+        let mut seek = SeekPreview::Glide { from: 0.1, to: 0.9, start: 1.0 };
+        assert_eq!(seek.fraction(0.9, 1.0, false), 0.1);
+        let mid = seek.fraction(0.9, 1.12, false);
+        assert!((mid - 0.5).abs() < 0.001);
+        seek = SeekPreview::Glide { from: mid, to: 0.0, start: 1.12 };
+        assert_eq!(seek.fraction(0.0, 1.12, false), mid);
+        assert_eq!(seek.fraction(0.0, 1.37, false), 0.0);
+        assert!(matches!(seek, SeekPreview::Idle));
+        assert_eq!(SeekPreview::Drag(0.8).fraction(0.0, 2.0, false), 0.8);
+        assert_eq!(SeekPreview::Glide { from: 0.0, to: 0.8, start: 1.0 }.fraction(0.8, 1.0, true), 0.8);
+    }
+
+    #[test]
+    fn track_slide_follows_queue_direction_and_ignores_restarts() {
+        let a = Track { id: "a".into(), ..Default::default() };
+        let b = Track { id: "b".into(), ..Default::default() };
+        let mut slide = TrackSlide::default();
+        slide.step(Some(&a), false, 0.0, false);
+        assert!(slide.outgoing.is_none());
+        slide.step(Some(&b), false, 1.0, false);
+        let (out, incoming) = slide.step(Some(&b), false, 1.1, false);
+        assert!(out.slide < 0.0 && incoming.slide > 0.0);
+        assert_eq!(slide.step(Some(&b), false, 1.1, false), (out, incoming));
+        slide.step(Some(&a), true, 1.2, false);
+        let (out, incoming) = slide.step(Some(&a), true, 1.3, false);
+        assert!(out.slide > 0.0 && incoming.slide < 0.0);
+        slide.step(Some(&a), true, 2.0, false);
+        assert!(slide.outgoing.is_none());
+        slide.step(Some(&b), false, 3.0, true);
+        assert!(slide.outgoing.is_none());
+    }
+
+    #[test]
+    fn revealed_volume_slider_can_store_focus_without_relocking_context() {
+        let theme = Theme::new(&GraphicsSettings::default());
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let slider = slider_bar(ui, &theme, 120.0, 0.5, true, "Громкость");
+            let id = slider.response.id;
+            remember_volume_hold(ui, id, &slider.response);
+            assert_eq!(ctx.data(|d| d.get_temp::<bool>(id.with("held"))), Some(false));
+            slider.response.request_focus();
+            remember_volume_hold(ui, id, &slider.response);
+            assert_eq!(ctx.data(|d| d.get_temp::<bool>(id.with("held"))), Some(true));
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn volume_moves_continuously_when_lyrics_button_appears() {
+        let speaker = control_row(Rect::from_min_size(Pos2::ZERO, vec2(360.0, BAR_H)))[6];
+        let mut previous = volume_width(speaker, 440.0);
+        for step in 1..=100 {
+            let width = volume_width(speaker, 440.0 - 44.0 * step as f32 / 100.0);
+            assert!((0.0..0.5).contains(&(previous - width)));
+            previous = width;
+        }
+    }
+
+    #[test]
     fn now_playing_buttons_and_volume_fit_the_right_column() {
         let gap = 10.0;
         // Минимальный плеер Liquid Glass: 640 px минус два отступа по 24 px.
         for total in [592.0, 696.0, 860.0, 864.0, 1024.0, 1920.0] {
-            let side = bar_columns(total, gap).side;
-            let right = Rect::from_min_size(pos2(total - side, 0.0), vec2(side, BAR_H));
-            let (buttons, volume, slider_w) = right_controls(right, gap, true);
-            assert!(buttons.width() >= 2.0 * SIDE_BUTTON + gap);
-            assert!(volume.width() >= SIDE_BUTTON + gap + slider_w);
-            assert!(buttons.height() >= 40.0 && volume.height() >= 40.0);
-            assert!(buttons.bottom() <= volume.top() || volume.right() < buttons.left());
-            assert!((60.0..=180.0).contains(&slider_w));
+            let cols = bar_columns(total, gap);
+            let row = control_row(Rect::from_min_size(pos2(cols.side + gap, 0.0), vec2(cols.center, BAR_H)));
+            let limit = total - 2.0 * SIDE_BUTTON - gap;
+            let width = volume_width(row[6], limit);
+            assert!(row[6].right() + width < limit);
+            assert!((54.0..=150.0).contains(&width));
         }
     }
 
@@ -332,23 +481,20 @@ mod tests {
         let theme = Theme::new(&GraphicsSettings::default());
         let ctx = egui::Context::default();
         let column = Rect::from_min_size(pos2(300.0, 40.0), vec2(640.0, BAR_H));
-        let sizes = [36.0_f32, 40.0, CONTROLS_H, 40.0, 36.0];
-        let icons = [Icon::Shuffle, Icon::Prev, Icon::Play, Icon::Next, Icon::Repeat];
+        let icons = [Icon::HeartOutline, Icon::Shuffle, Icon::Prev, Icon::Play, Icon::Next, Icon::Repeat, Icon::Volume];
         let mut found: Vec<Rect> = Vec::new();
 
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let row_w: f32 = sizes.iter().sum::<f32>() + BTN_GAP * 4.0;
-            let mut x = column.center().x - row_w / 2.0;
-            let cy = column.top() + CONTROLS_H / 2.0;
-            for (d, icon) in sizes.iter().zip(icons) {
-                let r = place_at(ui, pos2(x + d / 2.0, cy), *d, |ui| icon_button(ui, &theme, IconButton::new(icon, *d, "t")));
+            for (rect, icon) in control_row(column).into_iter().zip(icons) {
+                let r = player_button(ui, &theme, rect, IconButton::new(icon, rect.width(), "t"));
                 found.push(r.rect);
-                x += d + BTN_GAP;
             }
         });
         output.textures_delta.clear(); // egui требует явно «погасить» результат прогона
 
-        assert_eq!(found.len(), 5);
+        assert_eq!(found.len(), 7);
+        assert_eq!(found[3].center().x, column.center().x);
+        assert!(found.windows(2).all(|pair| pair[0].right() <= pair[1].left()));
         let cy0 = found[0].center().y;
         for r in &found {
             assert!((r.center().y - cy0).abs() < 0.01, "центры по вертикали разошлись: {found:?}");

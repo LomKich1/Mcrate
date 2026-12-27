@@ -52,6 +52,35 @@ pub fn save_png(image: &RgbaImage, path: &Path) -> Result<(), String> {
     image.save_with_format(path, ImageFormat::Png).map_err(|e| e.to_string())
 }
 
+/// Отсутствие файла — обычный профиль без баннера, а повреждённую картинку можно убрать или заменить.
+pub fn load_profile_banner(path: &Path, max_side: u32) -> Result<Option<RgbaImage>, String> {
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    load(path, max_side).map(Some)
+}
+
+/// Сохраняем свою копию: изменение или удаление исходного фото не должно менять шапку профиля.
+/// До успешного переименования прежний баннер остаётся на месте.
+pub fn import_profile_banner(source: &Path, dest: &Path, max_side: u32) -> Result<RgbaImage, String> {
+    let image = load(source, max_side).map_err(|e| format!("Не удалось открыть изображение баннера: {e}"))?;
+    let tmp = dest.with_extension("tmp");
+    let saved = save_png(&image, &tmp).and_then(|()| std::fs::rename(&tmp, dest).map_err(|e| e.to_string()));
+    if let Err(error) = saved {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Не удалось сохранить баннер: {error}"));
+    }
+    Ok(image)
+}
+
+/// Повторное удаление безопасно, даже если файл уже убрали вручную.
+pub fn remove_profile_banner(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Не удалось убрать баннер: {e}")),
+        _ => Ok(()),
+    }
+}
+
 /// Картинка с применёнными правками.
 pub fn render(source: &RgbaImage, adjust: &Adjust) -> RgbaImage {
     let blurred = adjust.blur > 0.0;
@@ -104,6 +133,28 @@ mod tests {
         let grey = render(&source, &Adjust { saturation: 0.0, ..PLAIN });
         let Rgba([r, g, b, _]) = *grey.get_pixel(0, 0);
         assert!(r == g && g == b);
+    }
+
+    #[test]
+    fn profile_banner_survives_restart_and_failed_replacement() {
+        let dir = std::env::temp_dir().join(format!("mcrate-banner-{}", std::process::id()));
+        let source = dir.join("source.png");
+        let dest = dir.join("profile").join("profile_banner.png");
+        save_png(&RgbaImage::from_pixel(12, 4, Rgba([10, 120, 250, 255])), &source).unwrap();
+        let first = import_profile_banner(&source, &dest, 6).unwrap();
+        assert_eq!(first.dimensions(), (6, 2));
+        let banner = RgbaImage::from_pixel(4, 2, Rgba([250, 120, 10, 255]));
+        save_png(&banner, &source).unwrap();
+        assert_eq!(import_profile_banner(&source, &dest, 6).unwrap(), banner);
+        std::fs::write(&source, "не картинка").unwrap();
+        assert!(import_profile_banner(&source, &dest, 6).is_err());
+        assert_eq!(load_profile_banner(&dest, 6).unwrap(), Some(banner));
+        assert!(!dest.with_extension("tmp").exists());
+        remove_profile_banner(&dest).unwrap();
+        remove_profile_banner(&dest).unwrap();
+        assert_eq!(load_profile_banner(&dest, 6).unwrap(), None);
+        assert!(source.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

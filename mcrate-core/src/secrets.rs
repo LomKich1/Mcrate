@@ -52,6 +52,7 @@ impl TokenStore {
     fn key_name(kind: ProviderKind) -> &'static str {
         match kind {
             // match = «выбери ветку по значению», как switch в C++
+            ProviderKind::Deezer => "deezer-token",
             ProviderKind::Yandex => "yandex-token",
             ProviderKind::Vk => "vk-token",
             ProviderKind::SoundCloud => "soundcloud-token",
