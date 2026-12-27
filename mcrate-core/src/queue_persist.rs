@@ -1,9 +1,7 @@
 //! Перевод очереди между видом движка (`QueueSnapshot<Track>`) и видом для файла (`SavedQueue` из `mcrate-core`).
-//! Режим повтора в файле это число: `RepeatMode` живёт здесь, а `mcrate-core` от этого крейта не зависит.
+//! Числовые коды режима повтора сохраняют совместимость файлов между платформами.
 
-use mcrate_core::{SavedQueue, Track};
-
-use crate::{QueueSnapshot, RepeatMode};
+use crate::{QueueSnapshot, RepeatMode, SavedQueue, Track};
 
 fn repeat_code(mode: RepeatMode) -> u8 {
     match mode {
@@ -23,12 +21,12 @@ fn repeat_from_code(code: u8) -> RepeatMode {
 }
 
 /// Очередь движка в вид для записи на диск.
-pub(crate) fn to_saved(snap: QueueSnapshot<Track>) -> SavedQueue {
+pub fn to_saved(snap: QueueSnapshot<Track>) -> SavedQueue {
     SavedQueue { tracks: snap.items, order: snap.order, pos: snap.pos, repeat: repeat_code(snap.repeat), shuffle: snap.shuffle }
 }
 
 /// Прочитанную с диска очередь в вид для движка.
-pub(crate) fn from_saved(saved: SavedQueue) -> QueueSnapshot<Track> {
+pub fn from_saved(saved: SavedQueue) -> QueueSnapshot<Track> {
     QueueSnapshot { items: saved.tracks, order: saved.order, pos: saved.pos, repeat: repeat_from_code(saved.repeat), shuffle: saved.shuffle }
 }
 

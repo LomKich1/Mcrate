@@ -1,7 +1,7 @@
 //! mcrate-audio: воспроизведение звука. Обёртка над rodio,
 //! чтобы остальной проект не зависел от деталей библиотеки.
 
-pub mod queue;
+pub use mcrate_core::queue;
 pub use queue::{PlayQueue, QueueSnapshot, RepeatMode}; // чтобы писать mcrate_audio::PlayQueue
 pub mod engine;
 pub use engine::{PlaybackEngine, PlaybackEvent, PlaybackState};
@@ -11,7 +11,7 @@ mod gain; // усиление нормализации на уровне ист�
 mod growing_file; // чтение файла, который ещё докачивается (внутренний)
 mod loudness; // измерение громкости трека по EBU R128 (внутренний)
 mod normalize;
-mod queue_persist; // очередь движка <-> вид для файла (внутренний) // нормализация громкости: настройки, усиление, плавная смена
+use mcrate_core::queue_persist;
 pub use normalize::{DEFAULT_TARGET_LUFS, PlaybackSettings};
 mod stitch; // бесшовный стык: учёт треков, дописанных в очередь деки (внутренний)
 mod stream_cache; // кэш скачанных онлайн-треков (внутренний, наружу не торчит)

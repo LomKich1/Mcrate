@@ -41,7 +41,7 @@ pub struct PlayQueue<T> {
     repeat: RepeatMode,
     shuffle: bool,
     /// Направление последнего перехода, независимо от переходов через конец очереди.
-    pub(crate) moved_back: bool,
+    moved_back: bool,
     rng_state: u64, // состояние генератора случайных чисел
     revision: u64,  // растёт при любом изменении очереди: по нему движок понимает, что пора сохранить
 }
@@ -159,6 +159,10 @@ impl<T> PlayQueue<T> {
 
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+    /// Направление последнего перехода для анимации смены трека.
+    pub fn moved_back(&self) -> bool {
+        self.moved_back
     }
     pub fn index(&self) -> usize {
         self.pos

@@ -21,6 +21,8 @@ pub mod playlists_sync; // получение плейлистов аккаун�
 pub mod tags; // теги треков и профиль вкуса
 pub mod sync_schedule; // когда повторять сверки с аккаунтами
 pub mod profile; // никнейм и дата создания профиля владельца
+pub mod queue;
+pub mod queue_persist;
 pub mod queue_store; // очередь воспроизведения на диске
 pub mod quick_pick; // подборка «Быстрый выбор» по истории, лайкам и подпискам
 pub mod reset; // полный сброс: стирание всех локальных данных приложения
@@ -39,6 +41,7 @@ pub use likes_sync::{LikesPushOutcome, LikesSyncPlan};
 pub use meta::{PageInfo, AlbumKind, AlbumRef, ArtistDetails, ArtistInfo, ArtistLink, ArtistRef, PlaylistInfo};
 pub use playlists::{Playlist, Playlists, PlaylistsSyncReport, RemoteLink, RemotePlaylist};
 pub use profile::{NICKNAME_MAX_CHARS, Profile};
+pub use queue::{PlayQueue, QueueSnapshot, RepeatMode};
 pub use queue_store::{QueueStore, SavedQueue};
 pub use quick_pick::quick_pick;
 pub use subscriptions::{PushOutcome, Scope, Subscription, Subscriptions, SyncPlan};
