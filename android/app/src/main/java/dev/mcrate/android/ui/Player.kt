@@ -28,6 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.VectorPath
 import dev.mcrate.glass.Glass
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -247,7 +250,7 @@ private fun PlayerControls(music: Music, player: Player, skip: TrackSkip, lyrics
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
             PlainAction(if (state.shuffle) "Отключить перемешивание" else "Перемешать", { player.shuffleModeEnabled = !state.shuffle },
                 enabled = player.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE)) {
-                Icon(Icons.Rounded.Shuffle, null, tint = if (state.shuffle) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                PlaybackModeIcon(Icons.Rounded.Shuffle, state.shuffle)
             }
             SkipButton(false, state.previous, skip::previous)
             PlayButton(player, state, large = true)
@@ -260,6 +263,21 @@ private fun PlayerControls(music: Music, player: Player, skip: TrackSkip, lyrics
 @Composable
 private fun NextButton(player: Player, state: Playback) {
     SkipButton(true, state.next) { player.seekToNextMediaItem() }
+}
+
+/// Обводка утолщает линии активного режима, не меняя размер и положение кнопки.
+@Composable
+private fun PlaybackModeIcon(icon: ImageVector, active: Boolean) {
+    val image = if (!active) icon else remember(icon) {
+        val builder = ImageVector.Builder(icon.name + "Bold", icon.defaultWidth, icon.defaultHeight,
+            icon.viewportWidth, icon.viewportHeight)
+        for (node in icon.root) {
+            if (node is VectorPath) builder.addPath(node.pathData, pathFillType = node.pathFillType,
+                fill = node.fill, stroke = node.fill, strokeLineWidth = .9f, strokeLineJoin = StrokeJoin.Round)
+        }
+        builder.build()
+    }
+    Icon(image, null, tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current)
 }
 
 @Composable
@@ -276,8 +294,8 @@ private fun RepeatButton(player: Player, mode: Int) {
             else -> Player.REPEAT_MODE_OFF
         }
     }, enabled = player.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE)) {
-        Icon(if (mode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, null,
-            tint = if (mode == Player.REPEAT_MODE_OFF) LocalContentColor.current else MaterialTheme.colorScheme.primary)
+        PlaybackModeIcon(if (mode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+            mode != Player.REPEAT_MODE_OFF)
     }
 }
 

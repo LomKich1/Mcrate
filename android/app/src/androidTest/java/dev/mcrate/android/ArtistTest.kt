@@ -104,6 +104,39 @@ class ArtistTest {
     }
 
     @Test
+    fun activePlaybackModesHaveThickerIcons() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val player = runOnUiThread { ExoPlayer.Builder(activity).build() }
+        val app = activity.application as McrateApplication
+        try {
+            runOnUiThread {
+                activity.setContent {
+                    val music = Music(app, LibraryState(), rememberPlayback(player), songs.first(), emptySet())
+                    PlayerOverlay(rememberPlayerMotion(true) {}, music, player) {}
+                }
+            }
+            fun ink(label: String): Int {
+                val pixels = onNodeWithContentDescription(label).captureToImage().toPixelMap()
+                val background = pixels[0, 0]
+                return (0 until pixels.width).sumOf { x ->
+                    (0 until pixels.height).count { y -> pixels[x, y] != background }
+                }
+            }
+            val shuffle = ink("Перемешать")
+            onNodeWithContentDescription("Перемешать").performClick()
+            check(ink("Отключить перемешивание") > shuffle * 1.15)
+            val repeat = ink("Повтор выключен")
+            onNodeWithContentDescription("Повтор выключен").performClick()
+            check(ink("Повтор очереди") > repeat * 1.15)
+            onNodeWithContentDescription("Повтор очереди").performClick()
+            check(ink("Повтор трека") > repeat * 1.15)
+            onNodeWithContentDescription("Повтор трека").performClick()
+            check(ink("Повтор выключен") == repeat)
+        } finally { runOnUiThread { activity.setContent {}; player.release() } }
+        Unit
+    }
+
+    @Test
     fun artworkSwipesAndButtonsNavigateTheSameQueue() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val app = activity.application as McrateApplication
