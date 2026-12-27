@@ -88,6 +88,7 @@ internal fun CollectionPage(
             })
             var create by remember { mutableStateOf(false) }
             if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
+            val likes = if (category == CollectionKind.Likes) rememberLikeMotion(data.likes) else null
             RefreshableList(padding, waiting, refresh, list) {
                 if (category == CollectionKind.Local) item { LocalImport(music.app, actions.add) }
                 if (category == CollectionKind.Lists) item {
@@ -110,11 +111,14 @@ internal fun CollectionPage(
                         }
                     }
                 } else {
-                    val songs = category.songs(data)
+                    val queue = category.songs(data)
+                    // При снятии последнего лайка не сдвигаем карточку до снимка.
+                    val songs = if (queue.isEmpty() && likes != null && likes.dust == null) likes.rows else queue
                     if (songs.isNotEmpty()) item { SharePlaylist(music.app, category.title, songs) }
-                    trackList(music, songs, category.name)
+                    trackList(music, queue, category.name, likes = likes)
                 }
             }
+            likes?.dust?.let { LikeParticles(it) }
         }
     }
 }

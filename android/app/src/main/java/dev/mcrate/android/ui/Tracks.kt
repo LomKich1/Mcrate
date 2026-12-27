@@ -80,19 +80,30 @@ internal fun timestamp(ms: Long): String {
 
 /// Единый список для поиска, главной и всех видов коллекции. История может повторять mediaId.
 internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String, playlist: ULong? = null, limit: Int = tracks.size,
-    onSelect: ((Song) -> Unit)? = null) {
+    onSelect: ((Song) -> Unit)? = null, likes: LikeMotion? = null) {
     // Превью ограничивает только строки, при запуске в очередь попадает вся секция.
-    val rows = if (limit < tracks.size) tracks.take(limit) else tracks
-    itemsIndexed(rows, key = { index, song -> "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
+    val rows = likes?.rows ?: if (limit < tracks.size) tracks.take(limit) else tracks
+    itemsIndexed(rows, key = { index, song -> if (likes != null) "$section:${song.id}" else "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
         val colors = MaterialTheme.colorScheme
         val current = song.id == music.playback.item?.mediaId
         val source = remember { MutableInteractionSource() }
         val progress = pressProgress(source)
         val inner = androidx.compose.ui.unit.lerp(4.dp, Metrics.gutter, progress.value.coerceIn(0f, 1f))
-        val top = if (index == 0) Metrics.gutter else inner
-        val bottom = if (index == rows.lastIndex) Metrics.gutter else inner
-        Card(onClick = { onSelect?.invoke(song); music.app.playList(tracks, index) }, interactionSource = source,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp).squish(progress),
+        val edges = if (likes?.leaving != null && likes.dust != null) tracks else rows
+        @Composable fun corner(outer: Boolean): Dp {
+            if (likes == null) return if (outer) Metrics.gutter else inner
+            val radius by animateFloatAsState(if (outer) 1f else 0f,
+                if (likes.leaving != null) tween(300) else tween(420, easing = likeRevealEasing), label = "Угол любимых")
+            return androidx.compose.ui.unit.lerp(inner, Metrics.gutter, radius)
+        }
+        val top = corner(if (likes == null) index == 0 else song.id == edges.firstOrNull()?.id)
+        val bottom = corner(if (likes == null) index == rows.lastIndex else song.id == edges.lastOrNull()?.id)
+        val motion = likes?.rowModifier(song.id) ?: Modifier
+        Card(onClick = {
+            val target = if (likes == null) index else tracks.indexOfFirst { it.id == song.id }
+            if (target >= 0) { onSelect?.invoke(song); music.app.playList(tracks, target) }
+        }, interactionSource = source,
+            modifier = motion.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp).squish(progress),
             shape = RoundedCornerShape(top, top, bottom, bottom),
             colors = CardDefaults.cardColors(containerColor = if (current) colors.primaryContainer else colors.surfaceContainer)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
