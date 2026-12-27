@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mcrate_core::queue_persist::{from_saved, to_saved};
-use mcrate_core::{History, Likes, PlayQueue, ProviderKind, QueueStore, Track};
+use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, Downloads, History, Likes, PlayQueue, Playlists, ProviderKind, QueueStore, Track};
 use online::{SongInfo, key};
 
 mod lyrics;
@@ -27,6 +27,17 @@ pub struct CollectionState {
     pub likes: Vec<SongInfo>,
     pub history: Vec<SongInfo>,
     pub mixes: Vec<shelves::Shelf>,
+    pub playlists: Vec<UserPlaylist>,
+    pub downloads: Vec<SongInfo>,
+    pub albums: Vec<shelves::Shelf>,
+    pub artists: Vec<shelves::Shelf>,
+}
+
+#[derive(uniffi::Record)]
+pub struct UserPlaylist {
+    pub id: u64,
+    pub name: String,
+    pub songs: Vec<SongInfo>,
 }
 
 struct Library {
@@ -34,6 +45,8 @@ struct Library {
     documents: PlayQueue<Track>,
     likes: Likes,
     history: History,
+    playlists: Playlists,
+    downloads: Downloads,
 }
 
 /// Media3 получает проекцию порядка Rust, включая совпадающие названия из разных сервисов.
@@ -55,6 +68,13 @@ fn track(info: SongInfo) -> Option<Track> {
         id: id.into(),
         provider,
         title: info.title,
+        album: info.album.filter(|t| !t.trim().is_empty()).map(|title| AlbumRef {
+            provider,
+            title,
+            id: String::new(),
+            kind: AlbumKind::Album,
+        }),
+        artist_refs: info.artist_id.map(|id| ArtistRef::new(&info.artist, provider, Some(id))).into_iter().collect(),
         artists: (!info.artist.is_empty()).then_some(info.artist).into_iter().collect(),
         duration_secs: (info.duration_ms / 1000).clamp(0, u32::MAX as i64) as u32,
         cover_url,
@@ -101,7 +121,9 @@ impl MusicLibrary {
         }
         let old = queue.snapshot().items.into_iter().filter(|t| t.provider == ProviderKind::Local);
         extend_queue(&mut documents, old, &files);
-        Arc::new(Self { state: Mutex::new(Library { queue, documents, likes, history }), store, documents: files })
+        let playlists = Playlists::open(Some(dir.join("playlists.txt")));
+        let downloads = Downloads::open(Some(dir.join("downloads.txt")));
+        Arc::new(Self { state: Mutex::new(Library { queue, documents, likes, history, playlists, downloads }), store, documents: files })
     }
 
     pub fn playlist(&self) -> PlaylistState {
@@ -117,7 +139,45 @@ impl MusicLibrary {
         let likes = state.likes.items().iter().map(SongInfo::from).collect();
         let history = state.history.items().iter().map(SongInfo::from).collect();
         let mixes = shelves::build(&state, &documents);
-        CollectionState { local, likes, history, mixes }
+        let playlists = state
+            .playlists
+            .list()
+            .iter()
+            .map(|p| UserPlaylist { id: p.id, name: p.name.clone(), songs: p.tracks.iter().map(SongInfo::from).collect() })
+            .collect();
+        let downloads = state.downloads.items().iter().map(SongInfo::from).collect();
+        let (albums, artists) = shelves::grouped(&state, &documents);
+        CollectionState { local, likes, history, mixes, playlists, downloads, albums, artists }
+    }
+
+    pub fn create_playlist(&self, name: String, song: Option<SongInfo>) -> bool {
+        let tracks: Vec<_> = song.and_then(track).into_iter().collect();
+        self.lock().playlists.create_with(&name, &tracks).is_some()
+    }
+
+    pub fn change_playlist(&self, id: u64, song: SongInfo, add: bool) -> bool {
+        let Some(item) = track(song) else { return false };
+        let mut state = self.lock();
+        if add { state.playlists.add_track(id, &item) } else { state.playlists.remove_track(id, item.provider, &item.id) }
+    }
+
+    pub fn rename_playlist(&self, id: u64, name: String) -> bool {
+        self.lock().playlists.rename(id, &name)
+    }
+
+    pub fn delete_playlist(&self, id: u64) -> bool {
+        self.lock().playlists.delete(id)
+    }
+
+    pub fn set_downloaded(&self, song: SongInfo, saved: bool) {
+        if let Some(item) = track(song) {
+            let mut state = self.lock();
+            if saved {
+                state.downloads.add(&item);
+            } else {
+                state.downloads.remove(item.provider, &item.id);
+            }
+        }
     }
 
     pub fn append(&self, tracks: Vec<SongInfo>) {
@@ -180,8 +240,36 @@ mod tests {
 
     fn song(id: &str) -> SongInfo {
         SongInfo {
-            id: id.into(), title: "Один\tзаголовок".into(), artist: "Исполнитель".into(), cover: None, duration_ms: 123000
+            id: id.into(),
+            title: "Один\tзаголовок".into(),
+            artist: "Исполнитель".into(),
+            cover: None,
+            duration_ms: 123000,
+            album: None,
+            artist_id: None,
         }
+    }
+
+    #[test]
+    fn playlist_and_album_survive_restart_and_remove_without_touching_downloads() {
+        let dir = std::env::temp_dir().join(format!("mcrate-groups-{}", std::process::id()));
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let mut item = song("soundcloud:1234");
+        item.album = Some("Альбом".into());
+        item.artist_id = Some("321".into());
+        let library = open();
+        assert!(library.create_playlist("Мой плейлист".into(), Some(item.clone())));
+        library.set_downloaded(item.clone(), true);
+        let fresh = open();
+        let data = fresh.collection();
+        assert_eq!(data.albums[0].tracks, vec![item.clone()]);
+        assert_eq!(data.artists[0].tracks.len(), 1);
+        let id = data.playlists[0].id;
+        assert!(fresh.rename_playlist(id, "Микс".into()));
+        assert!(fresh.change_playlist(id, item.clone(), false));
+        assert!(fresh.delete_playlist(id));
+        assert_eq!(open().collection().downloads, vec![item]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

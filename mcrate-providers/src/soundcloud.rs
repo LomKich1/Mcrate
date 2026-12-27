@@ -434,6 +434,31 @@ impl SoundCloudProvider {
         Ok(parse_item(&json).map(|(_, cached)| CachedTrack { anonymous, ..cached }))
     }
 
+    /// Продолжаем по числу сырых записей, а не воспроизводимых: фильтр может пропустить часть страницы.
+    pub async fn search_page(&self, query: &str, offset: u32) -> ProviderResult<(Vec<Track>, Option<String>)> {
+        let offset_string = offset.to_string();
+        let (items, next) = self.get_page(&self.api("/search/tracks"), &[("q", query), ("limit", "30"), ("offset", &offset_string), ("linked_partitioning", "1")]).await?;
+        let cursor = if !items.is_empty() && (next.is_some() || items.len() >= 30) {
+            offset.checked_add(items.len() as u32).map(|n| n.to_string())
+        } else { None };
+        Ok((self.collect_tracks(&items), cursor))
+    }
+
+    /// Только оригинал, для которого автор разрешил скачивание, не адрес потока воспроизведения.
+    pub async fn downloadable_file(&self, id: &str) -> ProviderResult<String> {
+        let id = numeric_id(id)?;
+        let track = self.get_json(&self.api(&format!("/tracks/{id}")), &[]).await?;
+        if !may_download(&track) { return Err(ProviderError::Unsupported); }
+        let reply = self.get_json(&self.api(&format!("/tracks/{id}/download")), &[]).await?;
+        let url = reply["redirectUri"].as_str().ok_or(ProviderError::Unsupported)?;
+        let url = Url::parse(url).map_err(|_| ProviderError::Unsupported)?;
+        let host = url.host_str().unwrap_or_default();
+        if url.scheme() != "https" || !(host.ends_with(".sndcdn.com") || host.ends_with(".soundcloud.com")) {
+            return Err(ProviderError::Unsupported);
+        }
+        Ok(url.into())
+    }
+
     /// После перезапуска у клиента есть только id из очереди. Не сохраняем временные ссылки на диск.
     pub async fn restore_stream_info(&self, track_id: &str) -> ProviderResult<()> {
         if self.cache.lock().unwrap().get(track_id).is_none() {
@@ -855,6 +880,20 @@ fn liked_track_values(items: &[Value]) -> Vec<Value> {
 }
 
 /// Идентификатор SoundCloud это число; всё остальное в адрес не подставляем (чтобы из id нельзя было сделать другой путь).
+fn may_download(track: &Value) -> bool {
+    track["downloadable"] == true && track["has_downloads_left"] == true && track["policy"] == "ALLOW"
+}
+
+#[test]
+fn a_playable_stream_is_not_a_download_grant() {
+    let mut track = serde_json::json!({"policy":"ALLOW", "downloadable":true});
+    assert!(!may_download(&track));
+    track["has_downloads_left"] = true.into();
+    assert!(may_download(&track));
+    track["policy"] = "BLOCK".into();
+    assert!(!may_download(&track));
+}
+
 fn numeric_id(id: &str) -> ProviderResult<&str> {
     if !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit()) {
         Ok(id)

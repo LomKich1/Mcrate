@@ -38,6 +38,14 @@ pub struct SongInfo {
     pub artist: String,
     pub cover: Option<String>,
     pub duration_ms: i64,
+    pub album: Option<String>,
+    pub artist_id: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SearchPageResult {
+    pub tracks: Vec<SongInfo>,
+    pub next: Option<String>,
 }
 
 impl From<&Track> for SongInfo {
@@ -49,6 +57,8 @@ impl From<&Track> for SongInfo {
             artist: track.artists.join(", "),
             cover,
             duration_ms: i64::from(track.duration_secs) * 1000,
+            album: track.album.as_ref().map(|a| a.title.clone()),
+            artist_id: track.artist_refs.first().and_then(|a| a.id.clone()),
         }
     }
 }
@@ -145,6 +155,44 @@ impl OnlineCatalog {
         Ok(tracks.iter().map(SongInfo::from).collect())
     }
 
+    pub fn search_page(&self, source: String, query: String, cursor: Option<String>) -> Result<SearchPageResult, CatalogError> {
+        if query.trim().is_empty() {
+            return Ok(SearchPageResult { tracks: vec![], next: None });
+        }
+        let (songs, next) = match source.as_str() {
+            "soundcloud" => {
+                let offset = cursor.as_deref().unwrap_or("0").parse().map_err(|_| CatalogError::Unavailable)?;
+                self.runtime.block_on(self.soundcloud.search_page(query.trim(), offset))?
+            }
+            "youtube-music" => self.runtime.block_on(self.youtube.search_page(query.trim(), cursor.as_deref()))?,
+            _ => return Err(CatalogError::Unavailable),
+        };
+        Ok(SearchPageResult {
+            tracks: songs.iter().map(SongInfo::from).collect(),
+            next: next.filter(|n| !n.is_empty() && Some(n) != cursor.as_ref()),
+        })
+    }
+
+    pub fn artist_tracks(&self, id: String) -> Result<Vec<SongInfo>, CatalogError> {
+        let songs = self.runtime.block_on(self.soundcloud.artist_top_tracks(&id))?;
+        Ok(songs.iter().map(SongInfo::from).collect())
+    }
+
+    /// В метаданные не попадают ни подпись ссылки, ни промежуточное имя файла.
+    pub fn download_original(&self, media_id: String, destination: String) -> Result<(), CatalogError> {
+        let (provider, id) = key(&media_id)?;
+        if provider != ProviderKind::SoundCloud {
+            return Err(CatalogError::Unavailable);
+        }
+        self.runtime.block_on(async {
+            let url = self.soundcloud.downloadable_file(id).await?;
+            let downloader = mcrate_net::StreamDownloader::new()?;
+            let progress = mcrate_net::DownloadProgress::new();
+            downloader.download_progressive(&StreamSource::DirectUrl(url), std::path::Path::new(&destination), &progress).await?;
+            Ok(())
+        })
+    }
+
     pub fn resolve(&self, id: String) -> Result<AudioLocation, CatalogError> {
         let (kind, id) = key(&id)?;
         let provider = self.provider(kind)?;
@@ -164,8 +212,15 @@ mod tests {
 
     #[test]
     fn suggestions_prioritise_prefix_and_exclude_repetitions() {
-        let song =
-            SongInfo { id: "soundcloud:1".into(), title: "Волна".into(), artist: "Радио".into(), cover: None, duration_ms: 0 };
+        let song = SongInfo {
+            id: "soundcloud:1".into(),
+            title: "Волна".into(),
+            artist: "Радио".into(),
+            cover: None,
+            duration_ms: 0,
+            album: None,
+            artist_id: None,
+        };
         assert_eq!(suggestions(" вол ".into(), vec![song.clone(), song.clone()]), ["Волна", "Радио"]);
         assert_eq!(suggestions("ВОЛНА".into(), vec![song]), ["Радио"]);
     }
