@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 
@@ -76,12 +77,14 @@ internal fun BrowseStack(
                 }
             }
         }) {
-            PageEdge(top)
-            Box(Modifier.fillMaxWidth().height(top)
+            // Сдвигаем только шапку и край размытия, оставляя поле поиска на месте.
+            val lift = with(LocalDensity.current) { 3.toDp() }
+            PageEdge(top - lift)
+            Box(Modifier.fillMaxWidth().offset(y = -lift).height(top)
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                 contentAlignment = Alignment.Center) {
-                Box(Modifier.widthIn(max = Metrics.pageWidth)) { PageHeader(title, actions, brand, back) }
+                Box(Modifier.widthIn(max = Metrics.pageWidth)) { PageHeader(title, actions, back) }
             }
             dock(route == null)
         }

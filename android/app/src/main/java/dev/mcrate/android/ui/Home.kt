@@ -1,14 +1,11 @@
 package dev.mcrate.android
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Settings
@@ -22,7 +19,6 @@ import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -106,14 +102,9 @@ private fun SoundWave(modifier: Modifier) {
 }
 
 @Composable
-internal fun PageHeader(title: String, actions: PageActions, brand: Boolean = false, back: (() -> Unit)? = null) {
+internal fun PageHeader(title: String, actions: PageActions, back: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().padding(start = Metrics.gutter, end = Metrics.gap, top = Metrics.gap, bottom = Metrics.gap),
         verticalAlignment = Alignment.CenterVertically) {
-        if (brand) {
-            Image(painterResource(R.drawable.ic_mcrate), null, Modifier.size(38.dp)
-                .background(MaterialTheme.colorScheme.primary, CircleShape).padding(2.dp))
-            Spacer(Modifier.width(Metrics.gap))
-        }
         if (back != null) PlainAction("Назад", back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontSize = 26.sp,
             fontWeight = FontWeight.Bold, overflow = TextOverflow.Ellipsis, maxLines = 1)
