@@ -94,7 +94,7 @@ fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
 pub struct OnlineCatalog {
     pub(super) runtime: Runtime,
     pub(super) lyrics: mcrate_lyrics::LyricsEngine,
-    soundcloud: SoundCloudProvider,
+    pub(super) soundcloud: SoundCloudProvider,
     youtube: YoutubeMusicProvider,
 }
 

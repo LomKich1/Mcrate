@@ -7,7 +7,6 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -57,8 +56,7 @@ internal fun AccountOptions() {
         }
     }
     SettingsGroup("YouTube", *rows.toTypedArray())
-    SettingsGroup("SoundCloud", Setting(Icons.Rounded.Cloud, "Вход недоступен",
-        "Нужно зарегистрировать Mcrate в SoundCloud и настроить сервер для безопасного обмена кода на токен."))
+    SoundCloudOptions((context as McrateApplication).soundCloud)
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false }, title = { Text("Отозвать доступ Mcrate?") },
         text = { Text("Google отменит все разрешения Mcrate для этого аккаунта. При следующем подключении потребуется новое согласие.") },

@@ -49,6 +49,7 @@ internal fun CollectionPage(
     val data = music.library
     val timeline by music.app.playlists.collectAsState()
     val queue = timeline?.songs.orEmpty()
+    val cloud by music.app.soundCloud.state.collectAsState()
     when {
         category == null -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
             item {
@@ -59,6 +60,7 @@ internal fun CollectionPage(
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     SettingsGroup("Медиатека", *rows.take(4).toTypedArray())
                     SettingsGroup("Моя музыка", *rows.drop(4).toTypedArray())
+                    cloud.profile?.let { CloudSections(it, actions.open) }
                 }
             }
         }

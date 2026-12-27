@@ -349,7 +349,10 @@ impl SoundCloudProvider {
 
             let mut request = self.client.request(method.clone(), url.clone());
             if let Some(token) = token.filter(|_| self.is_trusted_host(&url)) {
-                request = request.header("Authorization", format!("OAuth {token}"));
+                let mut header = reqwest::header::HeaderValue::from_str(&format!("OAuth {token}"))
+                    .map_err(|_| ProviderError::NotAuthorized)?;
+                header.set_sensitive(true);
+                request = request.header(reqwest::header::AUTHORIZATION, header);
             }
             if let Some(agent) = user_agent {
                 request = request.header(reqwest::header::USER_AGENT, agent);
@@ -383,8 +386,11 @@ impl SoundCloudProvider {
     /// Токен можно отправлять только самому SoundCloud (и тестовому серверу, если адрес API подменён).
     fn is_trusted_host(&self, url: &Url) -> bool {
         let host = url.host_str().unwrap_or("");
-        let own = Url::parse(&self.api_base).ok().and_then(|u| u.host_str().map(str::to_owned));
-        host == "soundcloud.com" || host.ends_with(".soundcloud.com") || own.as_deref() == Some(host)
+        #[cfg(test)]
+        if self.api_base != API_BASE && Url::parse(&self.api_base).is_ok_and(|base| base.origin() == url.origin()) {
+            return true;
+        }
+        url.scheme() == "https" && (host == "soundcloud.com" || host.ends_with(".soundcloud.com"))
     }
 
     fn api(&self, path: &str) -> String {
@@ -1737,6 +1743,15 @@ mod tests {
         assert!(second.contains(&format!("client_id={}", "a".repeat(32))));
         // Треки из каталога можно воспроизводить: данные о потоках запомнены.
         assert!(p.cache.lock().unwrap().get("3").is_some());
+    }
+
+    #[test]
+    fn account_headers_require_https_on_soundcloud() {
+        let provider = SoundCloudProvider::new().unwrap();
+        let trusted = |s| provider.is_trusted_host(&Url::parse(s).unwrap());
+        assert!(trusted("https://api-v2.soundcloud.com/me"));
+        assert!(!trusted("http://api-v2.soundcloud.com/me"));
+        assert!(!trusted("https://soundcloud.com.example.org/me"));
     }
 
     #[tokio::test]

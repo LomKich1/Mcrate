@@ -29,6 +29,18 @@ class McrateApplication : Application() {
     private val searches = Dispatchers.IO.limitedParallelism(2)
     private val updates = MutableStateFlow<QueueUpdate?>(null)
     private val collection = MutableStateFlow(LibraryState())
+    internal val soundCloud by lazy { SoundCloudSession(scope, TokenStore(this)) { catalog } }
+
+    override fun onCreate() {
+        super.onCreate()
+        soundCloud.restore()
+    }
+
+    internal suspend fun cloudLikes() = withContext(Dispatchers.IO) { catalog.soundcloudLikes().map { it.song() } }
+    internal suspend fun cloudLists() = withContext(Dispatchers.IO) { catalog.soundcloudLists() }
+    internal suspend fun cloudFollowing() = withContext(Dispatchers.IO) { catalog.soundcloudFollowing() }
+    internal suspend fun cloudPlaylist(id: String) = withContext(Dispatchers.IO) { catalog.soundcloudPlaylist(id).map { it.song() } }
+
     internal val searchCoordinator by lazy { SearchCoordinator(scope, { catalog }, searches) }
     internal val offline by lazy { OfflineTracks(this, scope, { catalog }) { song, saved ->
         withContext(io) { store.setDownloaded(song.info(), saved); refreshCollection() }

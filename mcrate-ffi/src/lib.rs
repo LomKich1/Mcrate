@@ -9,6 +9,7 @@ use mcrate_core::queue_persist::{from_saved, to_saved};
 use mcrate_core::{AlbumKind, AlbumRef, ArtistRef, Downloads, History, Likes, PlayQueue, Playlists, ProviderKind, QueueStore, Track};
 use online::{SongInfo, key};
 
+mod account;
 mod lyrics;
 mod online;
 mod shelves;

@@ -51,6 +51,7 @@ internal fun BrowseStack(
                             null -> root(actions, padding)
                             is Destination.Category -> CollectionPage(music, rememberLazyListState(), padding, actions, route.kind)
                             is Detail -> DetailPage(music, route, padding)
+                            is CloudPage -> CloudLibrary(music, route, padding, actions.open, back)
                             else -> DiscoveryPage(music, route, padding)
                         }
                     }
