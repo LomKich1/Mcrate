@@ -75,17 +75,15 @@ internal fun HomePage(music: Music, list: LazyListState, padding: PaddingValues,
 
 @Composable
 private fun FeedSection(title: String, playing: Boolean = false, content: @Composable () -> Unit) {
-    FeedEntry {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(top = Metrics.gutter, bottom = Metrics.gap),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                if (playing && LocalAppearance.current.wave && !LocalReduceMotion.current) {
-                    SoundWave(Modifier.padding(start = Metrics.gap).weight(1f).height(28.dp))
-                }
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(top = Metrics.gutter, bottom = Metrics.gap),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (playing && LocalAppearance.current.wave && !LocalReduceMotion.current) {
+                SoundWave(Modifier.padding(start = Metrics.gap).weight(1f).height(28.dp))
             }
-            content()
         }
+        content()
     }
 }
 

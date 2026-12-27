@@ -2,10 +2,16 @@ package dev.mcrate.android
 
 import android.app.Application
 import android.net.Uri
+import android.content.Intent
+import android.provider.DocumentsContract
 import java.time.LocalDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import uniffi.mcrate_ffi.MusicLibrary
 import uniffi.mcrate_ffi.OnlineCatalog
 import uniffi.mcrate_ffi.SongInfo
@@ -16,6 +22,7 @@ internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
     val picks: List<Mix> = emptyList(), val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
     val downloaded: List<Song> = emptyList(),
+    val cloud: CloudCollection = CloudCollection(), val cloudIds: Set<String> = emptySet(), val localIds: Set<String> = emptySet(),
 )
 
 internal data class QueueUpdate(val songs: List<Song>, val index: Int, val request: Long)
@@ -36,8 +43,6 @@ class McrateApplication : Application() {
         soundCloud.restore()
     }
 
-    internal suspend fun cloudLikes() = withContext(Dispatchers.IO) { catalog.soundcloudLikes().map { it.song() } }
-    internal suspend fun cloudLists() = withContext(Dispatchers.IO) { catalog.soundcloudLists() }
     internal suspend fun cloudFollowing() = withContext(Dispatchers.IO) { catalog.soundcloudFollowing() }
     internal suspend fun cloudPlaylist(id: String) = withContext(Dispatchers.IO) { catalog.soundcloudPlaylist(id).map { it.song() } }
 
@@ -49,7 +54,10 @@ class McrateApplication : Application() {
     private val notice = MutableStateFlow<String?>(null)
     private var request = 0L
     internal val playlists = updates.asStateFlow()
-    internal val library = collection.asStateFlow()
+    internal val library by lazy {
+        combine(collection, soundCloud.collection) { local, cloud -> local.withAccount(cloud) }
+            .flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, collection.value)
+    }
     internal val search get() = searchCoordinator.state
     internal val message = notice.asStateFlow()
     internal fun clearMessage() { notice.value = null }
@@ -141,16 +149,53 @@ class McrateApplication : Application() {
         }
     }
 
-    internal suspend fun importDocuments(uris: List<Uri>): Int {
-        val tracks = withContext(Dispatchers.IO) { uris.mapNotNull { readDocument(it) } }
-        addDocuments(tracks)
-        return uris.size - tracks.size
+    private val scanning = MutableStateFlow(false)
+    internal val importing = scanning.asStateFlow()
+
+    private fun knownDocuments() = collection.value.tracks.mapTo(hashSetOf()) { documentKey(Uri.parse(it.id.removePrefix("local:"))) }
+
+    internal suspend fun importDocuments(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
+        val known = knownDocuments()
+        val fresh = uris.filter { known.add(documentKey(it)) }
+        val tracks = fresh.mapNotNull { readDocument(it) }
+        if (tracks.isNotEmpty()) addDocuments(tracks)
+        fresh.size - tracks.size
+    }
+
+    /// Импорт переживает поворот экрана. Теги читаются вне очереди диска, очередь воспроизведения обновляется один раз.
+    internal fun importFolder(tree: Uri) {
+        if (!scanning.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val known = knownDocuments()
+                val tracks = mutableListOf<SongInfo>()
+                var skipped = 0
+                val failed = scanAudio(DocumentsContract.getTreeDocumentId(tree), { folderChildren(tree, it) }) { entry ->
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, entry.id)
+                    if (known.add(documentKey(uri))) {
+                        val track = readDocument(uri, entry.name)
+                        if (track != null) tracks.add(track) else skipped++
+                    }
+                }
+                val added = if (tracks.isEmpty()) 0 else addDocuments(tracks)
+                val result = if (added == 0) "Новых аудиофайлов нет" else "Добавлено треков: $added"
+                report(if (failed + skipped == 0) result else "$result · Недоступно: ${failed + skipped}")
+            } catch (_: SecurityException) { report("Нет доступа к папке. Выберите её заново.") }
+            catch (_: IllegalArgumentException) { report("Не удалось открыть выбранную папку") }
+            finally { scanning.value = false }
+        }
     }
 
     internal suspend fun addDocuments(tracks: List<SongInfo>) = withContext(io) {
         offline.ready()
-        store.append(tracks)
-        refreshCollection()
-        publish()
+        if (updates.value == null) refreshCollection()
+        val fresh = newDocuments(collection.value.tracks, tracks)
+        if (fresh.isNotEmpty()) {
+            store.append(fresh)
+            refreshCollection()
+            publish()
+        }
+        fresh.size
     }
 }

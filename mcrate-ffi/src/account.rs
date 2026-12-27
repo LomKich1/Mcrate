@@ -19,6 +19,37 @@ pub struct CloudList {
     pub count: u32,
 }
 
+#[derive(uniffi::Record)]
+pub struct CachedLikes {
+    pub owner: String,
+    pub tracks: Vec<SongInfo>,
+}
+
+/// Android шифрует снимок отдельно от токена. Здесь нет данных сессии и ссылок на аудио.
+#[uniffi::export]
+pub fn encode_likes_cache(owner: String, tracks: Vec<SongInfo>) -> Option<String> {
+    let items: Vec<_> = tracks.into_iter().map(crate::track).collect::<Option<_>>()?;
+    mcrate_core::likes::encode_cloud_likes(&owner, &items)
+}
+
+#[uniffi::export]
+pub fn decode_likes_cache(text: String) -> Option<CachedLikes> {
+    let (owner, items) = mcrate_core::likes::decode_cloud_likes(&text)?;
+    Some(CachedLikes { owner, tracks: songs(&items) })
+}
+
+#[uniffi::export]
+pub fn cloud_refresh_seconds() -> u64 {
+    mcrate_core::sync_schedule::SYNC_INTERVAL.as_secs()
+}
+
+/// Возвращаем индексы дополнений, чтобы не пересылать через FFI все метаданные при каждом локальном лайке.
+#[uniffi::export]
+pub fn additional_likes(local: Vec<String>, remote: Vec<String>) -> Vec<u32> {
+    let mut seen: std::collections::HashSet<_> = local.into_iter().collect();
+    remote.into_iter().enumerate().filter_map(|(i, id)| seen.insert(id).then_some(i as u32)).collect()
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum AccountError {
     #[error("Неверный формат токена")]
@@ -125,6 +156,13 @@ impl OnlineCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_favorites_keep_order_and_distinguish_providers() {
+        let local = vec!["soundcloud:1".into(), "youtube-music:2".into()];
+        let remote = ["soundcloud:1", "soundcloud:2", "soundcloud:2", "soundcloud:3"].map(String::from);
+        assert_eq!(additional_likes(local, remote.into()), [1, 3]);
+    }
 
     #[test]
     fn accepts_only_manual_token_not_cookie_jars() {

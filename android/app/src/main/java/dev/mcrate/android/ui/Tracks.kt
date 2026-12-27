@@ -5,6 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -12,6 +17,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import kotlin.math.sin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.geometry.Offset
@@ -87,11 +94,34 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
                 else song.artist.ifBlank { sourceName(song.source) }
             SongLabel(song.title, subtitle,
                 Modifier.weight(1f).padding(horizontal = Metrics.gap), current)
-            if (current && music.playback.active) Icon(Icons.Rounded.Equalizer, "Играет", tint = colors.primary)
+            if (current && music.playback.active) PlayingBars(colors.primary)
             else if (song.duration > 0) Text(timestamp(song.duration), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant, maxLines = 1)
             TrackMenu(music, song, playlist)
             }
+        }
+    }
+}
+
+/// Двигаются только столбики активной строки. При отсутствии PCM остаётся плавное движение по фазе.
+@Composable
+internal fun PlayingBars(tint: Color) {
+    if (LocalReduceMotion.current) {
+        Icon(Icons.Rounded.Equalizer, "Играет", tint = tint)
+        return
+    }
+    val phase = rememberInfiniteTransition(label = "Эквалайзер").animateFloat(0f, 6.2831855f,
+        infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "Столбики")
+    val levels = AudioLevels.levels.collectAsState()
+    Canvas(Modifier.size(24.dp).semantics { contentDescription = "Играет" }) {
+        val peaks = levels.value
+        val base = size.height * .83f
+        for (i in 0..2) {
+            val x = size.width * (.25f + i * .25f)
+            val wave = .5f + .5f * sin(phase.value * (3 + i) + i * 2f)
+            val level = peaks[peaks.lastIndex - i * 3].coerceIn(0f, 1f)
+            val height = size.height * (.15f + .33f * wave + .20f * level)
+            drawLine(tint, Offset(x, base), Offset(x, base - height), 3.dp.toPx(), StrokeCap.Round)
         }
     }
 }
@@ -131,6 +161,7 @@ internal fun SongLabel(title: String, artist: String, modifier: Modifier, curren
 @Composable
 internal fun LikeButton(music: Music, song: Song) {
     val liked = song.id in music.likedIds
+    val remote = song.id in music.library.cloudIds
     val input = remember { MutableInteractionSource() }
     val press = pressProgress(input)
     val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -146,8 +177,11 @@ internal fun LikeButton(music: Music, song: Song) {
         close()
     } }
     Canvas(Modifier.size(Metrics.touch).semantics {
-        contentDescription = if (liked) "Убрать из любимых" else "Добавить в любимые"
-    }.toggleable(liked, interactionSource = input, indication = null, role = Role.Checkbox) { music.app.toggleLike(song) }) {
+        contentDescription = if (remote) "В любимых SoundCloud" else if (liked) "Убрать из любимых" else "Добавить в любимые"
+    }.toggleable(liked, interactionSource = input, indication = null, role = Role.Checkbox) {
+        if (remote) music.app.report("Этот лайк можно снять в SoundCloud. Локальной отметкой можно управлять через меню трека.")
+        else music.app.toggleLike(song)
+    }) {
         val scale = density * (1f - .2f * press.value)
         withTransform({ translate(center.x, center.y); scale(scale, scale, Offset.Zero) }) {
             drawPath(path, color, alpha = fill)

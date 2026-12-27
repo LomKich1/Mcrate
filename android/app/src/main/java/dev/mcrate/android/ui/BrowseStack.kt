@@ -1,17 +1,14 @@
 package dev.mcrate.android
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.PagerState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 
 internal sealed interface Destination {
     val title: String
@@ -77,9 +74,8 @@ internal fun BrowseStack(
                 }
             }
         }) {
-            PageEdge(top + 24.dp)
-            val background = if (LocalGlass.current) Modifier else Modifier.background(MaterialTheme.colorScheme.surface)
-            Box(Modifier.fillMaxWidth().height(top).then(background)
+            PageEdge(top)
+            Box(Modifier.fillMaxWidth().height(top)
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
                 contentAlignment = Alignment.Center) {

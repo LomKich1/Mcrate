@@ -1,5 +1,7 @@
 package dev.mcrate.android
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -52,35 +54,83 @@ internal fun CollectionPage(
         category == null -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
             item {
                 val rows = CollectionKind.entries.map { kind ->
-                    val amount = kind.groups(data)?.size ?: kind.songs(data, queue).size
+                    val amount = if (kind == CollectionKind.Lists) data.playlists.size + data.cloud.lists.size
+                        else kind.groups(data)?.size ?: kind.songs(data, queue).size
                     Setting(kind.icon, kind.title, amount.toString()) { actions.open(Destination.Category(kind)) }
                 }
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     val split = CollectionKind.History.ordinal
                     SettingsGroup("Медиатека", *rows.take(split).toTypedArray())
-                    SettingsGroup("Моя музыка", *rows.drop(split).toTypedArray())
-                    cloud.profile?.let { CloudSections(it, actions.open) }
+                    val personal = rows.drop(split).toMutableList()
+                    cloud.profile?.let { profile ->
+                        personal.add(Setting(Icons.Rounded.People, "Подписки", "SoundCloud") {
+                            actions.open(CloudPage(profile.id, CloudKind.Following, "Подписки"))
+                        })
+                    }
+                    SettingsGroup("Моя музыка", *personal.toTypedArray())
                 }
             }
         }
         else -> key(category) {
             val groups = category.groups(data)
             val open = LocalDetail.current
+            val linked = category == CollectionKind.Likes || category == CollectionKind.Lists
+            val remote = if (category == CollectionKind.Lists) data.cloud.lists else emptyList()
+            val waiting = linked && data.cloud.refreshing
             var create by remember { mutableStateOf(false) }
             if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
-                if (category == CollectionKind.Local) item { LibraryAction("Выбрать аудиофайлы", actions.add) }
+                if (category == CollectionKind.Local) item { LocalImport(music.app, actions.add) }
                 if (category == CollectionKind.Lists) item { LibraryAction("Создать плейлист") { create = true } }
+                if (linked && data.cloud.owner != null) item {
+                    val error = if (category == CollectionKind.Likes) data.cloud.likesError else data.cloud.listsError
+                    CollectionRefresh(waiting || cloud.busy, error ?: cloud.message, music.app.soundCloud::updateCollection,
+                        cloud.profile != null || cloud.saved)
+                }
                 if (groups != null) {
-                    itemsIndexed(groups) { i, group -> GroupCard(group, i, groups.size) { open(Detail(category, group)) } }
-                    if (groups.isEmpty()) item { EmptyLibrary(category) }
+                    val total = groups.size + remote.size
+                    itemsIndexed(groups, key = { i, group -> "local:${group.id ?: i}" }) { i, group ->
+                        GroupCard(group, i, total) { open(Detail(category, group)) }
+                    }
+                    itemsIndexed(remote, key = { _, group -> "cloud:${group.id}" }) { i, group ->
+                        GroupRow(group.title, "SoundCloud · Треков: ${group.count}", group.cover, groups.size + i, total) {
+                            data.cloud.owner?.let { open(CloudPage(it, CloudKind.Playlist, group.title, group.id)) }
+                        }
+                    }
+                    if (total == 0 && !waiting) item { EmptyLibrary(category) }
                 } else {
                     val songs = category.songs(data, queue)
-                    if (songs.isEmpty()) item { EmptyLibrary(category) }
+                    if (songs.isEmpty() && !waiting) item { EmptyLibrary(category) }
                     else trackList(music, songs, category.name)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LocalImport(app: McrateApplication, files: () -> Unit) {
+    val scanning by app.importing.collectAsState()
+    val folder = rememberLauncherForActivityResult(OpenDocumentTree()) { uri -> uri?.let(app::importFolder) }
+    if (scanning) {
+        Column(Modifier.padding(Metrics.gutter), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+            Text("Поиск аудиофайлов в папке…")
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    } else {
+        LibraryAction("Выбрать аудиофайлы", files)
+        LibraryAction("Выбрать папку") { folder.launch(null) }
+    }
+}
+
+@Composable
+private fun CollectionRefresh(busy: Boolean, error: String?, refresh: () -> Unit, connected: Boolean) {
+    if (busy || connected || error != null) Row(Modifier.fillMaxWidth().heightIn(min = Metrics.touch).padding(horizontal = Metrics.gutter),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(error.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        if (busy) Box(Modifier.size(Metrics.touch), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        } else if (connected) PlainAction("Обновить SoundCloud", refresh) { Icon(Icons.Rounded.Refresh, null) }
     }
 }
 
@@ -105,15 +155,19 @@ private fun EmptyLibrary(category: CollectionKind) {
 }
 
 @Composable
-internal fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) {
+internal fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) =
+    GroupRow(mix.title, "Треков: ${mix.songs.size}", mix.songs.firstOrNull()?.cover, index, count, open)
+
+@Composable
+private fun GroupRow(title: String, subtitle: String, cover: String?, index: Int, count: Int, open: () -> Unit) {
     val top = if (index == 0) 22.dp else 4.dp
     val bottom = if (index == count - 1) 22.dp else 4.dp
     Card(onClick = open, shape = androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Cover(mix.songs.firstOrNull()?.cover, Modifier.size(Metrics.artwork))
-            SongLabel(mix.title, "Треков: ${mix.songs.size}", Modifier.weight(1f))
+            Cover(cover, Modifier.size(Metrics.artwork))
+            SongLabel(title, subtitle, Modifier.weight(1f))
             Icon(Icons.Rounded.ChevronRight, null)
         }
     }

@@ -20,6 +20,7 @@ uniform float4 trackRight;
 uniform float density;
 uniform float opacity;
 uniform float direction;
+uniform float edgeFade;
 const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 // Расстояние и знак векторного произведения ближайшего сегмента.
@@ -144,9 +145,11 @@ half4 main(float2 xy) {
     if (any(greaterThan(xy, bounds + 2.0 * padding))) return half4(0);
     float2 p = xy - padding + origin;
     if (direction != 0.0) {
-        float2 local = (p - origin) / bounds;
-        float t = abs(direction) > 1.5 ? local.x : local.y;
-        float strength = smoothstep(0.0, 1.0, direction > 0.0 ? 1.0 - t : t);
+        bool horizontal = abs(direction) > 1.5;
+        float extent = horizontal ? bounds.x : bounds.y;
+        float coord = horizontal ? xy.x : xy.y;
+        float band = edgeFade > 0.0 ? min(edgeFade, extent) : extent;
+        float strength = smoothstep(0.0, band, direction > 0.0 ? extent - coord : coord);
         return half4(backdrop(p, optics.x * strength), 1) * (smoothstep(0.0, 0.5, strength) * opacity);
     }
     float2 h = bounds * 0.5;

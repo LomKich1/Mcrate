@@ -34,7 +34,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
                     Cover(profile.avatar, Modifier.size(56.dp), 28.dp)
                     Column(Modifier.weight(1f)) {
                         Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("Лайки, плейлисты и подписки — в «Коллекции»", style = MaterialTheme.typography.bodyMedium)
+                        Text("Лайки и плейлисты — в общих списках. Подписки — в «Моей музыке».", style = MaterialTheme.typography.bodyMedium)
                     }
                     PlainAction("Выйти из SoundCloud", { confirm = true }) { Icon(Icons.AutoMirrored.Rounded.Logout, null) }
                 }
@@ -57,7 +57,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
     }
     if (entering) TokenDialog({ entering = false }, session::login)
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Выйти из SoundCloud?") },
-        text = { Text("Токен будет удалён с этого устройства. Локальная медиатека и аккаунт SoundCloud не изменятся.") },
+        text = { Text("Токен и кэш лайков будут удалены с этого устройства. Локальная медиатека и аккаунт SoundCloud не изменятся.") },
         confirmButton = { TextButton(onClick = { confirm = false; session.logout() }) { Text("Выйти") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
 }
