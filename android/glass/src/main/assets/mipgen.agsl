@@ -1,0 +1,29 @@
+// Порт vendor/egui_glass/src/mipgen.wgsl. В отличие от sRGB-текстуры wgpu,
+// RenderEffect получает гамма-кодированные отсчёты. Декодируем ДО интерполяции.
+uniform shader src;
+uniform float2 inputSize;
+uniform float2 outputSize;
+
+float3 texel(float2 p) {
+    return toLinearSrgb(src.eval(clamp(p, float2(0.5), inputSize - 0.5)).rgb);
+}
+
+float3 tap(float2 p, float2 f) {
+    return mix(mix(texel(p), texel(p + float2(1, 0)), f.x),
+               mix(texel(p + float2(0, 1)), texel(p + float2(1, 1)), f.x), f.y);
+}
+
+half4 main(float2 xy) {
+    if (any(lessThan(xy, float2(0))) || any(greaterThan(xy, outputSize))) return half4(0);
+    float2 uv = xy * inputSize / outputSize - 0.5;
+    float2 p = floor(uv) + 0.5;
+    float2 f = fract(uv);
+    float3 corners = tap(p + float2(-2,-2), f) + tap(p + float2(2,-2), f)
+                   + tap(p + float2(-2, 2), f) + tap(p + float2(2, 2), f);
+    float3 axes = tap(p + float2(0,-2), f) + tap(p + float2(0,2), f)
+                + tap(p + float2(-2,0), f) + tap(p + float2(2,0), f);
+    float3 inner = tap(p + float2(-1,-1), f) + tap(p + float2(1,-1), f)
+                 + tap(p + float2(-1, 1), f) + tap(p + float2(1, 1), f);
+    float3 rgb = (tap(p, f) + inner) * 0.125 + corners * 0.03125 + axes * 0.0625;
+    return half4(fromLinearSrgb(rgb), 1);
+}

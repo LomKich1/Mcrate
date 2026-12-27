@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Mcrate"
-include(":app")
+include(":app", ":glass")
