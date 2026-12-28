@@ -17,6 +17,7 @@ required-features = ["bindgen"]
 [dependencies]
 async-trait = "0.1.92"
 mcrate-core = { path = "../mcrate-core" }
+mcrate-palette = { path = "../mcrate-palette" }
 mcrate-providers = { path = "../mcrate-providers" }
 mcrate-lyrics = { path = "../mcrate-lyrics" }
 mcrate-net = { path = "../mcrate-net" }

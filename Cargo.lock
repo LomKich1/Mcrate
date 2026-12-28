@@ -2553,10 +2553,10 @@ dependencies = [
  "egui_material_icons",
  "global-hotkey",
  "image",
- "material-colors",
  "mcrate-audio",
  "mcrate-core",
  "mcrate-lyrics",
+ "mcrate-palette",
  "mcrate-providers",
  "rfd",
  "serde",
@@ -2599,6 +2599,7 @@ dependencies = [
  "mcrate-core",
  "mcrate-lyrics",
  "mcrate-net",
+ "mcrate-palette",
  "mcrate-providers",
  "thiserror 2.0.21",
  "tokio",
@@ -2632,6 +2633,15 @@ dependencies = [
  "rustls",
  "tokio",
  "webpki-roots",
+]
+
+[[package]]
+name = "mcrate-palette"
+version = "0.1.0"
+dependencies = [
+ "ecolor",
+ "material-colors",
+ "serde",
 ]
 
 [[package]]

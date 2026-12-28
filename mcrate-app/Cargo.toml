@@ -23,8 +23,7 @@ bytemuck = { version = "1", features = ["derive"] }
 # Оба набора Material Symbols: залитый (по умолчанию) и контурный (пустое сердечко «Нравится»).
 egui_material_icons = { version = "0.9", features = ["filled", "outline"] }
 egui_glass = "0.2.0"
-# Material 3: генерация цветовых схем из одного "seed"-цвета (порт material-color-utilities)
-material-colors = "0.5"
+mcrate-palette = { path = "../mcrate-palette" }
 # Системные диалоги выбора файлов/папок
 rfd = "0.18"
 # tokio нужен Controller: многопоточная среда для поиска (SoundCloud) и block_on для локальной библиотеки

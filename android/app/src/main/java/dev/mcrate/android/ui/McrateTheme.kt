@@ -78,16 +78,19 @@ internal fun McrateTheme(content: @Composable (openTheme: () -> Unit) -> Unit) {
     var appearance by remember(preferences) { mutableStateOf(preferences.appearance()) }
     val view = LocalView.current
     val density = LocalDensity.current
-    val colors = when (appearance.palette) {
-        Palette.Dark -> dark
-        Palette.Light -> light
-        Palette.Mono -> mono
+    val colors = remember(appearance.palette, appearance.accent, appearance.customDark, appearance.glass) {
+        when (appearance.palette) {
+            Palette.Dark -> dark
+            Palette.Light -> light
+            Palette.Mono -> mono
+            else -> appearance.desktopScheme()
+        }
     }
     SideEffect {
         (context as? Activity)?.window?.let { window ->
             val bars = WindowCompat.getInsetsController(window, view)
-            bars.isAppearanceLightStatusBars = colors == light
-            bars.isAppearanceLightNavigationBars = colors == light
+            bars.isAppearanceLightStatusBars = appearance.light
+            bars.isAppearanceLightNavigationBars = appearance.light
         }
     }
     CompositionLocalProvider(LocalAppearance provides appearance, LocalGlass provides appearance.glass,

@@ -25,6 +25,30 @@ class AppearanceTest {
 
     private fun back() = compose.onNodeWithContentDescription("Назад").performClick()
 
+    @Test fun desktopThemesAndCustomColor() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val prefs = activity.preferences()
+        val original = prefs.appearance()
+        fun select(name: String) {
+            onNodeWithContentDescription("Выбрать тему").performScrollTo().performClick()
+            onNode(hasText(name) and hasAnyAncestor(isPopup())).performScrollTo().assertIsDisplayed().performClick()
+            waitForIdle()
+            check(prefs.appearance().palette.title == name)
+        }
+        try {
+            design()
+            select("Эмбермайр")
+            check(prefs.appearance().desktopScheme().primary == androidx.compose.ui.graphics.Color(0xFFE9312F))
+            select("Свой цвет")
+            onNodeWithText("Светлая").performScrollTo().performClick()
+            onNodeWithContentDescription("Цвет #58C579").performScrollTo().performClick()
+            waitForIdle()
+            check(prefs.appearance().light && prefs.appearance().accent == 0x58C579)
+            select("Голубая")
+            select("Тёмная")
+        } finally { prefs.save(original) }
+    }
+
     @Test fun sheetFollowsMiniPlayer() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val player = runOnUiThread {

@@ -348,7 +348,7 @@ fn theme_swatches(ui: &Ui, theme: &Theme, s: &GraphicsSettings) -> Vec<Color32> 
     }
     let colors: Vec<Color32> = ThemePreset::ALL
         .iter()
-        .map(|&preset| Palette::from_settings(&GraphicsSettings { theme: preset, ..s.clone() }, key.0).primary)
+        .map(|&preset| Palette::for_design(preset, s.accent, s.dark, key.0).primary)
         .collect();
     ui.ctx().data_mut(|d| d.insert_temp(id, Cache { key, colors: colors.clone() }));
     colors

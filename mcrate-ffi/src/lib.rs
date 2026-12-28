@@ -14,6 +14,7 @@ mod artist;
 mod imports;
 mod lyrics;
 mod online;
+mod palette;
 mod pcm_normalizer;
 mod share;
 mod shelves;

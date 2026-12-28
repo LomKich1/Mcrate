@@ -29,7 +29,7 @@ internal val playerCoverRadius = 14.dp
 @Composable
 internal fun glassMaterial(radius: Dp): GlassStyle {
     val a = LocalAppearance.current
-    val dark = a.palette != Palette.Light
+    val dark = !a.light
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh
     val alpha = (a[Optic.Opacity] * 255).toInt().coerceAtLeast(if (a.quiet) 236 else 0)
     return GlassStyle(

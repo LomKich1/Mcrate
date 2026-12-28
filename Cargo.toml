@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["mcrate-core", "mcrate-app", "mcrate-audio", "mcrate-providers", "mcrate-net", "mcrate-lyrics", "mcrate-ffi"]
+members = ["mcrate-core", "mcrate-app", "mcrate-audio", "mcrate-providers", "mcrate-net", "mcrate-lyrics", "mcrate-ffi", "mcrate-palette"]
 
 # Liquid Glass: копия egui_glass 0.2.0 (MIT) с кромкой из преломлённого фона (см. vendor/egui_glass/MCRATE.md)
 [patch.crates-io]

@@ -5,13 +5,14 @@
 //! Liquid Glass намеренно продолжает использовать прежние значения уже существовавших
 //! ролей: его визуальные параметры не меняются этим этапом.
 
-use egui::Color32;
+use ecolor::Color32;
 use material_colors::color::Rgb;
 use material_colors::dynamic_color::{SpecVersion, Variant};
 use material_colors::scheme::Scheme;
 use material_colors::theme::ThemeBuilder;
 
-use crate::settings::{Design, GraphicsSettings, ThemePreset};
+mod presets;
+pub use presets::{Design, ThemePreset};
 
 /// Семантические роли Material 3 (включая fixed и surface roles спецификации 2025).
 #[derive(Clone, Debug)]
@@ -554,10 +555,10 @@ impl Palette {
 
     /// Выбрать палитру в зависимости от дизайна. Это изолирует Material 3 от Liquid Glass:
     /// переход на новую генерацию не меняет существующие цвета стеклянного оформления.
-    pub fn from_settings(s: &GraphicsSettings, design: Design) -> Self {
+    pub fn for_design(preset: ThemePreset, accent: [u8; 3], dark: bool, design: Design) -> Self {
         match design {
-            Design::Material3 => Self::for_material3_preset(s.theme, s.accent, s.dark),
-            Design::LiquidGlass => Self::for_glass_preset(s.theme, s.accent, s.dark),
+            Design::Material3 => Self::for_material3_preset(preset, accent, dark),
+            Design::LiquidGlass => Self::for_glass_preset(preset, accent, dark),
         }
     }
 }
@@ -692,9 +693,8 @@ mod tests {
 
     #[test]
     fn embermire_uses_red_dark_palette_in_both_designs() {
-        let settings = crate::settings::GraphicsSettings { theme: ThemePreset::Embermire, ..Default::default() };
-        let material = Palette::from_settings(&settings, Design::Material3);
-        let glass = Palette::from_settings(&settings, Design::LiquidGlass);
+        let material = Palette::for_design(ThemePreset::Embermire, [0; 3], true, Design::Material3);
+        let glass = Palette::for_design(ThemePreset::Embermire, [0; 3], true, Design::LiquidGlass);
 
         for palette in [&material, &glass] {
             assert_eq!(palette.primary, hex(0xE9312F));

@@ -5,7 +5,12 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.*
 import dev.mcrate.glass.LiveBackdropQuality
 
-internal enum class Palette(val title: String) { Dark("Тёмная"), Light("Светлая"), Mono("Монохром") }
+internal enum class Palette(val title: String, val sample: Int) {
+    Dark("Тёмная", 0xAAC7FF), Light("Светлая", 0x415F91), Mono("Монохром", 0xFFFFFF),
+    Embermire("Эмбермайр", 0xE9312F), VelvetRose("Бархатная роза", 0xEEB0CB), MistyWave("Туманная волна", 0x96E5E3),
+    Glacier("Ледник", 0x94D3EE), GreenDusk("Зелёные сумерки", 0xE2E27C), UrbanGray("Городской серый", 0xC9C6C9),
+    SilentDawn("Безмолвный рассвет", 0x88D89C), Sky("Голубая", 0x58C4DC), Custom("Свой цвет", 0x4F7CFF),
+}
 internal enum class TextScale(val title: String, val factor: Float) {
     Small("Маленький", .9f), Medium("Средний", 1f), Large("Крупный", 1.1f),
 }
@@ -22,6 +27,8 @@ internal enum class Optic(val title: String, val initial: Float, val range: Clos
 internal data class Appearance(
     val glass: Boolean = false,
     val palette: Palette = Palette.Dark,
+    val accent: Int = Palette.Custom.sample,
+    val customDark: Boolean = true,
     val text: TextScale = TextScale.Medium,
     val animations: Boolean = true,
     val coverMorph: Boolean = true,
@@ -36,6 +43,7 @@ internal data class Appearance(
     val crossfade: Int = 3,
     val normalize: Boolean = true,
 ) {
+    val light get() = palette == Palette.Light || (palette == Palette.Custom && !customDark)
     operator fun get(key: Optic) = optics[key] ?: key.initial
     fun resetMaterial() = copy(quiet = false, optics = emptyMap())
 }
@@ -55,6 +63,7 @@ private inline fun <reified T : Enum<T>> SharedPreferences.choice(key: String, d
 }
 
 internal fun SharedPreferences.appearance() = Appearance(
+    accent = getInt("accent", Palette.Custom.sample) and 0xFFFFFF, customDark = getBoolean("customDark", true),
     glass = getBoolean("glass", false), palette = choice("palette", Palette.Dark), text = choice("text", TextScale.Medium),
     animations = getBoolean("animations", true), coverMorph = getBoolean("coverMorph", true), wave = getBoolean("wave", true),
     quiet = getBoolean("quiet", false), quality = choice("quality", LiveBackdropQuality.Balanced),
@@ -65,7 +74,8 @@ internal fun SharedPreferences.appearance() = Appearance(
 )
 
 internal fun SharedPreferences.save(value: Appearance) = with(value) {
-    val editor = edit().putBoolean("glass", glass).putString("palette", palette.name).putString("text", text.name)
+    val editor = edit().putInt("accent", accent).putBoolean("customDark", customDark)
+        .putBoolean("glass", glass).putString("palette", palette.name).putString("text", text.name)
         .putBoolean("animations", animations).putBoolean("coverMorph", coverMorph).putBoolean("wave", wave)
         .putBoolean("quiet", quiet).putString("quality", quality.name).putString("photo", photo)
         .putFloat("brightness", brightness).putFloat("photoBlur", photoBlur).putBoolean(AUTO_PLAY, autoplay)

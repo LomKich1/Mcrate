@@ -74,9 +74,12 @@ internal fun FloatingNav(pager: PagerState, navigate: (Tab) -> Unit) {
             }
             val colors = MaterialTheme.colorScheme
             val optics = if (android.os.Build.VERSION.SDK_INT >= 33 && lens) {
-                val light = LocalAppearance.current.palette == Palette.Light
-                val accent = if (LocalAppearance.current.palette == Palette.Mono) colors.primary
-                    else if (light) Color(0xFF0063BF) else Color(0xFF23AAFF)
+                val light = LocalAppearance.current.light
+                val accent = when (LocalAppearance.current.palette) {
+                    Palette.Light -> Color(0xFF0063BF)
+                    Palette.Dark -> Color(0xFF23AAFF)
+                    else -> colors.primary
+                }
                 Modifier.tabLens(position, tabs.size, grabbed.coerceIn(0f, 1f), colors.onSurface, accent,
                     if (light) Color.White.copy(.72f) else Color.Black.copy(.60f))
             } else Modifier

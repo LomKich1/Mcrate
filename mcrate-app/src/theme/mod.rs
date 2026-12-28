@@ -5,12 +5,11 @@
 
 pub mod glass;
 pub mod material3;
-pub mod palette;
 
 use egui::{Color32, Context, CornerRadius, Ui};
 
 use crate::settings::{Design, GraphicsSettings, PaneFill, WindowBackdrop};
-pub use palette::{Palette, with_alpha, with_alpha_over};
+pub use mcrate_palette::{Palette, with_alpha, with_alpha_over};
 
 /// Семантические роли формы. Значения задаются в логических пикселях egui.
 /// Матрица используется только Material 3; Liquid Glass сохраняет исходную геометрию.
@@ -119,7 +118,7 @@ pub struct Theme {
 
 impl Theme {
     pub fn new(settings: &GraphicsSettings) -> Self {
-        Self { settings: settings.clone(), palette: Palette::from_settings(settings, settings.design) }
+        Self { settings: settings.clone(), palette: Palette::for_design(settings.theme, settings.accent, settings.dark, settings.design) }
     }
 
     /// Белая плёнка наведения в Liquid Glass; `t` от 0 (нет наведения) до 1.

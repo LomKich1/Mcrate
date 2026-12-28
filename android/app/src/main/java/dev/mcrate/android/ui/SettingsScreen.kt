@@ -128,7 +128,7 @@ private fun DesignOptions(a: Appearance, change: Change, optics: () -> Unit) {
             "Оптика, прозрачность и качество", action = optics))
         else Text("Для преломления нужен Android 13 или новее с аппаратным ускорением. Сейчас используется плотная подложка.")
     }
-    Choices("Цветовая тема", Palette.entries.map { it.title }, a.palette.ordinal) { change(a.copy(palette = Palette.entries[it])) }
+    ThemeMenu(a, change)
     Choices("Размер текста", TextScale.entries.map { it.title }, a.text.ordinal) { change(a.copy(text = TextScale.entries[it])) }
 }
 

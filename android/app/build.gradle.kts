@@ -53,7 +53,7 @@ androidComponents.beforeVariants { variant ->
 val sdk = androidComponents.sdkComponents.sdkDirectory
 val rustInputs = fileTree(workspace) {
     include("Cargo.toml", "Cargo.lock")
-    for (crate in listOf("core", "net", "providers", "lyrics", "ffi")) {
+    for (crate in listOf("core", "net", "providers", "lyrics", "ffi", "palette")) {
         include("mcrate-$crate/Cargo.toml", "mcrate-$crate/src/**/*.rs")
     }
 }
