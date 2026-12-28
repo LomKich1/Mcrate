@@ -99,7 +99,7 @@ pub(crate) fn glass_icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) ->
         p.on_surface
     };
     let scale = visual_rect.width() / response.rect.width().max(1.0);
-    paint_button_glyph(ui, theme, &response, (icon, diameter), (visual_rect.center(), scale), foreground);
+    paint_button_glyph(ui, theme, &response, (icon, diameter, active), (visual_rect.center(), scale), foreground);
     crate::ui::tooltip::tip(response, theme, tip).on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -172,7 +172,7 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
         icon_button_m3(ui, theme, &resp, visual_rect, (kind, active, idle_fill));
     }
 
-    paint_button_glyph(ui, theme, &resp, (icon, diameter), (visual_rect.center(), scale), fg);
+    paint_button_glyph(ui, theme, &resp, (icon, diameter, active), (visual_rect.center(), scale), fg);
     let resp = crate::ui::tooltip::tip(resp, theme, tip).on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
     resp
@@ -193,7 +193,7 @@ fn paint_button_glyph(
     ui: &mut Ui,
     theme: &Theme,
     resp: &Response,
-    (icon, diameter): (Icon, f32),
+    (icon, diameter, active): (Icon, f32, bool),
     (center, scale): (Pos2, f32),
     color: Color32,
 ) {
@@ -203,6 +203,12 @@ fn paint_button_glyph(
         Icon::Play | Icon::Pause => {
             play_pause::paint(ui, resp.id, (center, size * PAUSE_HEIGHT / BUTTON_ICON), (icon == Icon::Play, still), color);
         }
+        Icon::Lyrics => {
+            let target = if active { 1.0 } else { 0.0 };
+            let t = if still { target } else { ui.ctx().animate_value_with_time(resp.id.with("record"), target, 0.17) };
+            let p = crate::ui::anim::cubic_bezier(crate::ui::anim::STANDARD, t);
+            paint_text_record(ui.painter(), center, size, color, p);
+        }
         Icon::Heart | Icon::HeartOutline => paint_heart(ui.painter(), center, size, color, icon == Icon::Heart),
         Icon::Next | Icon::Prev => {
             let state = (icon == Icon::Next, resp.clicked(), still);
@@ -210,6 +216,43 @@ fn paint_button_glyph(
         }
         _ => icons::paint(theme, ui.painter(), icon, center, size, color),
     });
+}
+
+/// Геометрия Android PlayerTextToggle: лист становится пластинкой, строки замыкаются в кольцо.
+fn paint_text_record(painter: &Painter, center: Pos2, size: f32, color: Color32, p: f32) {
+    let scale = size / BUTTON_ICON;
+    let stroke = Stroke::new(2.0 * scale, color);
+    let at = |x, y| center + vec2(x, y) * scale;
+    let radius = 3.0 + 6.0 * p;
+    let mut outline = Vec::with_capacity(36);
+    for (i, (x, y)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
+        for j in 0..=8 {
+            let angle = (i as f32 + j as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
+            outline.push(at(x * (9.0 - radius) + radius * angle.cos(), y * (9.0 - radius) + radius * angle.sin()));
+        }
+    }
+    painter.add(egui::Shape::closed_line(outline, stroke));
+    let edge = 4.0 * (1.0 - p);
+    let bend = 4.0 - 0.5 * p;
+    let right = 5.0 - 1.5 * p;
+    for sign in [-1.0, 1.0] {
+        let end = if sign < 0.0 { right } else { egui::lerp(1.0..=right, p) };
+        let mut points = Vec::with_capacity(17);
+        for j in -8..=8 {
+            let t = (j as f32 / 8.0).abs();
+            let x = if j < 0 { -right } else { end };
+            points.push(at(x * t * (2.0 - t), sign * egui::lerp(bend..=edge, t * t)));
+        }
+        for &point in [points[0], points[16]].iter() {
+            painter.circle_filled(point, scale, color);
+        }
+        painter.add(egui::Shape::line(points, stroke));
+    }
+    let middle = 5.0 * (1.0 - p);
+    painter.line_segment([at(-middle, 0.0), at(middle, 0.0)], stroke);
+    for x in [-middle, middle] {
+        painter.circle_filled(at(x, 0.0), scale, color);
+    }
 }
 
 /// Один симметричный контур для обоих состояний лайка, без обрезки по границам глифа.

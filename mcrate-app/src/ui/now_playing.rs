@@ -3,7 +3,6 @@
 use egui::{Align, CursorIcon, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use mcrate_core::Track;
 
-use super::anim::spring_step;
 use super::format::artists_text;
 use super::layout::{cover_side, wheel_scroll_area};
 use super::lyrics_scroll::{LyricsScroll, lyrics_scroll};
@@ -19,6 +18,23 @@ pub(crate) struct NowPlayingState {
     pub lyrics_open: bool,
     lyrics_pos: f32,
     lyrics_vel: f32,
+}
+
+/// Критическое затухание без перелёта. Точное решение сохраняет скорость при смене направления.
+fn cover_step(value: &mut f32, velocity: &mut f32, target: f32, dt: f32) -> bool {
+    const RATE: f32 = 12.0;
+    let time = dt.clamp(0.0, 0.1);
+    let distance = *value - target;
+    let impulse = *velocity + RATE * distance;
+    let decay = (-RATE * time).exp();
+    *value = target + (distance + impulse * time) * decay;
+    *velocity = (*velocity - RATE * impulse * time) * decay;
+    if (*value - target).abs() < 0.05 && velocity.abs() < 0.6 {
+        *value = target;
+        *velocity = 0.0;
+        return false;
+    }
+    true
 }
 
 /// Обложка остаётся одного размера в обоих режимах. Отсчёт от центра всей панели,
@@ -52,7 +68,7 @@ impl McrateApp {
         if self.theme.settings.reduce_motion {
             self.np.lyrics_pos = target;
             self.np.lyrics_vel = 0.0;
-        } else if spring_step(&mut self.np.lyrics_pos, &mut self.np.lyrics_vel, target, ctx.input(|i| i.stable_dt)) {
+        } else if cover_step(&mut self.np.lyrics_pos, &mut self.np.lyrics_vel, target, ctx.input(|i| i.stable_dt)) {
             ctx.request_repaint();
         }
     }
@@ -208,6 +224,21 @@ pub(super) fn artists_row(ui: &mut Ui, theme: &Theme, track: &Track, (align, id)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_lifts_smoothly_without_overshoot() {
+        let (mut pos, mut vel) = (0.0, 0.0);
+        for frame in 1..=60 {
+            let previous = pos;
+            cover_step(&mut pos, &mut vel, SPRING_SCALE, 1.0 / 60.0);
+            assert!((previous..=SPRING_SCALE).contains(&pos));
+            if frame == 12 {
+                assert!((60.0..75.0).contains(&pos));
+            }
+        }
+        assert_eq!(pos, SPRING_SCALE);
+        assert_eq!(vel, 0.0);
+    }
 
     #[test]
     fn cover_moves_up_without_resizing_or_crossing_player() {
