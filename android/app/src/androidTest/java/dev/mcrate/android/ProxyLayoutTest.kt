@@ -15,14 +15,21 @@ class ProxyLayoutTest {
         runOnUiThread { activity.setContent { Column { ProxyOptions() } } }
         onNodeWithText("Использовать прокси").assertIsOff()
         onNodeWithText("Никогда").performClick()
-        onNodeWithText("Через час").performClick()
-        onNodeWithText("Через час").assertIsDisplayed().performClick()
-        onNodeWithText("Никогда").performClick()
+        onNodeWithText("VPN").performClick()
+        onNodeWithText("Мобильная сеть").performClick()
+        onNodeWithText("Wi-Fi").assertIsDisplayed()
+        onNodeWithText("ОК").performClick()
+        onNodeWithText("Сетей: 2").performClick()
+        onNodeWithText("VPN").performClick()
+        onNodeWithText("Мобильная сеть").performClick()
+        onNodeWithText("ОК").performClick()
         onNodeWithText("Обновить").performClick()
         onNodeWithText("Выбрать лучший прокси").assertIsDisplayed()
         onNodeWithText("Отмена").performClick()
         onNodeWithText("Добавить прокси").performClick()
-        onNodeWithText("Свой прокси").assertIsDisplayed()
+        onNodeWithText("Прокси-сервер").assertIsDisplayed()
+        onNodeWithText("HTTP CONNECT").performClick()
+        onNodeWithText("Проверить").assertIsNotEnabled()
         Unit
     }
 }

@@ -1,5 +1,6 @@
 package dev.mcrate.android
 
+import android.net.NetworkCapabilities
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
@@ -38,7 +39,11 @@ internal fun ProxyOptions() {
     val routes = (LocalContext.current.applicationContext as McrateApplication).routes
     val state by routes.state.collectAsState()
     var consent by remember { mutableStateOf(false) }
-    var address by remember { mutableStateOf("") }
+    val paused by routes.paused.collectAsState()
+    val switching by routes.autoSwitch.collectAsState()
+    val excluded by routes.excluded.collectAsState()
+    val networks = mapOf(NetworkCapabilities.TRANSPORT_VPN to "VPN", NetworkCapabilities.TRANSPORT_CELLULAR to "Мобильная сеть", NetworkCapabilities.TRANSPORT_WIFI to "Wi-Fi")
+    var draft by remember { mutableStateOf<Set<Int>?>(null) }
     var edit by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<RouteResult?>(null) }
     fun start() { if (state.mode == RouteMode.Auto) routes.refresh() else consent = true }
@@ -53,36 +58,61 @@ internal fun ProxyOptions() {
     val minutes by routes.minutes.collectAsState()
     val times = mapOf(0 to "Никогда", 15 to "Через 15 минут", 60 to "Через час", 180 to "Через 3 часа", 480 to "Через 8 часов")
     var timer by remember { mutableStateOf(false) }
-    Surface(shape = RoundedCornerShape(50), color = colors.surfaceContainerHighest) {
-        Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, enabled = enabled || !state.busy) {
+    Surface(shape = RoundedCornerShape(50), color = if (enabled) colors.primary else colors.surfaceContainerHighest) {
+        Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, enabled = enabled || !state.busy && !paused) {
             if (enabled) routes.disable() else start()
         }.heightIn(min = 60.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Использовать прокси", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Switch(enabled, onCheckedChange = null)
+            Switch(enabled, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = colors.onPrimary, checkedThumbColor = colors.primary))
         }
     }
     Column {
         Text("Основные", Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), color = colors.primary, style = MaterialTheme.typography.titleSmall)
-        Surface(onClick = { timer = true }, shape = group, color = colors.surfaceContainer) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Отключать прокси", Modifier.weight(1f))
-                Text(times[minutes].orEmpty(), color = colors.primary)
+        if (state.mode == RouteMode.Auto) {
+            Surface(shape = group, color = colors.surfaceContainer) {
+                Row(Modifier.fillMaxWidth().toggleable(switching, role = Role.Switch, onValueChange = routes::setAutoSwitch)
+                    .heightIn(min = 54.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Автопереключение прокси", Modifier.weight(1f))
+                    Switch(switching, onCheckedChange = null)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        Surface(shape = group, color = colors.surfaceContainer) {
+            Column {
+                Row(Modifier.fillMaxWidth().pressAction { draft = excluded }.heightIn(min = 54.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Отключать прокси", Modifier.weight(1f))
+                    Text(when (excluded.size) {
+                        0 -> "Никогда"
+                        1 -> networks[excluded.first()].orEmpty()
+                        else -> "Сетей: ${excluded.size}"
+                    }, color = colors.primary)
+                }
+                if (enabled || minutes != 0) {
+                    HorizontalDivider(Modifier.padding(start = 20.dp))
+                    Row(Modifier.fillMaxWidth().pressAction { timer = true }.heightIn(min = 54.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Таймер", Modifier.weight(1f))
+                        Text(times[minutes].orEmpty(), color = colors.primary)
+                    }
+                }
             }
         }
+        if (paused) Text("В этой сети прокси отключены", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
     }
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Подключения", Modifier.weight(1f), color = colors.primary, style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = { if (state.busy) routes.cancel() else start() }) {
-                Text(if (state.busy) "Отмена" else "Обновить", color = colors.onSurfaceVariant)
+            TextButton(enabled = !paused, onClick = { if (state.busy) routes.cancel() else start() }) {
+                Text(if (state.busy) "Отмена" else "Обновить")
             }
         }
         Surface(shape = group, color = colors.surfaceContainer) {
             Column {
                 for (row in state.results) {
-                    val active = enabled && (row.address == state.sc.orEmpty() || row.address == state.yt.orEmpty())
+                    val active = enabled && !paused && (row.address == state.sc.orEmpty() || row.address == state.yt.orEmpty())
                     val available = row.sc != null || row.yt != null
                     val status = when {
+                        state.busy && !active -> "Проверка…"
                         !available -> "Недоступен"
                         active -> "Выбран"
                         else -> "Доступен"
@@ -94,14 +124,16 @@ internal fun ProxyOptions() {
                             Text(name, style = MaterialTheme.typography.bodyLarge)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (active) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = tint)
-                                Text(status, color = tint, style = MaterialTheme.typography.bodyMedium)
+                                val time = listOfNotNull(row.sc, row.yt).minOrNull()
+                                Text(if (time != null && (!state.busy || active)) "$status · поиск $time мс" else status,
+                                    color = tint, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                         IconButton({ selection = row }) { Icon(Icons.Rounded.Info, "Подробнее: $name", tint = colors.onSurfaceVariant) }
                     }
                     HorizontalDivider(Modifier.padding(start = 20.dp), color = colors.outlineVariant.copy(alpha = .45f))
                 }
-                Surface(onClick = { edit = true }, enabled = !state.busy, color = colors.surfaceContainer) {
+                Surface(onClick = { edit = true }, enabled = !state.busy && !paused, color = colors.surfaceContainer) {
                     Box(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
                         Text("Добавить прокси")
                     }
@@ -110,7 +142,21 @@ internal fun ProxyOptions() {
         }
         state.message?.let { Text(it, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
     }
-    if (timer) AlertDialog(onDismissRequest = { timer = false }, title = { Text("Отключать прокси") },
+    draft?.let { selected ->
+        AlertDialog(onDismissRequest = { draft = null }, title = { Text("Отключать прокси") },
+            text = { Column { networks.forEach { (type, title) ->
+                val checked = type in selected
+                Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) {
+                    draft = if (it) selected + type else selected - type
+                }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
+                        tint = if (checked) colors.primary else colors.outline)
+                    Text(title, Modifier.padding(start = 16.dp))
+                }
+            } } }, confirmButton = { TextButton({ routes.setExcluded(selected); draft = null }) { Text("ОК") } },
+            dismissButton = { TextButton({ draft = null }) { Text("Отмена") } })
+    }
+    if (timer) AlertDialog(onDismissRequest = { timer = false }, title = { Text("Таймер") },
         text = { Column { times.forEach { (value, title) ->
             Row(Modifier.fillMaxWidth().pressAction { routes.setDuration(value); timer = false }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f))
@@ -121,13 +167,27 @@ internal fun ProxyOptions() {
         text = { Text("Сначала Mcrate проверит прямое подключение. Если поиск недоступен, приложение проверит адреса из Monosans и Proxifly. Они принадлежат третьим лицам и увидят ваш IP и домены. Проверка TLS останется включённой. Вход и синхронизация идут напрямую. Проверяем поиск, а не воспроизведение. В режиме «Авто» список обновляется при запуске.") },
         confirmButton = { Button({ consent = false; routes.refresh() }) { Text("Выбрать лучший прокси") } },
         dismissButton = { TextButton({ consent = false }) { Text("Отмена") } })
-    if (edit) AlertDialog(onDismissRequest = { edit = false }, title = { Text("Свой прокси") },
-        text = { Column {
-            OutlinedTextField(address, { address = it.take(80) }, label = { Text("IPv4:порт") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), isError = address.isNotBlank() && publicEndpoint(address) == null)
-            Text("HTTP CONNECT или socks5://IPv4:порт, без пароля. Только публичный IP.", style = MaterialTheme.typography.bodySmall)
-        } }, confirmButton = { Button({ routes.refresh(address); edit = false; address = "" }, enabled = publicEndpoint(address) != null) { Text("Проверить") } },
-        dismissButton = { TextButton({ edit = false }) { Text("Отмена") } })
+    if (edit) {
+        var host by remember { mutableStateOf("") }
+        var port by remember { mutableStateOf("") }
+        var socks by remember { mutableStateOf(true) }
+        val endpoint = publicEndpoint((if (socks) "socks5://" else "http://") + "$host:$port")
+        AlertDialog(onDismissRequest = { edit = false }, title = { Text("Прокси-сервер") },
+            text = { Column {
+                for (type in listOf(true, false)) Row(Modifier.fillMaxWidth().pressAction { socks = type }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (type) "Прокси SOCKS5" else "HTTP CONNECT", Modifier.weight(1f))
+                    RadioButton(socks == type, onClick = null)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(host, { host = it.trim().take(15) }, Modifier.weight(2f), label = { Text("Сервер") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                    OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, Modifier.weight(1f), label = { Text("Порт") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                }
+                Text("Публичный IPv4 без авторизации", style = MaterialTheme.typography.bodySmall)
+            } }, confirmButton = { Button({ endpoint?.let { routes.refresh(it); edit = false } }, enabled = endpoint != null && !paused) { Text("Проверить") } },
+            dismissButton = { TextButton({ edit = false }) { Text("Отмена") } })
+    }
     selection?.let { row ->
         AlertDialog(onDismissRequest = { selection = null }, title = { Text("Подключение") },
             text = { Column {

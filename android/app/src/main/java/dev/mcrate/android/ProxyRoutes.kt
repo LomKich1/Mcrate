@@ -1,6 +1,9 @@
 package dev.mcrate.android
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -100,6 +103,31 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     private val current = MutableStateFlow(NetworkState(mode, saved("sc"), saved("yt"), readResults()))
     val state = current.asStateFlow()
     private var work: Job? = null
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private val exclusions = MutableStateFlow(prefs.getStringSet("exclude", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet())
+    val excluded = exclusions.asStateFlow()
+    private val bypass = MutableStateFlow(false)
+    val paused = bypass.asStateFlow()
+    private val switching = MutableStateFlow(prefs.getBoolean("switching", true))
+    val autoSwitch = switching.asStateFlow()
+
+    fun setAutoSwitch(value: Boolean) {
+        prefs.edit().putBoolean("switching", value).apply()
+        switching.value = value
+    }
+
+    fun setExcluded(types: Set<Int>) {
+        prefs.edit().putStringSet("exclude", types.map { it.toString() }.toSet()).apply()
+        exclusions.value = types
+        updateNetwork()
+    }
+
+    private fun updateNetwork() {
+        val caps = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+        bypass.value = caps != null && exclusions.value.any { caps.hasTransport(it) }
+        if (bypass.value && state.value.busy) cancel()
+    }
+
     private var timer: Job? = null
     private val duration = MutableStateFlow(prefs.getInt("minutes", 0))
     val minutes = duration.asStateFlow()
@@ -129,7 +157,7 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
 
     @Synchronized fun catalog(): OnlineCatalog {
         val s = state.value
-        if (s.mode == RouteMode.Off || s.sc == null && s.yt == null) {
+        if (paused.value || s.mode == RouteMode.Off || s.sc == null && s.yt == null) {
             guest = null
             pair = null
             return direct
@@ -143,10 +171,17 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     }
 
     fun install() {
+        updateNetwork()
+        connectivity?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                scope.launch { updateNetwork() }
+            }
+            override fun onLost(network: Network) { scope.launch { updateNetwork() } }
+        })
         val original = ProxySelector.getDefault()
         ProxySelector.setDefault(object : ProxySelector() {
             override fun select(uri: URI): List<Proxy> {
-                val address = if (uri.scheme == "https") routeFor(uri.host.orEmpty().lowercase(), state.value) else null
+                val address = if (!paused.value && uri.scheme == "https") routeFor(uri.host.orEmpty().lowercase(), state.value) else null
                 if (address == null) return original?.select(uri) ?: listOf(Proxy.NO_PROXY)
                 val endpoint = address.removePrefix("socks5h://")
                 val type = if (endpoint == address) Proxy.Type.HTTP else Proxy.Type.SOCKS
@@ -200,7 +235,7 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
 
     @Synchronized fun rotate(cloud: Boolean, failed: String?): Boolean {
         val s = state.value
-        if (s.mode != RouteMode.Auto || s.busy) return false
+        if (paused.value || !switching.value || s.mode != RouteMode.Auto || s.busy) return false
         if (failed != (if (cloud) s.sc else s.yt)) return true
         val backup = s.results.filter { it.address.isNotEmpty() && it.address != failed && it.delay(cloud) != null }
             .minByOrNull { it.delay(cloud)!! } ?: return false
@@ -221,7 +256,7 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     }
 
     @Synchronized fun refresh(manual: String? = null) {
-        if (current.value.busy || manual != null && publicEndpoint(manual) == null) return
+        if (paused.value || current.value.busy || manual != null && publicEndpoint(manual) == null) return
         cancel()
         val old = state.value
         current.value = old.copy(busy = true, message = "Проверяем доступ к каталогам…")
