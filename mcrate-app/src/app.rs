@@ -168,6 +168,8 @@ pub struct McrateApp {
     pub track_menu: Option<crate::ui::track_menu::OpenTrackMenu>,
     /// Открытое окно плейлистов (выбор плейлиста для трека, создание, переименование, удаление), см. `ui/playlists.rs`.
     pub playlist_dialog: Option<crate::ui::playlists::PlaylistDialog>,
+    /// Импорт открывается поверх настроек или поиска, не внутри двойного прохода стекла.
+    pub import_dialog: Option<crate::ui::import::ImportDialog>,
     /// Какой плейлист открыт на экране `View::CollectionPlaylist`.
     pub open_playlist: Option<u64>,
     /// Копия открытой подборки: пересчёт ленты не меняет список под курсором.
@@ -294,6 +296,7 @@ impl McrateApp {
             robot_token_sign_in_pending: false,
             track_menu: None,
             playlist_dialog: None,
+            import_dialog: None,
             open_playlist: None,
             open_mix: None,
             background: Default::default(),
@@ -749,6 +752,7 @@ impl eframe::App for McrateApp {
         self.show_robot_token_dialog(&ctx, &theme);
         self.show_playlist_dialog(&ctx, &theme);
         self.show_settings_menu(&ctx, &theme);
+        self.show_import_dialog(&ctx, &theme);
         fonts::apply_selection(&ctx, &mut self.settings);
         // После настроек: окно открывают из них, и оно должно лежать сверху.
         self.show_background_editor(&ctx, &theme);

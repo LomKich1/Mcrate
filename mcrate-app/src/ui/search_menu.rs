@@ -137,7 +137,7 @@ impl McrateApp {
         let (head, surface) = morph(origin, target, t);
         let reveal = ((t - 0.60) / 0.35).clamp(0.0, 1.0);
         let area = Modal::default_area(id).anchor(Align2::LEFT_TOP, surface.min - window.min).fade_in(false).constrain(false);
-        let nested = self.track_menu.is_some() || self.playlist_dialog.is_some() || self.share.is_some();
+        let nested = self.track_menu.is_some() || self.playlist_dialog.is_some() || self.import_dialog.is_some() || self.share.is_some();
         let escape = !nested && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let dim = Color32::from_black_alpha((107.0 * t) as u8);
         let modal = Modal::new(id).area(area).frame(Frame::NONE).backdrop_color(dim).show(ctx, |ui| {

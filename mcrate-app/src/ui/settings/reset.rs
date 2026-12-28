@@ -56,6 +56,7 @@ impl McrateApp {
         self.ctl.restore_volume(Volume::restore(self.prefs.volume, self.prefs.volume_before_mute));
         self.track_menu = None;
         self.playlist_dialog = None;
+        self.import_dialog = None;
         self.open_playlist = None;
         self.open_mix = None;
         self.reset_home_search();

@@ -79,6 +79,7 @@ enum MenuAction {
     AddToQueue,
     /// Открыть окно выбора плейлиста для этого трека.
     AddToPlaylist,
+    Import,
     Share,
     CopyLink,
     /// Сохранить онлайн-трек в постоянную папку загрузок.
@@ -248,7 +249,10 @@ impl McrateApp {
         };
         let downloadable =
             open.track.provider != ProviderKind::Local && (self.search_menu.visible || self.view != View::CollectionDownloaded);
-        let items = menu_items(downloadable, has_link(&open.track), removal);
+        let mut items = menu_items(downloadable, has_link(&open.track), removal);
+        if matches!(open.track.provider, ProviderKind::Deezer | ProviderKind::Yandex | ProviderKind::Vk | ProviderKind::Spotify) {
+            items.insert(2, (MenuAction::Import, Icon::Search, "Импорт трека"));
+        }
         // В Liquid Glass рамка без заливки: под пунктами настоящее стекло.
         let glassy = theme.glass_active();
         let frame = if glassy { glass_frame(theme) } else { m3_frame(theme) };
@@ -292,6 +296,7 @@ impl McrateApp {
             match action {
                 MenuAction::AddToQueue => self.ctl.add_to_queue(track),
                 MenuAction::AddToPlaylist => self.playlist_dialog = Some(PlaylistDialog::Pick(track)),
+                MenuAction::Import => self.import_dialog = Some(crate::ui::import::ImportDialog::for_track(&track)),
                 MenuAction::Download => self.ctl.download_track(track),
                 MenuAction::Share => self.share = Some(track_share(&track, false)),
                 MenuAction::CopyLink => self.share = Some(track_share(&track, true)),

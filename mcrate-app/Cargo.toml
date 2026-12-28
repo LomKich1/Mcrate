@@ -28,7 +28,7 @@ material-colors = "0.5"
 # Системные диалоги выбора файлов/папок
 rfd = "0.18"
 # tokio нужен Controller: многопоточная среда для поиска (SoundCloud) и block_on для локальной библиотеки
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 
 # Только Windows: winit даёт доступ к DWM (Mica/Acrylic) через WindowExtWindows.

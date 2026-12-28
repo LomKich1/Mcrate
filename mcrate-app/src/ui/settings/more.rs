@@ -205,6 +205,11 @@ impl McrateApp {
         let yt_dialog_id = egui::Id::unique("youtube_account_dialog");
         let client_id_dialog_id = egui::Id::unique("soundcloud_client_id_dialog");
         let app = self;
+        let import = Row::new(mi::ICON_MUSIC_NOTE, "Импорт треков", Trailing::Chevron)
+            .with_subtitle("Из другого сервиса по ссылке или из файла");
+        if settings_group(ui, theme, "import_tracks", vec![import]).is_some() {
+            app.import_dialog = Some(Default::default());
+        }
         group_label(ui, theme, "Источники музыки");
         let soundcloud_value = account_value(app.ctl.soundcloud_state());
         let youtube_value = account_value(app.ctl.youtube_state());

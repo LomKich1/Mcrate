@@ -20,6 +20,7 @@ pub(crate) mod column_resize;
 pub(crate) mod components;
 pub(crate) mod format;
 pub(crate) mod home;
+pub(crate) mod import;
 pub(crate) mod layout;
 pub(crate) mod library;
 pub(crate) mod library_entries;
