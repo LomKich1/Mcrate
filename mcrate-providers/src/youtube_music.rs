@@ -50,6 +50,11 @@ impl YoutubeMusicProvider {
         })
     }
 
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
+    }
+
     /// Токен продолжения остаётся в памяти конкретного запроса и не попадает в журнал.
     pub async fn search_page(&self, query: &str, cursor: Option<&str>) -> ProviderResult<(Vec<Track>, Option<String>)> {
         let mut body = context_body();

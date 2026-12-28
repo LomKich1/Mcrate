@@ -196,6 +196,11 @@ impl SoundCloudProvider {
         })
     }
 
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.client = client;
+        self
+    }
+
     /// Включает хранение client_id в файле. Добыча client_id с сайта долгая (качаются большие скрипты:
     /// на медленном интернете это полминуты), поэтому делаем её один раз, а не при каждом запуске.
     /// client_id публичный, секретов в файле нет. Вызывать сразу после создания: `new()?.with_client_id_file(путь)`.
@@ -1262,6 +1267,15 @@ async fn get_text_retry(client: &reqwest::Client, url: &str) -> Option<String> {
 
 /// Добывает client_id: открывает главную страницу, находит её скрипты и ищет в них client_id.
 async fn fetch_client_id(client: &reqwest::Client) -> ProviderResult<String> {
+    // Мобильная страница отдаёт публичный идентификатор приложения прямо в конфигурации.
+    // Для холодного старта не нужно загружать весь набор десктопных скриптов.
+    #[cfg(target_os = "android")]
+    if let Ok(Ok(Some(id))) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        let response = client.get("https://m.soundcloud.com/").send().await?.error_for_status()?;
+        Ok::<_, reqwest::Error>(mobile_client_id(&response.text().await?))
+    }).await {
+        return Ok(id);
+    }
     let html = client.get("https://soundcloud.com/").send().await.map_err(net_err)?.text().await.map_err(net_err)?;
     let scripts = find_script_urls(&html);
     let mut failed = 0; // сколько скриптов не скачалось
@@ -1279,6 +1293,14 @@ async fn fetch_client_id(client: &reqwest::Client) -> ProviderResult<String> {
         "client_id не найден в скриптах soundcloud.com (не скачалось скриптов: {failed} из {}; сайт мог измениться или соединение нестабильно)",
         scripts.len()
     )))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn mobile_client_id(html: &str) -> Option<String> {
+    let (_, config) = html.split_once("\"host\":\"m.soundcloud.com\"")?;
+    let (_, value) = config.split('}').next()?.split_once("\"clientId\":\"")?;
+    let (id, _) = value.split_once('"')?;
+    is_client_id_shape(id).then(|| id.to_string())
 }
 
 /// Ищет в HTML адреса скриптов (.js) с a-v2.sndcdn.com.
@@ -1636,6 +1658,14 @@ mod tests {
             <link href="https://a-v2.sndcdn.com/assets/style.css">
             <script src="https://a-v2.sndcdn.com/assets/0-abc.js"></script>"#;
         assert_eq!(find_script_urls(html), vec!["https://a-v2.sndcdn.com/assets/0-abc.js"]);
+    }
+
+    #[test]
+    fn mobile_configuration_requires_host_and_public_id_in_one_object() {
+        let config = r#"{"host":"m.soundcloud.com","port":"80","clientId":"12345678901234567890123456789012"}"#;
+        assert!(mobile_client_id(config).is_some());
+        assert!(mobile_client_id(&config.replace("80", "80}" )).is_none());
+        assert!(mobile_client_id(&config.replace("1234", "")).is_none());
     }
 
     #[test]

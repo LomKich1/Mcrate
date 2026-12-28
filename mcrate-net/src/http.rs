@@ -29,7 +29,25 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 
 /// Создаёт HTTP-клиент. Один клиент можно использовать для многих запросов (он держит соединения).
 pub fn build_client() -> Result<reqwest::Client, ProviderError> {
-    client_builder()
+    routed_client(None)
+}
+
+/// Отдельный пул для маршрута. Смена адреса не переиспользует старые CONNECT-туннели.
+pub fn routed_client(proxy: Option<String>) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = client_builder();
+    if let Some(endpoint) = proxy {
+        let (scheme, socket) = match endpoint.strip_prefix("socks5h://") {
+            Some(value) => ("socks5h", value),
+            None => ("http", endpoint.as_str()),
+        };
+        let address: std::net::SocketAddrV4 = socket.parse().map_err(|_| ProviderError::Unsupported)?;
+        let ip = address.ip();
+        if address.port() == 0 || ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_multicast() {
+            return Err(ProviderError::Unsupported);
+        }
+        builder = builder.proxy(reqwest::Proxy::https(format!("{scheme}://{address}")).map_err(net_err)?).https_only(true);
+    }
+    builder
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10)) // на установку соединения даём 10 секунд
         .read_timeout(Duration::from_secs(30)) // если данные не приходят 30 секунд подряд, сдаёмся

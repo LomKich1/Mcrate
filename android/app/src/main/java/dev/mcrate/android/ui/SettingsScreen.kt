@@ -23,7 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 private enum class Section(val title: String) {
-    Root("Настройки"), Accounts("Аккаунты"), Design("Оформление"), Background("Фон приложения"),
+    Root("Настройки"), Accounts("Аккаунты"), Proxy("Прокси"), Design("Оформление"), Background("Фон приложения"),
     Effects("Эффекты"), Glass("Параметры стекла"), About("О приложении"),
 }
 internal typealias Change = (Appearance) -> Unit
@@ -49,6 +49,7 @@ private fun SettingsScreen(section: Section, close: () -> Unit, change: Change) 
                 Section.Glass -> GlassOptions(a, change)
                 Section.About -> AboutOptions()
                 Section.Accounts -> AccountOptions()
+                Section.Proxy -> ProxyOptions()
             }
         }
     }) { child, back -> SettingsScreen(child, back, change) }
@@ -68,10 +69,13 @@ private fun SettingsPage(section: Section, close: () -> Unit, content: @Composab
             }, scrollBehavior = behavior)
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                content()
+            val body: @Composable () -> Unit = {
+                Column(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    content()
+                }
             }
+            if (section == Section.Proxy) ProxyRefresh(body) else body()
         }
     }
 }
@@ -96,7 +100,9 @@ private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) 
         Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
             change(a.copy(autoplay = !a.autoplay))
         })
+    val network by (LocalContext.current.applicationContext as McrateApplication).routes.state.collectAsState()
     SettingsGroup("Mcrate",
+        Setting(Icons.Rounded.VpnLock, "Прокси", network.mode.title) { open(Section.Proxy) },
         Setting(Icons.Rounded.AccountCircle, "Аккаунты", "YouTube и SoundCloud") { open(Section.Accounts) },
         Setting(Icons.Rounded.Info, "О приложении", "Версия и система") { open(Section.About) })
 }

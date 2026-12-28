@@ -1,0 +1,237 @@
+package dev.mcrate.android
+
+import android.content.Context
+import android.os.SystemClock
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import uniffi.mcrate_ffi.OnlineCatalog
+import java.io.IOException
+import java.net.*
+import javax.net.ssl.HttpsURLConnection
+
+internal enum class RouteMode(val title: String) { Off("Выкл."), Auto("Авто"), Manual("Вручную") }
+internal data class RouteResult(val address: String, val country: String, val sc: Long?, val yt: Long?) {
+    fun delay(cloud: Boolean) = if (cloud) sc else yt
+}
+internal data class NetworkState(
+    val mode: RouteMode = RouteMode.Off, val sc: String? = null, val yt: String? = null,
+    val results: List<RouteResult> = emptyList(), val busy: Boolean = false, val message: String? = null,
+)
+
+// Не резолвим имена из чужих списков. Запрещены локальные, служебные и неоднозначные IPv4.
+internal fun publicEndpoint(raw: String): String? {
+    val text = raw.trim()
+    val socks = text.startsWith("socks5://") || text.startsWith("socks5h://")
+    val value = if (socks) text.substringAfter("://") else text.removePrefix("http://")
+    val host = value.substringBefore(':')
+    val port = value.substringAfter(':', "").toIntOrNull() ?: return null
+    val parts = host.split('.').map { it.toIntOrNull() ?: return null }
+    if (parts.size != 4 || parts.any { it !in 0..255 } || port !in 1..65535 || value != "${parts.joinToString(".")}:$port") return null
+    val (a, b, c) = parts
+    if (a in listOf(0, 10, 127) || a >= 224 || a == 100 && b in 64..127 || a == 169 && b == 254 ||
+        a == 172 && b in 16..31 || a == 192 && (b == 168 || b == 0 || b == 88 && c == 99) ||
+        a == 198 && (b in 18..19 || b == 51 && c == 100) || a == 203 && b == 0 && c == 113) return null
+    return if (socks) "socks5h://$value" else value
+}
+
+internal fun routeFor(host: String, state: NetworkState): String? {
+    fun domain(value: String) = host == value || host.endsWith(".$value")
+    if (state.mode == RouteMode.Off) return null
+    return when {
+        domain("sndcdn.com") || domain("soundcloud.com") -> state.sc
+        domain("googlevideo.com") || domain("ytimg.com") || domain("youtube.com") || host == "lh3.googleusercontent.com" || host == "yt3.googleusercontent.com" || host == "yt3.ggpht.com" -> state.yt
+        else -> null
+    }
+}
+
+private fun downloadList(url: String): String {
+    val connection = URL(url).openConnection(Proxy.NO_PROXY) as HttpsURLConnection
+    return try {
+        connection.connectTimeout = 5000
+        connection.readTimeout = 6000
+        connection.instanceFollowRedirects = false
+        require(connection.responseCode == 200)
+        connection.inputStream.bufferedReader().use { input ->
+            val data = StringBuilder()
+            val buffer = CharArray(8192)
+            while (true) {
+                val size = input.read(buffer)
+                if (size < 0) break
+                require(data.length + size <= 6_000_000)
+                data.append(buffer, 0, size)
+            }
+            data.toString()
+        }
+    } finally { connection.disconnect() }
+}
+
+private fun candidates(): Map<String, String> {
+    val found = linkedMapOf<String, String>()
+    val countries = mutableSetOf<String>()
+    val other = mutableMapOf<String, String>()
+    runCatching {
+        val rows = JSONArray(downloadList("https://raw.githubusercontent.com/monosans/proxy-list/main/proxies.json"))
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val protocol = row.optString("protocol")
+            if (protocol !in listOf("http", "socks5") || !row.isNull("username")) continue
+            val key = publicEndpoint("$protocol://${row.optString("host")}:${row.optInt("port")}") ?: continue
+            val country = row.optJSONObject("geolocation")?.optJSONObject("country")?.optString("iso_code") ?: continue
+            if (country !in listOf("US", "NL", "DE", "PL", "GB", "FR", "SE", "FI", "CA", "AT", "CZ", "IT", "ES", "CH", "RO", "HU", "BG", "TR", "JP", "KR")) continue
+            if (countries.add("$protocol:$country")) found[key] = country else other[key] = country
+        }
+    }
+    val fallback = runCatching {
+        downloadList("https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt")
+            .lineSequence().mapNotNull(::publicEndpoint).toList().shuffled().take(4)
+    }.getOrDefault(emptyList())
+    val (socks, web) = found.entries.partition { it.key.startsWith("socks5h://") }
+    val sample = socks.shuffled().take(9) + web.shuffled().take(3) + other.entries.shuffled().take(2)
+    return sample.associate { it.toPair() } + fallback.associateWith { "HTTP" }
+}
+
+internal class ProxyRoutes(private val context: Context, private val scope: CoroutineScope) {
+    private val prefs = context.getSharedPreferences("proxy-routes", Context.MODE_PRIVATE)
+    private val mode = RouteMode.entries.find { it.name == prefs.getString("mode", null) } ?: RouteMode.Off
+    private fun saved(key: String) = prefs.getString(key, null)?.let(::publicEndpoint)
+    private val current = MutableStateFlow(NetworkState(mode, saved("sc"), saved("yt"), readResults()))
+    val state = current.asStateFlow()
+    private var work: Job? = null
+    private var guest: OnlineCatalog? = null
+    private var pair: Pair<String?, String?>? = null
+    private val direct by lazy { OnlineCatalog.open(context.cacheDir.absolutePath) }
+
+    @Synchronized fun catalog(): OnlineCatalog {
+        val s = state.value
+        if (s.mode == RouteMode.Off || s.sc == null && s.yt == null) {
+            guest = null
+            pair = null
+            return direct
+        }
+        val routes = s.sc to s.yt
+        if (pair != routes) {
+            guest = OnlineCatalog.routed(context.cacheDir.absolutePath, s.sc, s.yt)
+            pair = routes
+        }
+        return checkNotNull(guest)
+    }
+
+    fun install() {
+        val original = ProxySelector.getDefault()
+        ProxySelector.setDefault(object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> {
+                val address = if (uri.scheme == "https") routeFor(uri.host.orEmpty().lowercase(), state.value) else null
+                if (address == null) return original?.select(uri) ?: listOf(Proxy.NO_PROXY)
+                val endpoint = address.removePrefix("socks5h://")
+                val type = if (endpoint == address) Proxy.Type.HTTP else Proxy.Type.SOCKS
+                return listOf(Proxy(type, InetSocketAddress(endpoint.substringBefore(':'), endpoint.substringAfter(':').toInt())))
+            }
+            override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) {
+                if (routeFor(uri.host.orEmpty(), state.value) == null) original?.connectFailed(uri, sa, ioe)
+            }
+        })
+        if (mode == RouteMode.Auto && System.currentTimeMillis() - prefs.getLong("checked", 0) > 6 * 3600000L) refresh()
+    }
+
+    private fun readResults(): List<RouteResult> = runCatching {
+        val rows = JSONArray(prefs.getString("pool", "[]"))
+        List(rows.length()) { rows.getJSONArray(it) }.mapNotNull { row ->
+            val id = row.getString(0)
+            if (id.isNotEmpty() && publicEndpoint(id) == null) null else
+                RouteResult(id, row.getString(1), row.optLong(2).takeIf { it > 0 }, row.optLong(3).takeIf { it > 0 })
+        }
+    }.getOrDefault(emptyList())
+
+    @Synchronized private fun publish(next: NetworkState) {
+        current.value = next
+        val pool = JSONArray()
+        next.results.forEach { pool.put(JSONArray().put(it.address).put(it.country).put(it.sc ?: 0L).put(it.yt ?: 0L)) }
+        prefs.edit().putString("mode", next.mode.name).putString("sc", next.sc).putString("yt", next.yt)
+            .putString("pool", pool.toString()).apply()
+        if (next.mode == RouteMode.Off) { guest = null; pair = null }
+    }
+
+    fun cancel() {
+        work?.cancel()
+        current.value = state.value.copy(busy = false, message = null)
+    }
+
+    @Synchronized fun disable() {
+        cancel()
+        publish(NetworkState(results = state.value.results))
+    }
+
+    @Synchronized fun pin(row: RouteResult, cloud: Boolean) {
+        if (row.delay(cloud) == null || row !in state.value.results) return
+        cancel()
+        val s = state.value
+        val address = row.address.ifEmpty { null }
+        publish(s.copy(mode = RouteMode.Manual, sc = if (cloud) address else s.sc, yt = if (cloud) s.yt else address))
+    }
+
+    @Synchronized fun rotate(cloud: Boolean, failed: String?): Boolean {
+        val s = state.value
+        if (s.mode != RouteMode.Auto || s.busy) return false
+        if (failed != (if (cloud) s.sc else s.yt)) return true
+        val backup = s.results.filter { it.address.isNotEmpty() && it.address != failed && it.delay(cloud) != null }
+            .minByOrNull { it.delay(cloud)!! } ?: return false
+        val pool = s.results.map { if (it.address != failed) it else if (cloud) it.copy(sc = null) else it.copy(yt = null) }
+        publish(s.copy(sc = if (cloud) backup.address else s.sc, yt = if (cloud) s.yt else backup.address, results = pool))
+        return true
+    }
+
+    private fun probe(address: String, country: String, sc: Boolean, yt: Boolean): RouteResult {
+        val endpoint = address.ifEmpty { null }
+        val catalog = OnlineCatalog.routed(context.cacheDir.absolutePath, endpoint, endpoint)
+        fun time(cloud: Boolean): Long? {
+            val start = SystemClock.elapsedRealtime()
+            return if (catalog.probeService(cloud)) SystemClock.elapsedRealtime() - start else null
+        }
+        return try { RouteResult(address, country, if (sc) time(true) else null, if (yt) time(false) else null) }
+        finally { catalog.close() }
+    }
+
+    @Synchronized fun refresh(manual: String? = null) {
+        if (current.value.busy || manual != null && publicEndpoint(manual) == null) return
+        cancel()
+        val old = state.value
+        current.value = old.copy(busy = true, message = "Проверяем доступ к каталогам…")
+        work = scope.launch {
+            try {
+                if (manual != null) {
+                    val row = withContext(Dispatchers.IO) { probe(checkNotNull(publicEndpoint(manual)), "Свой", true, true) }
+                    val pool = (listOf(row) + old.results.filterNot { it.address == row.address }).take(24)
+                    publish(old.copy(results = pool, message = if (row.sc == null && row.yt == null) "Нет ответа от обоих сервисов" else "Выберите сервис для закрепления"))
+                    return@launch
+                }
+                val direct = withContext(Dispatchers.IO) { probe("", "Напрямую", true, true) }
+                val pool = mutableListOf(direct)
+                if (direct.sc == null || direct.yt == null) {
+                    val list = withContext(Dispatchers.IO) { candidates() }
+                    val cached = old.results.filter { it.address.isNotEmpty() && it.country != "Свой" }.take(4)
+                    val addresses = (cached.associate { it.address to it.country } + list).entries.take(18)
+                    for (batch in addresses.chunked(4)) {
+                        val sc = direct.sc == null && pool.count { it.sc != null } < 2
+                        val yt = direct.yt == null && pool.count { it.yt != null } < 2
+                        if (!sc && !yt) break
+                        current.value = current.value.copy(message = "Проверено: ${pool.size - 1} из ${addresses.size}")
+                        pool += batch.map { (ip, country) -> async(Dispatchers.IO) { probe(ip, country, sc, yt) } }.awaitAll()
+                    }
+                }
+                val good = pool.filter { it.sc != null || it.yt != null }.sortedBy { minOf(it.sc ?: Long.MAX_VALUE, it.yt ?: Long.MAX_VALUE) }
+                fun best(cloud: Boolean) = good.filter { it.delay(cloud) != null }.minByOrNull { it.delay(cloud)!! }?.address?.ifEmpty { null }
+                val missing = listOfNotNull("SoundCloud".takeIf { good.none { it.sc != null } }, "YouTube Music".takeIf { good.none { it.yt != null } })
+                val message = if (missing.isEmpty()) "Поиск доступен в обоих сервисах" else "Нет ответа: ${missing.joinToString()}"
+                if (good.isEmpty()) {
+                    current.value = old.copy(message = "$message. Маршруты не изменены.")
+                    return@launch
+                }
+                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + old.results.filter { it.country == "Свой" }, message = message))
+                prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { current.value = old.copy(message = "Не удалось проверить прокси") }
+        }
+    }
+}

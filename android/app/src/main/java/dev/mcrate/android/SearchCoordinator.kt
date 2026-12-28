@@ -31,6 +31,7 @@ internal class SearchCoordinator(
     private val catalog: () -> OnlineCatalog,
     private val searches: CoroutineDispatcher,
     private val preferences: SharedPreferences,
+    private val routes: ProxyRoutes? = null,
 ) {
     val history = RecentSearches(preferences)
     private val profiles = MutableStateFlow<List<CloudProfile>?>(emptyList())
@@ -105,7 +106,13 @@ internal class SearchCoordinator(
     }
 
     private fun fetch(provider: Provider, query: String, cursor: String?): Reply = try {
-        val page = catalog().searchPage(provider.source.providerKey(), query, cursor)
+        val state = routes?.state?.value
+        fun request() = catalog().searchPage(provider.source.providerKey(), query, cursor)
+        val page = try { request() } catch (e: CatalogException.Network) {
+            val cloud = provider.source == "soundcloud"
+            if (routes?.rotate(cloud, if (cloud) state?.sc else state?.yt) != true) throw e
+            request()
+        }
         Reply(provider, page.tracks, page.next)
     } catch (cancelled: CancellationException) {
         throw cancelled

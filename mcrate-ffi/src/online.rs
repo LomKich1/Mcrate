@@ -96,6 +96,8 @@ pub struct OnlineCatalog {
     pub(super) lyrics: mcrate_lyrics::LyricsEngine,
     pub(super) soundcloud: SoundCloudProvider,
     youtube: YoutubeMusicProvider,
+    sc_proxy: Option<String>,
+    yt_proxy: Option<String>,
 }
 
 impl OnlineCatalog {
@@ -141,11 +143,37 @@ pub fn suggestions(query: String, tracks: Vec<SongInfo>) -> Vec<String> {
 impl OnlineCatalog {
     #[uniffi::constructor]
     pub fn open(cache_dir: String) -> Result<Arc<Self>, CatalogError> {
+        Self::routed(cache_dir, None, None)
+    }
+
+    #[uniffi::constructor]
+    pub fn routed(cache_dir: String, sc_proxy: Option<String>, yt_proxy: Option<String>) -> Result<Arc<Self>, CatalogError> {
         let runtime = Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_| CatalogError::Network)?;
-        let soundcloud = SoundCloudProvider::new()?.with_client_id_file(PathBuf::from(cache_dir).join("soundcloud_client_id.txt"));
-        let youtube = YoutubeMusicProvider::new()?;
+        let mut soundcloud = SoundCloudProvider::new()?.with_client_id_file(PathBuf::from(cache_dir).join("soundcloud_client_id.txt"));
+        let mut youtube = YoutubeMusicProvider::new()?;
+        if sc_proxy.is_some() {
+            soundcloud = soundcloud.with_http_client(mcrate_net::http::routed_client(sc_proxy.clone())?);
+        }
+        if yt_proxy.is_some() {
+            youtube = youtube.with_http_client(mcrate_net::http::routed_client(yt_proxy.clone())?);
+        }
         let lyrics = crate::lyrics::engine(&runtime);
-        Ok(Arc::new(Self { runtime, lyrics, soundcloud, youtube }))
+        Ok(Arc::new(Self { runtime, lyrics, soundcloud, youtube, sc_proxy, yt_proxy }))
+    }
+
+    /// Проверяем выдачу гостевого каталога, не используем токены и историю пользователя.
+    pub fn probe_service(&self, soundcloud: bool) -> bool {
+        self.runtime.block_on(async {
+            let search = async {
+                if soundcloud {
+                    self.soundcloud.search_page("Vivaldi", 0).await
+                } else {
+                    self.youtube.search_page("Vivaldi", None).await
+                }
+            };
+            matches!(tokio::time::timeout(std::time::Duration::from_secs(if soundcloud { 9 } else { 6 }), search).await,
+                Ok(Ok((rows, _))) if !rows.is_empty())
+        })
     }
 
     pub fn search(&self, source: String, query: String) -> Result<Vec<SongInfo>, CatalogError> {
@@ -201,7 +229,8 @@ impl OnlineCatalog {
         }
         self.runtime.block_on(async {
             let url = self.soundcloud.downloadable_file(id).await?;
-            let downloader = mcrate_net::StreamDownloader::new()?;
+            let proxy = if provider == ProviderKind::SoundCloud { &self.sc_proxy } else { &self.yt_proxy };
+            let downloader = mcrate_net::StreamDownloader::with_client(mcrate_net::http::routed_client(proxy.clone())?);
             let progress = mcrate_net::DownloadProgress::new();
             downloader.download_progressive(&StreamSource::DirectUrl(url), std::path::Path::new(&destination), &progress).await?;
             Ok(())

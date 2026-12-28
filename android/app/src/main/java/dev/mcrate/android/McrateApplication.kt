@@ -32,21 +32,24 @@ class McrateApplication : Application() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val store by lazy { MusicLibrary.open(filesDir.absolutePath) }
-    private val catalog by lazy { OnlineCatalog.open(cacheDir.absolutePath) }
+    internal val routes by lazy { ProxyRoutes(this, scope) }
+    private val accounts by lazy { OnlineCatalog.open(cacheDir.absolutePath) }
+    private val catalog get() = if (routes.state.value.mode == RouteMode.Off) accounts else routes.catalog()
     private val searches = Dispatchers.IO.limitedParallelism(2)
     private val updates = MutableStateFlow<QueueUpdate?>(null)
     private val collection = MutableStateFlow(LibraryState())
-    internal val soundCloud by lazy { SoundCloudSession(scope, TokenStore(this)) { catalog } }
+    internal val soundCloud by lazy { SoundCloudSession(scope, TokenStore(this)) { accounts } }
 
     override fun onCreate() {
         super.onCreate()
+        routes.install()
         soundCloud.restore()
     }
 
-    internal suspend fun cloudFollowing() = withContext(Dispatchers.IO) { catalog.soundcloudFollowing() }
-    internal suspend fun cloudPlaylist(id: String) = withContext(Dispatchers.IO) { catalog.soundcloudPlaylist(id).map { it.song() } }
+    internal suspend fun cloudFollowing() = withContext(Dispatchers.IO) { accounts.soundcloudFollowing() }
+    internal suspend fun cloudPlaylist(id: String) = withContext(Dispatchers.IO) { accounts.soundcloudPlaylist(id).map { it.song() } }
 
-    internal val searchCoordinator by lazy { SearchCoordinator(scope, { catalog }, searches, getSharedPreferences("search", MODE_PRIVATE)) }
+    internal val searchCoordinator by lazy { SearchCoordinator(scope, { catalog }, searches, getSharedPreferences("search", MODE_PRIVATE), routes) }
     internal val offline by lazy { OfflineTracks(this, scope, { catalog }) { song, saved ->
         withContext(io) { store.setDownloaded(song.info(), saved); refreshCollection() }
     } }
@@ -63,7 +66,14 @@ class McrateApplication : Application() {
     internal val message = notice.asStateFlow()
     internal fun clearMessage() { notice.value = null }
     internal fun report(text: String) { notice.value = text }
-    internal fun resolve(id: String) = catalog.resolve(id)
+    internal fun resolve(id: String): uniffi.mcrate_ffi.AudioLocation {
+        val cloud = id.startsWith("soundcloud:")
+        val state = routes.state.value
+        return try { catalog.resolve(id) } catch (e: uniffi.mcrate_ffi.CatalogException.Network) {
+            if (!routes.rotate(cloud, if (cloud) state.sc else state.yt)) throw e
+            catalog.resolve(id)
+        }
+    }
     internal suspend fun trackLink(id: String) = withContext(Dispatchers.IO) { catalog.trackLink(id) }
     internal suspend fun lyrics(song: Song) = withContext(Dispatchers.IO) { catalog.songText(song.info()) }
 
@@ -83,7 +93,7 @@ class McrateApplication : Application() {
             val bytes = readTrackList(input.file)
             ensureActive()
             catalog.importFile(store, job, input.target.key, input.fileName, bytes)
-        } else catalog.importLink(store, job, input.target.key, input.link, token)
+        } else (if (token == null) catalog else accounts).importLink(store, job, input.target.key, input.link, token)
     }
 
     internal fun localPlaylistSongs() = store.collection().local.map { it.song() }
