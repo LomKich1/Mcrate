@@ -21,6 +21,7 @@
 mod home; // лента главной и рекомендации
 pub(crate) mod import; // фоновый перенос метаданных в локальный плейлист
 mod likes_sync; // лайки и плейлисты аккаунтов: отправка и повторяющаяся сверка
+mod local_lyrics;
 mod lyrics; // мост к независимому движку текстов
 mod reset;
 mod youtube_account; // вход в YouTube Music по cookie // полный сброс: стирание локальных данных и выход из сервисов
@@ -147,6 +148,7 @@ pub struct Controller {
     covers: Option<Arc<CoverHub>>,
     /// Отдельный движок текстов; Controller только запускает запросы и передаёт состояние UI.
     lyrics_state: lyrics::LyricsState,
+    pub(crate) recognition: local_lyrics::Recognition,
     engine: Option<PlaybackEngine>,
     pub audio_error: Option<String>,
 
@@ -366,6 +368,7 @@ impl Controller {
             robot_check_status: None,
             covers,
             lyrics_state,
+            recognition: Default::default(),
             engine,
             audio_error,
             queue: QueueView { shuffle: false, repeat: RepeatMode::Off },
@@ -618,9 +621,7 @@ impl Controller {
         self.position = state.position;
         self.download_progress = state.download_progress;
         self.visualizer = engine.visualizer();
-        let lyrics_handle = self.rt().handle().clone();
-        self.lyrics_state.ensure_for_track(self.now.as_ref(), &lyrics_handle);
-        self.lyrics_state.poll();
+
         // Громкость не копируем: её хозяин Controller (ползунок двигается плавно, а снимок отстаёт на кадр).
         self.queue = QueueView { shuffle: state.shuffle, repeat: state.repeat };
         let now = Instant::now();
@@ -643,6 +644,29 @@ impl Controller {
     /// Сколько процентов трека скачано (только пока он докачивается во время игры).
     pub fn download_percent(&self) -> Option<u32> {
         self.download_progress.map(|f| (f.clamp(0.0, 1.0) * 100.0).round() as u32)
+    }
+
+    pub(crate) fn use_recognition(&self, prefs: &crate::settings::Preferences) -> bool {
+        prefs.local_lyrics || (prefs.lyrics_fallback && matches!(self.lyrics_status(),
+            LyricsStatus::NotFound | LyricsStatus::MissingMetadata | LyricsStatus::Unavailable | LyricsStatus::Error(_)))
+    }
+
+    pub(crate) fn update_lyrics(&mut self, prefs: &crate::settings::Preferences, visible: bool) {
+        let handle = self.rt().handle().clone();
+        let track = self.now.as_ref();
+        self.lyrics_state.ensure_for_track(if prefs.local_lyrics { None } else { track }, &handle);
+        if self.use_recognition(prefs) {
+            self.recognition.update(track, visible, prefs.auto_recognize, || {
+                let track = track?;
+                if track.provider == ProviderKind::Local {
+                    Some(PathBuf::from(&track.id))
+                } else {
+                    self.engine.as_ref()?.downloaded_file(track)
+                }
+            });
+        } else {
+            self.recognition.suspend();
+        }
     }
 
     pub(crate) fn lyrics(&self) -> Option<&Lyrics> {
@@ -677,6 +701,7 @@ impl Controller {
             || self.avatar_busy
             || self.subscriptions_syncing
             || self.account_syncing()
+            || self.recognition.running()
             || self.lyrics_state.is_loading()
     }
 

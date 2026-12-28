@@ -264,6 +264,11 @@ impl PlaybackEngine {
         self.downloads.dir()
     }
 
+    /// Только готовая постоянная копия, без сетевого запроса и временных файлов.
+    pub fn downloaded_file(&self, track: &Track) -> Option<PathBuf> {
+        self.downloads.find(&crate::stream_cache::StreamCache::stem(track))
+    }
+
     /// Метаданные треков, для которых в папке загрузок есть готовый аудиофайл.
     pub fn downloaded_tracks(&self) -> Vec<Track> {
         self.downloads.tracks()

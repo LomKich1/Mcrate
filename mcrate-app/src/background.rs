@@ -62,6 +62,7 @@ impl McrateApp {
         if unseen {
             // Окно скрыто: `ui` не вызывается, движок опрашиваем сами и просим разбудить нас снова.
             self.ctl.tick();
+            self.ctl.update_lyrics(&self.prefs, false);
             self.discard_pending_toasts_if_disabled();
             ctx.request_repaint_after(HIDDEN_TICK);
         }

@@ -29,6 +29,7 @@ rfd = "0.18"
 # tokio нужен Controller: многопоточная среда для поиска (SoundCloud) и block_on для локальной библиотеки
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Только Windows: winit даёт доступ к DWM (Mica/Acrylic) через WindowExtWindows.
 # Версия должна совпадать с той, что использует eframe (0.30.x).

@@ -63,6 +63,7 @@ pub(super) struct LyricsState {
     engine: Arc<LyricsEngine>,
     current_track: Option<TrackKey>,
     requested: Option<RequestKey>,
+    task: Option<tokio::task::JoinHandle<()>>,
     lyrics: Option<Lyrics>,
     /// Разобранные строки текущего текста: разбор один раз по приходу ответа, а не каждый кадр.
     timed: Vec<TimedLyricLine>,
@@ -104,6 +105,7 @@ impl LyricsState {
             engine,
             current_track: None,
             requested: None,
+            task: None,
             lyrics: None,
             timed: Vec::new(),
             status: LyricsStatus::Idle,
@@ -131,6 +133,7 @@ impl LyricsState {
 
     pub(super) fn ensure_for_track(&mut self, track: Option<&Track>, handle: &Handle) {
         let Some(track) = track else {
+            if let Some(task) = self.task.take() { task.abort(); }
             self.current_track = None;
             self.requested = None;
             self.lyrics = None;
@@ -176,10 +179,11 @@ impl LyricsState {
         let tx = self.tx.clone();
         let key = request_key;
         self.status = LyricsStatus::Loading;
-        handle.spawn(async move {
+        if let Some(task) = self.task.take() { task.abort(); }
+        self.task = Some(handle.spawn(async move {
             let result = engine.fetch_best(&query).await;
             let _ = tx.send(LyricsCompleted { key, result });
-        });
+        }));
     }
 
     pub(super) fn poll(&mut self) {

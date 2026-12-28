@@ -162,5 +162,17 @@ impl McrateApp {
             Row::plain("Автовоспроизведение", Trailing::Switch(&mut self.prefs.autoplay)),
         ];
         settings_group(ui, theme, "playback_other", rows);
+        group_label(ui, theme, "Текст трека · экспериментально");
+        let mut mode = if self.prefs.local_lyrics { 2 } else { usize::from(self.prefs.lyrics_fallback) };
+        let chips = ["Сервисы", "Сервисы + ИИ", "Только ИИ"].into_iter().map(Chip::new).collect();
+        let choice = Choice { chips, selected: &mut mode, stretch: false };
+        let mut rows = vec![Row::plain("Источник", Trailing::Choice(choice))];
+        if self.prefs.local_lyrics || self.prefs.lyrics_fallback {
+            rows.push(Row::plain("Распознавать при открытии текста", Trailing::Switch(&mut self.prefs.auto_recognize)));
+            rows.push(Row::plain("Показывать по одному слову", Trailing::Switch(&mut self.prefs.word_lyrics)));
+        }
+        settings_group(ui, theme, "local_lyrics", rows);
+        self.prefs.local_lyrics = mode == 2;
+        self.prefs.lyrics_fallback = mode == 1;
     }
 }

@@ -694,6 +694,9 @@ impl eframe::App for McrateApp {
             self.ctl.sync_now();
         }
         self.ctl.tick();
+        let visible = self.view == View::NowPlaying && self.shown_view == View::NowPlaying && self.np.lyrics_open
+            && !self.hidden_to_tray && !self.occlusion.is_occluded() && ctx.input(|i| i.focused && !i.viewport().minimized.unwrap_or(false));
+        self.ctl.update_lyrics(&self.prefs, visible);
         #[cfg(windows)]
         if let Some(smtc) = &mut self.smtc {
             smtc.sync(&self.ctl);

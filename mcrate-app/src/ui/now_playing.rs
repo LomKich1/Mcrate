@@ -111,7 +111,36 @@ impl McrateApp {
         }
     }
 
+    fn local_text(&self, ui: &mut Ui, theme: &Theme, track: &Track) -> Option<u64> {
+        let state = &self.ctl.recognition;
+        if state.lines.is_empty() {
+            if let Some(message) = state.message {
+                ui.label(RichText::new(message).size(15.0).color(theme.palette.on_surface_variant));
+            }
+            if state.running() {
+                super::widgets::loading_indicator(ui, theme, 36.0);
+            } else if super::widgets::dialog_button(ui, theme, "Распознать на ПК", None, super::widgets::ButtonKind::Tonal).clicked() {
+                state.manual.set(true);
+                ui.ctx().request_repaint();
+            }
+            return None;
+        }
+        let position = self.ctl.position().as_millis() as u64;
+        if self.prefs.word_lyrics {
+            if let Some(word) = state.word_at(position) {
+                ui.label(RichText::new(word).size(32.0).family(crate::fonts::bold()).color(theme.palette.primary));
+            }
+            return None;
+        }
+        let id = Id::unique(("local_lyrics", track.provider, &track.id));
+        let view = LyricsScroll::main(id, &state.lines, position);
+        lyrics_scroll(ui, theme, ui.available_rect_before_wrap(), view)
+    }
+
     fn lyrics_panel(&self, ui: &mut Ui, theme: &Theme, track: &Track) -> Option<u64> {
+        if self.ctl.use_recognition(&self.prefs) {
+            return self.local_text(ui, theme, track);
+        }
         let identity = (track.provider, &track.id);
         let message = match (self.ctl.lyrics_status(), self.ctl.lyrics()) {
             (LyricsStatus::Loading, _) => {
