@@ -29,6 +29,40 @@ pub fn parse_lrc(input: &str) -> Vec<TimedLyricLine> {
     lines
 }
 
+/// Сохраняем пословные метки Enhanced LRC. Не угадываем границы слов в обычной строке.
+pub fn parse_word_times(input: &str) -> Vec<(u64, u64, String)> {
+    let offset = read_offset(input).saturating_neg();
+    let mut words = Vec::new();
+    for raw in input.lines() {
+        let (stamps, body) = split_stamps(raw);
+        let [line] = stamps.as_slice() else { continue };
+        if !body.contains('<') { continue; }
+        let mut start = *line;
+        let mut row = Vec::new();
+        let mut rest = body;
+        loop {
+            let (text, tag) = rest.split_once('<').map_or((rest, None), |(head, tail)| (head, tail.split_once('>')));
+            let next = tag.and_then(|(time, _)| parse_stamp(time));
+            let end = next.unwrap_or_else(|| start.saturating_add(300));
+            if end < start || text.split_whitespace().count() > 1 {
+                row.clear();
+                break;
+            }
+            if !text.trim().is_empty() {
+                row.push((start.saturating_add_signed(offset), end.saturating_add_signed(offset), text.trim().to_owned()));
+            }
+            let (Some(time), Some((_, tail))) = (next, tag) else { break };
+            start = time;
+            rest = tail;
+        }
+        if !row.is_empty() && row.iter().map(|w| w.2.as_str()).eq(strip_word_stamps(body).split_whitespace()) {
+            words.extend(row);
+        }
+    }
+    words.sort_by_key(|w| w.0);
+    words
+}
+
 /// Обычный текст из LRC: без меток и служебных тегов, но с пометками вроде `[Chorus]`.
 pub(crate) fn plain_from_lrc(input: &str) -> String {
     input
@@ -121,6 +155,12 @@ mod tests {
     fn parses_multiple_stamps_and_offset() {
         let lines = parse_lrc("[ar:A]\n[offset:100]\n[00:01.20][00:02.3]Hello\n[01:03:45]World");
         assert_eq!(lines, vec![line(1_100, "Hello"), line(2_200, "Hello"), line(63_350, "World")]);
+    }
+
+    #[test]
+    fn exact_word_times_follow_offset_and_skip_plain_rows() {
+        let words = parse_word_times("[offset:100]\n[00:01]без меток\n[00:04]<00:04.10>раз <00:04.50>два<00:05>");
+        assert_eq!(words, vec![(4000, 4400, "раз".into()), (4400, 4900, "два".into())]);
     }
 
     #[test]

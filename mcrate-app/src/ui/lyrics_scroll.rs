@@ -44,6 +44,7 @@ pub(super) struct LyricsScroll<'a> {
     pub(super) id: Id,
     pub(super) lines: &'a [TimedLyricLine],
     pub(super) position_ms: u64,
+    pub(super) words: &'a [(u64, u64, String)],
     /// Размер шрифта активной строки.
     pub(super) font_size: f32,
     /// Отступ верха текущей фразы от верха области.
@@ -53,7 +54,7 @@ pub(super) struct LyricsScroll<'a> {
 impl<'a> LyricsScroll<'a> {
     /// Синхронный текст для экрана «Сейчас играет».
     pub(super) fn main(id: Id, lines: &'a [TimedLyricLine], position_ms: u64) -> Self {
-        Self { id, lines, position_ms, font_size: MAIN_FONT_SIZE, anchor: MAIN_ANCHOR }
+        Self { id, lines, position_ms, words: &[], font_size: MAIN_FONT_SIZE, anchor: MAIN_ANCHOR }
     }
 }
 
@@ -157,6 +158,61 @@ impl Browse {
     }
 }
 
+/// Строку не перевёрстываем: двигаем только вершины букв поверх готовой раскладки.
+fn lift_words(galley: &mut Arc<Galley>, view: &LyricsScroll<'_>, index: usize, accent: Color32, reduced: bool) {
+    if view.words.is_empty() { return; }
+    let from = view.lines[index].timestamp_ms;
+    let mut word = view.words.partition_point(|w| w.0 < from);
+    let text = view.lines[index].text.split_whitespace();
+    let until = view.lines.get(index + 1).map_or(u64::MAX, |l| l.timestamp_ms);
+    if !view.words[word..].iter().take_while(|w| w.0 < until).map(|w| w.2.as_str()).eq(text) { return; }
+    let mut inside = false;
+    for placed in &mut Arc::make_mut(galley).rows {
+        let row = Arc::make_mut(&mut placed.row);
+        let mut cursor = row.visuals.glyph_vertex_range.start;
+        let mut groups = Vec::new();
+        for glyph in &row.glyphs {
+            let visible = !glyph.uv_rect.is_nothing();
+            if glyph.chr.is_whitespace() {
+                if inside { word += 1; }
+                inside = false;
+            } else {
+                if !inside || groups.is_empty() { groups.push((word, cursor..cursor)); }
+                inside = true;
+                if visible { groups.last_mut().unwrap().1.end = cursor + 4; }
+            }
+            if visible { cursor += 4; }
+        }
+        for (number, range) in groups {
+            let Some((start, end, _)) = view.words.get(number) else { continue };
+            let stop = view.words.get(number + 1).map_or(u64::MAX, |w| w.0);
+            let t = word_lift(view.position_ms, *start, *end, stop);
+            if t == 0.0 { continue; }
+            let Some(vertices) = row.visuals.mesh.vertices.get_mut(range) else { continue };
+            if vertices.is_empty() { continue; }
+            let mut bounds = Rect::NOTHING;
+            for vertex in vertices.iter() { bounds.extend_with(vertex.pos); }
+            let center = bounds.center();
+            for vertex in vertices {
+                if reduced {
+                    vertex.color = accent;
+                } else {
+                    let grow = (5.0 / bounds.width().max(1.0)).min(0.12);
+                    vertex.pos += (vertex.pos - center) * (grow * t) - vec2(0.0, view.font_size * 0.16 * t);
+                }
+            }
+        }
+    }
+}
+
+fn word_lift(ms: u64, start: u64, end: u64, next: u64) -> f32 {
+    let finish = end.saturating_add(160).min(next.saturating_add(80));
+    let rise = ms.saturating_add(50).saturating_sub(start) as f32 / 125.0;
+    let fall = finish.saturating_sub(ms) as f32 / 140.0;
+    let t = rise.min(fall).min(1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Только возвращаем таймкод: команду движку отправляет владелец экрана.
 pub(super) fn lyrics_scroll(ui: &mut Ui, theme: &Theme, rect: Rect, view: LyricsScroll<'_>) -> Option<u64> {
     let width = rect.width() * WRAP_RATIO;
@@ -221,6 +277,10 @@ pub(super) fn lyrics_scroll(ui: &mut Ui, theme: &Theme, rect: Rect, view: Lyrics
             painter.add(super::ripple::hover_light(ui.ctx(), theme, bounds, 12.0, hover));
         }
         let color = theme.palette.on_surface.gamma_multiply(egui::lerp(alpha..=1.0, hover));
+        let mut galley = galley;
+        if index as isize == active {
+            lift_words(&mut galley, &view, index, theme.palette.primary.gamma_multiply(alpha), reduced);
+        }
         let mut shape = Shape::galley(pos2(0.0, 0.0), galley, color);
         shape.transform(TSTransform::new(center - vec2(0.0, half), scale));
         painter.add(shape);
@@ -278,6 +338,34 @@ mod tests {
     }
 
     const TOPS: [f32; 6] = [0.0, 100.0, 200.0, 300.0, 400.0, 500.0];
+
+    #[test]
+    fn only_active_word_moves_and_layout_is_unchanged() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let lines = [TimedLyricLine { timestamp_ms: 0, text: "раз два".into() }];
+            let words = [(0, 300, "раз".into()), (400, 700, "два".into())];
+            let mut view = LyricsScroll::main(Id::unique("words"), &lines, 500);
+            view.words = &words;
+            let base = layout_line(ui, &lines[0].text, view.font_size, 350.0);
+            let mut lifted = base.clone();
+            lift_words(&mut lifted, &view, 0, Color32::RED, false);
+            assert_eq!(base.size(), lifted.size());
+            let before = &base.rows[0].visuals.mesh.vertices;
+            let after = &lifted.rows[0].visuals.mesh.vertices;
+            assert_eq!(before[0].pos, after[0].pos);
+            assert!(before.last().unwrap().pos.y > after.last().unwrap().pos.y);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn word_lift_follows_the_voice_and_releases_before_a_gap() {
+        assert_eq!(word_lift(0, 100, 400, 600), 0.0);
+        assert_eq!(word_lift(250, 100, 400, 600), 1.0);
+        assert!(word_lift(500, 100, 400, 600) < 0.5);
+        assert_eq!(word_lift(600, 100, 400, 600), 0.0);
+    }
 
     #[test]
     fn scroll_runs_from_old_line_to_new() {

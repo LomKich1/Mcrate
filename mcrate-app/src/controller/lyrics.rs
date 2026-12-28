@@ -67,6 +67,7 @@ pub(super) struct LyricsState {
     lyrics: Option<Lyrics>,
     /// Разобранные строки текущего текста: разбор один раз по приходу ответа, а не каждый кадр.
     timed: Vec<TimedLyricLine>,
+    pub(super) words: Vec<(u64, u64, String)>,
     status: LyricsStatus,
     tx: mpsc::Sender<LyricsCompleted>,
     rx: mpsc::Receiver<LyricsCompleted>,
@@ -108,6 +109,7 @@ impl LyricsState {
             task: None,
             lyrics: None,
             timed: Vec::new(),
+            words: Vec::new(),
             status: LyricsStatus::Idle,
             tx,
             rx,
@@ -193,6 +195,7 @@ impl LyricsState {
             }
             let synced = completed.result.as_ref().ok().and_then(Option::as_ref).and_then(|l| l.synced.as_deref());
             self.timed = synced.map(mcrate_lyrics::parse_lrc).unwrap_or_default();
+            self.words = synced.map(mcrate_lyrics::parse_word_times).unwrap_or_default();
             match completed.result {
                 Ok(Some(lyrics)) => {
                     self.lyrics = Some(lyrics);

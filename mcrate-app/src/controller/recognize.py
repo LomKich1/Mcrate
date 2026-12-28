@@ -25,7 +25,8 @@ def decode(model, extractor, vocab, pcm, start, torch):
     end = min(len(pcm), start + STEP)
     data = extractor(pcm[left:end + PAD], sampling_rate=RATE, return_tensors='pt')
     with torch.inference_mode():
-        ids = model(**data).logits[0].argmax(-1).tolist()
+        inputs = {k: v.to(model.device) for k, v in data.items()}
+        ids = model(**inputs).logits[0].argmax(-1).tolist()
     result = []
     word = ''
     last = 0
@@ -69,8 +70,22 @@ def run(path):
             raise ValueError('duration')
         extractor = SeamlessM4TFeatureExtractor.from_pretrained(MODEL, local_files_only=True)
         model = Wav2Vec2BertForCTC.from_pretrained(MODEL, local_files_only=True, use_safetensors=True).eval()
+        # Не занимаем видеопамять при её нехватке. CPU остаётся резервным вариантом.
+        if sys.argv[3] == 'cuda' and torch.cuda.is_available():
+            try:
+                if torch.cuda.mem_get_info()[0] >= 5 * 1024**3:
+                    model.to('cuda')
+            except RuntimeError:
+                model.cpu()
+                torch.cuda.empty_cache()
         for start in range(state['offset'], len(pcm), STEP):
-            words = decode(model, extractor, vocab, pcm, start, torch)
+            try:
+                words = decode(model, extractor, vocab, pcm, start, torch)
+            except torch.cuda.OutOfMemoryError:
+                model.cpu()
+                torch.cuda.empty_cache()
+                words = decode(model, extractor, vocab, pcm, start, torch)
+            state['device'] = model.device.type
             for word in words:
                 if state['words'] and state['words'][-1][1] > word[0]:
                     if state['words'][-1][2] == word[2]:

@@ -656,12 +656,12 @@ impl Controller {
         let track = self.now.as_ref();
         self.lyrics_state.ensure_for_track(if prefs.local_lyrics { None } else { track }, &handle);
         if self.use_recognition(prefs) {
-            self.recognition.update(track, visible, prefs.auto_recognize, || {
+            self.recognition.update(track, visible, prefs.auto_recognize, prefs.lyrics_gpu, || {
                 let track = track?;
                 if track.provider == ProviderKind::Local {
                     Some(PathBuf::from(&track.id))
                 } else {
-                    self.engine.as_ref()?.downloaded_file(track)
+                    self.engine.as_ref()?.available_file(track)
                 }
             });
         } else {
@@ -676,6 +676,10 @@ impl Controller {
     /// Строки синхронного текста; пусто, если его нет.
     pub(crate) fn lyrics_lines(&self) -> &[mcrate_lyrics::TimedLyricLine] {
         self.lyrics_state.timed_lines()
+    }
+
+    pub(crate) fn lyrics_words(&self) -> &[(u64, u64, String)] {
+        &self.lyrics_state.words
     }
 
     pub(crate) fn lyrics_status(&self) -> &LyricsStatus {

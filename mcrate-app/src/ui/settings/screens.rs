@@ -167,9 +167,10 @@ impl McrateApp {
         let chips = ["Сервисы", "Сервисы + ИИ", "Только ИИ"].into_iter().map(Chip::new).collect();
         let choice = Choice { chips, selected: &mut mode, stretch: false };
         let mut rows = vec![Row::plain("Источник", Trailing::Choice(choice))];
+        rows.push(Row::plain("Выделять слова в строках", Trailing::Switch(&mut self.prefs.word_lyrics)));
         if self.prefs.local_lyrics || self.prefs.lyrics_fallback {
             rows.push(Row::plain("Распознавать при открытии текста", Trailing::Switch(&mut self.prefs.auto_recognize)));
-            rows.push(Row::plain("Показывать по одному слову", Trailing::Switch(&mut self.prefs.word_lyrics)));
+            rows.push(Row::plain("Использовать видеокарту NVIDIA (CUDA)", Trailing::Switch(&mut self.prefs.lyrics_gpu)));
         }
         settings_group(ui, theme, "local_lyrics", rows);
         self.prefs.local_lyrics = mode == 2;

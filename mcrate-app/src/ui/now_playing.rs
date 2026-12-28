@@ -126,14 +126,11 @@ impl McrateApp {
             return None;
         }
         let position = self.ctl.position().as_millis() as u64;
-        if self.prefs.word_lyrics {
-            if let Some(word) = state.word_at(position) {
-                ui.label(RichText::new(word).size(32.0).family(crate::fonts::bold()).color(theme.palette.primary));
-            }
-            return None;
-        }
         let id = Id::unique(("local_lyrics", track.provider, &track.id));
-        let view = LyricsScroll::main(id, &state.lines, position);
+        let mut view = LyricsScroll::main(id, &state.lines, position);
+        if self.prefs.word_lyrics {
+            view.words = state.words();
+        }
         lyrics_scroll(ui, theme, ui.available_rect_before_wrap(), view)
     }
 
@@ -158,7 +155,10 @@ impl McrateApp {
                 if !lines.is_empty() {
                     let rect = ui.available_rect_before_wrap();
                     let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
-                    let view = LyricsScroll::main(Id::unique(("np_lyrics_scroll", identity)), lines, position_ms);
+                    let mut view = LyricsScroll::main(Id::unique(("np_lyrics_scroll", identity)), lines, position_ms);
+                    if self.prefs.word_lyrics {
+                        view.words = self.ctl.lyrics_words();
+                    }
                     return lyrics_scroll(ui, theme, rect, view);
                 }
                 if let Some(text) = lyrics.text(mcrate_lyrics::LyricsTextKind::Plain) {

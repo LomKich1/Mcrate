@@ -17,13 +17,15 @@ pub(crate) struct Recognition {
     pub(crate) message: Option<&'static str>,
     pub(crate) manual: Cell<bool>,
     checked: bool,
+    retry_cache: Option<Instant>,
+    queued: bool,
 }
 
 fn root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Mcrate/LyricsLab"))
 }
 
-fn start(path: &Path, recognize: bool) -> Option<Child> {
+fn start(path: &Path, recognize: bool, gpu: bool) -> Option<Child> {
     let root = root()?;
     let mut cmd = Command::new(root.join("runtime/Scripts/python.exe"));
     #[cfg(windows)]
@@ -36,6 +38,7 @@ fn start(path: &Path, recognize: bool) -> Option<Child> {
         .args(["-E", "-P", "-c", include_str!("recognize.py")])
         .arg(path)
         .arg(if recognize { "run" } else { "cached" })
+        .arg(if gpu { "cuda" } else { "cpu" })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -44,7 +47,10 @@ fn start(path: &Path, recognize: bool) -> Option<Child> {
 }
 
 impl Recognition {
-    pub(crate) fn word_at(&self, ms: u64) -> Option<&str> {
+    pub(crate) fn words(&self) -> &[(u64, u64, String)] { &self.words }
+
+    #[cfg(test)]
+    fn word_at(&self, ms: u64) -> Option<&str> {
         let i = self.words.partition_point(|w| w.0 <= ms).checked_sub(1)?;
         let (_, end, word) = &self.words[i];
         (ms < end.saturating_add(350)).then_some(word)
@@ -61,10 +67,12 @@ impl Recognition {
         }
         self.started = None;
         self.checked = false;
+        self.retry_cache = None;
+        self.queued = false;
         self.manual.set(false);
     }
 
-    pub(super) fn update(&mut self, track: Option<&Track>, visible: bool, automatic: bool, path: impl FnOnce() -> Option<PathBuf>) {
+    pub(super) fn update(&mut self, track: Option<&Track>, visible: bool, automatic: bool, gpu: bool, path: impl FnOnce() -> Option<PathBuf>) {
         let Some(track) = track else {
             *self = Self::default();
             return;
@@ -82,16 +90,21 @@ impl Recognition {
             return;
         }
         let manual = self.manual.replace(false);
-        if !self.words.is_empty() || (self.checked && !manual) {
+        let retry = self.retry_cache.is_some_and(|time| time.elapsed().as_secs() >= 3);
+        if !self.words.is_empty() || (self.checked && !manual && !retry) {
             return;
         }
         self.checked = true;
         let Some(path) = path().filter(|p| p.is_file()) else {
-            self.message = Some("Для распознавания нужен локальный или скачанный трек.");
+            self.retry_cache = Some(Instant::now());
+            self.queued |= manual;
+            self.message = Some("В кеше пока нет полного трека. Ожидаем завершения загрузки…");
             return;
         };
-        let recognize = manual || automatic;
-        self.task = start(&path, recognize);
+        self.retry_cache = None;
+        let recognize = manual || automatic || self.queued;
+        self.queued = false;
+        self.task = start(&path, recognize, gpu);
         self.started = self.task.as_ref().map(|_| Instant::now());
         self.message = if !self.running() {
             Some("Не установлен локальный модуль LyricsLab")
@@ -180,9 +193,9 @@ fn cached_words_from_worker() {
     let file = PathBuf::from(std::env::var_os("MCRATE_LYRICS_FIXTURE").unwrap());
     let track = Track { id: file.to_string_lossy().into_owned(), provider: ProviderKind::Local, ..Track::default() };
     let mut state = Recognition::default();
-    state.update(Some(&track), false, true, || panic!("скрытое окно"));
+    state.update(Some(&track), false, true, false, || panic!("скрытое окно"));
     assert!(!state.running());
-    state.update(Some(&track), true, false, || Some(file));
+    state.update(Some(&track), true, false, false, || Some(file));
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     while state.running() && Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -191,8 +204,21 @@ fn cached_words_from_worker() {
     assert!(!state.lines.is_empty(), "{:?}", state.message);
     assert!(state.word_at(state.lines[0].timestamp_ms).is_some());
     state.suspend();
-    state.update(Some(&track), true, true, || panic!("повторная загрузка"));
+    state.update(Some(&track), true, true, false, || panic!("повторная загрузка"));
     assert!(!state.running());
+}
+
+#[test]
+fn waiting_for_cache_does_not_poll_every_frame_or_survive_close() {
+    let track = Track::default();
+    let mut state = Recognition::default();
+    state.update(Some(&track), true, false, false, || None);
+    state.manual.set(true);
+    state.update(Some(&track), true, false, false, || None);
+    assert!(state.queued);
+    state.update(Some(&track), true, false, false, || panic!("слишком частая проверка"));
+    state.update(Some(&track), false, false, false, || panic!("скрытая панель"));
+    assert!(!state.queued && !state.running());
 }
 
 #[test]

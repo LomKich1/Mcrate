@@ -272,6 +272,7 @@ pub struct Preferences {
     pub lyrics_fallback: bool,
     pub auto_recognize: bool,
     pub word_lyrics: bool,
+    pub lyrics_gpu: bool,
     pub autoplay: bool,
     pub background_play: bool,
     // ---- персонализация ----
@@ -300,6 +301,7 @@ impl Default for Preferences {
             lyrics_fallback: false,
             auto_recognize: false,
             word_lyrics: false,
+            lyrics_gpu: true,
             autoplay: false,
             background_play: true,
             text_size: TextSize::Medium,

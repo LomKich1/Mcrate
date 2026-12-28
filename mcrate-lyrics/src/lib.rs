@@ -12,7 +12,7 @@ mod providers;
 mod title;
 
 pub use engine::{LyricsEngine, LyricsEngineConfig, LyricsProvider};
-pub use lrc::{parse_lrc, TimedLyricLine};
+pub use lrc::{parse_lrc, parse_word_times, TimedLyricLine};
 pub use model::{
     Lyrics, LyricsCandidate, LyricsError, LyricsQuery, LyricsSource, LyricsTextKind, SearchTerm,
 };
