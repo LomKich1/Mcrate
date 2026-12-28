@@ -28,6 +28,17 @@ internal fun List<RouteResult>.bestProxy(cloud: Boolean) = asSequence()
     .filter { it.address.isNotEmpty() && it.delay(cloud) != null }
     .minByOrNull { it.delay(cloud)!! }?.address
 
+internal fun List<RouteResult>.savedRoutes(manualSc: String?, manualYt: String?): NetworkState? {
+    fun preferred(address: String?, cloud: Boolean) = address?.takeIf { id ->
+        id.isNotEmpty() && any { it.address == id && it.delay(cloud) != null }
+    }
+    val sc = preferred(manualSc, true)
+    val yt = preferred(manualYt, false)
+    val mode = if (sc != null || yt != null) RouteMode.Manual else RouteMode.Auto
+    return NetworkState(mode, sc ?: bestProxy(true), yt ?: bestProxy(false), this)
+        .takeIf { it.sc != null || it.yt != null }
+}
+
 internal suspend fun NetworkState.recheckSaved(check: suspend (RouteResult) -> RouteResult): NetworkState {
     val rows = results.chunked(4).flatMap { batch ->
         coroutineScope {
@@ -186,6 +197,11 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     }
 
     fun install() {
+        if (!prefs.contains("pinsMigrated")) {
+            val edit = prefs.edit().putBoolean("pinsMigrated", true)
+            if (mode == RouteMode.Manual) edit.putString("manualSc", state.value.sc).putString("manualYt", state.value.yt)
+            edit.apply()
+        }
         updateNetwork()
         connectivity?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -225,7 +241,9 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
         if (wasOff != (next.mode == RouteMode.Off)) schedule(wasOff)
         val pool = JSONArray()
         next.results.forEach { pool.put(JSONArray().put(it.address).put(it.country).put(it.sc ?: 0L).put(it.yt ?: 0L)) }
-        prefs.edit().putString("mode", next.mode.name).putString("sc", next.sc).putString("yt", next.yt)
+        val edit = prefs.edit()
+        if (next.mode == RouteMode.Auto) edit.remove("manualSc").remove("manualYt")
+        edit.putString("mode", next.mode.name).putString("sc", next.sc).putString("yt", next.yt)
             .putString("pool", pool.toString()).apply()
         if (next.mode == RouteMode.Off) { guest = null; pair = null }
     }
@@ -235,13 +253,10 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
         current.value = state.value.copy(busy = false, message = null)
     }
 
-    @Synchronized fun enableSaved(): Boolean {
-        val saved = state.value.results
-        val sc = saved.bestProxy(true)
-        val yt = saved.bestProxy(false)
-        if (sc == null && yt == null || paused.value || state.value.busy) return false
-        publish(NetworkState(RouteMode.Auto, sc, yt, saved))
-        return true
+    @Synchronized fun enableSaved() {
+        val s = state.value
+        if (paused.value || s.busy || s.mode != RouteMode.Off) return
+        s.results.savedRoutes(saved("manualSc"), saved("manualYt"))?.let(::publish)
     }
 
     @Synchronized fun disable() {
@@ -254,6 +269,7 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
         cancel()
         val s = state.value
         val address = row.address.ifEmpty { null }
+        prefs.edit().putString(if (cloud) "manualSc" else "manualYt", address).apply()
         publish(s.copy(mode = RouteMode.Manual, sc = if (cloud) address else s.sc, yt = if (cloud) s.yt else address))
     }
 

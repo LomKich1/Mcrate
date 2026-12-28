@@ -40,8 +40,10 @@ internal fun ProxyOptions() {
     val times = mapOf(0 to "Никогда", 15 to "Через 15 минут", 60 to "Через час", 180 to "Через 3 часа", 480 to "Через 8 часов")
     var timer by remember { mutableStateOf(false) }
     Surface(shape = RoundedCornerShape(50), color = if (enabled) colors.primary else colors.surfaceContainerHighest) {
-        Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, enabled = enabled || !state.busy && !paused) {
-            if (enabled) routes.disable() else if (!routes.enableSaved()) edit = true
+        Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, enabled = enabled || !state.busy && !paused && state.results.any {
+                it.address.isNotEmpty() && (it.sc != null || it.yt != null)
+            }) {
+            if (enabled) routes.disable() else routes.enableSaved()
         }.heightIn(min = 60.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Использовать прокси", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Switch(enabled, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = colors.onPrimary, checkedThumbColor = colors.primary))

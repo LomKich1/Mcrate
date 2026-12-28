@@ -15,6 +15,10 @@ class ProxyLayoutTest {
             RouteResult("b", "", 50, 15), RouteResult("c", "", null, 60))
         check(pool.bestProxy(true) == "a" && pool.bestProxy(false) == "b")
         check(pool.take(2).bestProxy(false) == null)
+        check(pool.savedRoutes("b", "c") == NetworkState(RouteMode.Manual, "b", "c", pool))
+        check(pool.savedRoutes("b", null) == NetworkState(RouteMode.Manual, "b", "b", pool))
+        check(pool.savedRoutes("missing", "a") == NetworkState(RouteMode.Auto, "a", "b", pool))
+        check(pool.take(1).savedRoutes(null, null) == null)
     }
 
     @Test fun recheckOnlySavedProxies() = kotlinx.coroutines.runBlocking {
@@ -35,7 +39,7 @@ class ProxyLayoutTest {
     @Test fun controlsAndConsent() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         runOnUiThread { activity.setContent { Column { ProxyOptions() } } }
-        onNodeWithText("Использовать прокси").assertIsOff()
+        onNodeWithText("Использовать прокси").assertIsOff().assertIsNotEnabled()
         onNodeWithText("Никогда").performClick()
         onNodeWithText("VPN").performClick()
         onNodeWithText("Мобильная сеть").performClick()
