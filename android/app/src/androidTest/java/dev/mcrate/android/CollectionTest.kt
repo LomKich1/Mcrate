@@ -139,6 +139,27 @@ class CollectionTest {
     }
 
     @Test
+    fun playlistDownloadButtonSavesBothTracks() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val app = activity.application as McrateApplication
+        val fixtures = PlaybackTest()
+        val songs = List(2) { fixtures.wave(app, "playlist-${UUID.randomUUID()}", 1).song() }
+        val playlist = Mix("Проверка загрузки", songs, 42uL)
+        runBlocking { app.offline.ready() }
+        runOnUiThread {
+            activity.setContent {
+                val music = Music(app, LibraryState(playlists = listOf(playlist)), Playback(), null, emptySet())
+                DetailPage(music, Detail(CollectionKind.Lists, playlist), PaddingValues(0.dp))
+            }
+        }
+        onNodeWithText("Скачать все").assertIsDisplayed().performClick()
+        waitUntil(10000) { app.offline.batch.value == null && songs.all { item -> app.library.value.downloaded.any { it.id == item.id } } }
+        for (item in songs) check(app.offlineFile(item.id)?.length() == 32044L)
+        onNodeWithContentDescription("Скачать все").assertIsDisplayed()
+        Unit
+    }
+
+    @Test
     fun folderRecursionSkipsCyclesAndHandlesInaccessibleBranches() {
         val dir = DocumentsContract.Document.MIME_TYPE_DIR
         val tree = mapOf(

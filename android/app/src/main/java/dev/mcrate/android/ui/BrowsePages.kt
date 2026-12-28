@@ -2,6 +2,7 @@ package dev.mcrate.android
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -115,11 +116,38 @@ internal fun CollectionPage(
                     // При снятии последнего лайка не сдвигаем карточку до снимка.
                     val songs = if (queue.isEmpty() && likes != null && likes.dust == null) likes.rows else queue
                     if (songs.isNotEmpty()) item { SharePlaylist(music.app, category.title, songs) }
+                    if (category == CollectionKind.Likes && songs.isNotEmpty()) item {
+                        DownloadAll(music.app.offline, "likes:${data.cloud.owner}", songs)
+                    }
                     trackList(music, queue, category.name, likes = likes)
                 }
             }
             likes?.dust?.let { LikeParticles(it) }
         }
+    }
+}
+
+@Composable
+internal fun DownloadAll(offline: OfflineTracks, key: String, songs: List<Song>) {
+    val batch by offline.batch.collectAsState()
+    val active = batch?.takeIf { it.key == key }
+    Row(Modifier.padding(horizontal = Metrics.gutter, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val enabled = batch == null || active?.stopping == false
+        val action = { if (active != null) offline.cancelBatch() else offline.saveAll(key, songs) }
+        FilledTonalIconButton(onClick = action, enabled = enabled) {
+            if (active == null) Icon(Icons.Rounded.Download, "Скачать все")
+            else Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(progress = { active.done.toFloat() / active.total },
+                    modifier = Modifier.size(30.dp), strokeWidth = 2.dp, trackColor = LocalContentColor.current.copy(alpha = .2f))
+                Icon(Icons.Rounded.Close, "Отменить скачивание", Modifier.size(18.dp))
+            }
+        }
+        Text(when {
+            active?.stopping == true -> "Остановка…"
+            active != null -> "Обработано: ${active.done} из ${active.total}"
+            batch != null -> "Загружается другой список"
+            else -> "Скачать все"
+        }, Modifier.clickable(enabled = enabled, onClick = action).padding(8.dp), style = MaterialTheme.typography.labelLarge)
     }
 }
 
@@ -192,6 +220,9 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
             }
         }
         if (tracks.isNotEmpty()) item { SharePlaylist(music.app, mix.title, tracks) }
+        if (detail.kind == CollectionKind.Lists && tracks.isNotEmpty()) item {
+            DownloadAll(music.app.offline, "playlist:$id", tracks)
+        }
         if (id != null) item {
             Row(Modifier.padding(horizontal = 16.dp)) {
                 if (order?.editing == true) {

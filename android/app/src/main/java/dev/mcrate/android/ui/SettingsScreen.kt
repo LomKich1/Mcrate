@@ -106,6 +106,7 @@ private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) 
         Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
             change(a.copy(autoplay = !a.autoplay))
         })
+    CacheOptions()
     val network by (LocalContext.current.applicationContext as McrateApplication).routes.state.collectAsState()
     SettingsGroup("Mcrate",
         Setting(Icons.Rounded.VpnLock, "Прокси", network.mode.title) { open(Section.Proxy) },

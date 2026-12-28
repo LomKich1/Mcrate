@@ -6,11 +6,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import uniffi.mcrate_ffi.CatalogException
 import uniffi.mcrate_ffi.OnlineCatalog
+import uniffi.mcrate_ffi.OfflineDownload
 import java.io.File
 import java.io.IOException
 import java.util.UUID
 
+internal data class DownloadBatch(val key: String, val total: Int, val done: Int = 0, val stopping: Boolean = false)
+
 /// Постоянные копии отделены от вытесняемого кэша Media3. Имя не зависит от заголовка и ссылки.
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class OfflineTracks(
     private val app: McrateApplication,
     private val scope: CoroutineScope,
@@ -29,23 +33,64 @@ internal class OfflineTracks(
     suspend fun ready() { scanned.await() }
     fun existing(id: String): File? = target(id).takeIf { it.name in present }
 
-    fun save(song: Song) {
-        if (song.id in busy.value || existing(song.id) != null) return
-        jobs.value += song.id
+    private val cache = PlaybackCache(app)
+    private val current = MutableStateFlow<DownloadBatch?>(null)
+    val batch = current.asStateFlow()
+    private var transfer: OfflineDownload? = null
+
+    fun cancelBatch() {
+        val state = current.value ?: return
+        current.value = state.copy(stopping = true)
+        transfer?.cancel()
+    }
+
+    fun saveAll(key: String, songs: List<Song>) {
+        if (current.value != null) return
+        val pending = songs.distinctBy { it.id }.filter { it.id !in busy.value && existing(it.id) == null }
+        if (pending.isEmpty()) return app.report("Все треки уже сохранены или загружаются")
+        current.value = DownloadBatch(key, pending.size)
         scope.launch {
+            var saved = 0
+            var failed = 0
             try {
-                withContext(io) { write(song) }
-                index(song, true)
-                app.report("Сохранено в «Скачанные»")
-            } catch (e: CatalogException) {
-                app.report(if (e is CatalogException.Unavailable) "Сервис не разрешил скачивание оригинала" else e.userMessage())
-            } catch (_: IOException) { app.report("Не удалось сохранить файл. Проверьте свободное место.") }
-            catch (_: SecurityException) { app.report("Нет доступа к исходному файлу") }
-            finally { jobs.value -= song.id }
+                for ((i, song) in pending.withIndex()) {
+                    if (current.value?.stopping != false) break
+                    if (song.id !in busy.value && existing(song.id) == null) {
+                        val error = saveOne(song, grouped = true)
+                        if (error == null) saved++ else if (current.value?.stopping == false) failed++
+                    }
+                    current.value = current.value?.copy(done = i + 1)
+                }
+                val prefix = if (current.value?.stopping == true) "Остановлено. " else ""
+                app.report("${prefix}Скачано: $saved · Ошибок: $failed")
+            } finally { current.value = null }
         }
     }
 
-    private fun write(song: Song) {
+    fun save(song: Song) {
+        if (song.id in busy.value || existing(song.id) != null) return
+        scope.launch { app.report(saveOne(song, grouped = false) ?: "Сохранено в «Скачанные»") }
+    }
+
+    private suspend fun saveOne(song: Song, grouped: Boolean): String? {
+        jobs.value += song.id
+        val job = OfflineDownload()
+        if (grouped) transfer = job
+        return try {
+            withContext(io) { write(song, job, grouped) }
+            index(song, true)
+            null
+        } catch (e: CatalogException) { e.userMessage() }
+        catch (_: IOException) { "Не удалось сохранить файл. Проверьте свободное место." }
+        catch (_: SecurityException) { "Нет доступа к исходному файлу" }
+        finally {
+            if (grouped) transfer = null
+            job.close()
+            jobs.value -= song.id
+        }
+    }
+
+    private fun write(song: Song, job: OfflineDownload, grouped: Boolean) {
         folder.mkdirs()
         val file = target(song.id)
         val temp = File(folder, "${file.name}.part")
@@ -54,7 +99,11 @@ internal class OfflineTracks(
                 val uri = Uri.parse(song.id.substringAfter(':'))
                 val stream = app.contentResolver.openInputStream(uri) ?: throw IOException()
                 stream.use { input -> temp.outputStream().use { input.copyTo(it) } }
-            } else catalog().downloadOriginal(song.id, temp.absolutePath)
+            } else if (!cache.copyComplete(song.id, temp)) {
+                if (grouped && current.value?.stopping == true) throw IOException()
+                catalog().downloadTrack(song.id, temp.absolutePath, job)
+            }
+            if (grouped && current.value?.stopping == true) throw IOException()
             if (temp.length() == 0L || !temp.renameTo(file)) throw IOException()
             present.add(file.name)
         } finally { temp.delete() }

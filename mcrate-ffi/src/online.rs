@@ -91,6 +91,21 @@ fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
 }
 
 #[derive(uniffi::Object)]
+pub struct OfflineDownload(mcrate_net::DownloadProgress);
+
+#[uniffi::export]
+impl OfflineDownload {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(mcrate_net::DownloadProgress::new()))
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+}
+
+#[derive(uniffi::Object)]
 pub struct OnlineCatalog {
     pub(super) runtime: Runtime,
     pub(super) lyrics: mcrate_lyrics::LyricsEngine,
@@ -222,17 +237,31 @@ impl OnlineCatalog {
     }
 
     /// В метаданные не попадают ни подпись ссылки, ни промежуточное имя файла.
-    pub fn download_original(&self, media_id: String, destination: String) -> Result<(), CatalogError> {
+    pub fn download_track(&self, media_id: String, destination: String, job: Arc<OfflineDownload>) -> Result<(), CatalogError> {
         let (provider, id) = key(&media_id)?;
-        if provider != ProviderKind::SoundCloud {
+        if job.0.is_cancelled() {
             return Err(CatalogError::Unavailable);
         }
+        let original = if provider == ProviderKind::SoundCloud {
+            self.runtime.block_on(self.soundcloud.downloadable_file(id)).ok().filter(|url| url.starts_with("https://"))
+        } else {
+            None
+        };
+        let source = if job.0.is_cancelled() {
+            return Err(CatalogError::Unavailable);
+        } else if let Some(url) = original {
+            StreamSource::DirectUrl(url)
+        } else {
+            let stream = self.resolve(media_id)?;
+            if stream.hls { StreamSource::HlsPlaylist(stream.url) } else { StreamSource::DirectUrl(stream.url) }
+        };
         self.runtime.block_on(async {
-            let url = self.soundcloud.downloadable_file(id).await?;
+            if job.0.is_cancelled() {
+                return Err(CatalogError::Unavailable);
+            }
             let proxy = if provider == ProviderKind::SoundCloud { &self.sc_proxy } else { &self.yt_proxy };
             let downloader = mcrate_net::StreamDownloader::with_client(mcrate_net::http::routed_client(proxy.clone())?);
-            let progress = mcrate_net::DownloadProgress::new();
-            downloader.download_progressive(&StreamSource::DirectUrl(url), std::path::Path::new(&destination), &progress).await?;
+            downloader.download_progressive(&source, std::path::Path::new(&destination), &job.0).await?;
             Ok(())
         })
     }
@@ -253,6 +282,18 @@ impl OnlineCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_download_does_not_start_a_request_or_create_a_file() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("mcrate-cancelled-{}.part", std::process::id()));
+        let catalog = OnlineCatalog::open(dir.to_string_lossy().into_owned()).unwrap();
+        let job = OfflineDownload::new();
+        job.cancel();
+        let result = catalog.download_track("soundcloud:123".into(), file.to_string_lossy().into_owned(), job);
+        assert!(matches!(result, Err(CatalogError::Unavailable)));
+        assert!(!file.exists());
+    }
 
     #[test]
     fn suggestions_prioritise_prefix_and_exclude_repetitions() {

@@ -646,7 +646,7 @@ mod tests {
     }
 
     async fn download(url: &str) -> (ProviderResult<()>, Vec<u8>) {
-        let dest = std::env::temp_dir().join(format!("mcrate-net-test-{}-{:p}.bin", std::process::id(), url));
+        let dest = std::env::temp_dir().join(format!("mcrate-net-test-{}-{:p}.bin", std::process::id(), url.as_ptr()));
         let progress = DownloadProgress::new();
         let result = StreamDownloader::new().unwrap().download_progressive(&StreamSource::DirectUrl(url.to_string()), &dest, &progress).await;
         let bytes = std::fs::read(&dest).unwrap_or_default();

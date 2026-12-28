@@ -81,7 +81,7 @@ private fun TrackActions(music: Music, song: Song, playlist: ULong?, close: () -
     when {
         song.id in busy -> LoadingRow()
         saved -> MenuItem(Icons.Rounded.DeleteOutline, "Удалить скачанную копию") { music.app.offline.remove(song); close() }
-        song.source != "youtube" -> MenuItem(Icons.Rounded.Download, if (song.source == "local") "Сохранить копию" else "Скачать") {
+        else -> MenuItem(Icons.Rounded.Download, if (song.source == "local") "Сохранить копию" else "Скачать") {
             music.app.offline.save(song); close()
         }
     }

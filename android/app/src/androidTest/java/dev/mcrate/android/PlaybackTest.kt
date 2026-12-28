@@ -27,6 +27,19 @@ class PlaybackTest {
     private val context = instrumentation.targetContext
 
     @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun batchSkipsDuplicatesAndSurvivesCacheClear() {
+        check(context.packageName == "dev.mcrate.android.smoke")
+        val app = context.applicationContext as McrateApplication
+        val songs = listOf("batch-a", "batch-b").map { wave(context, it, 1).song() }
+        runBlocking { app.offline.ready() }
+        instrumentation.runOnMainSync { app.offline.saveAll("test", songs + songs) }
+        await { app.offline.batch.value == null && app.library.value.downloaded.count { it.id in songs.map(Song::id) } == 2 }
+        check(PlaybackCache(app).clear() != null)
+        for (song in songs) check(app.offlineFile(song.id)?.length() == 32044L)
+    }
+
+    @Test
     fun playsDocumentsAndPersistsAutomaticTransition() {
         check(context.packageName == "dev.mcrate.android.smoke") { "Запускайте через -SmokeTest" }
         val tracks = listOf(wave(context, "one", 2), wave(context, "two", 5))
@@ -85,7 +98,7 @@ class PlaybackTest {
     }
 
     /** WAV PCM, моно, 16 бит. Тест не трогает общую медиатеку и не требует аудиофайлов в Git. */
-    private fun wave(context: Context, name: String, seconds: Int): SongInfo {
+    internal fun wave(context: Context, name: String, seconds: Int): SongInfo {
         val rate = 16000
         val size = rate * 2 * seconds
         val data = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)

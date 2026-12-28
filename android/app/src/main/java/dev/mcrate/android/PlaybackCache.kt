@@ -103,7 +103,39 @@ internal class PlaybackCache(private val context: Context) {
         return length > 0 && isCached(key, 0, length)
     }
 
-    private companion object {
+    fun size(): Long? = openCache(context)?.cacheSpace
+
+    fun clear(): Long? {
+        val cache = openCache(context) ?: return null
+        for (key in cache.keys) {
+            if (key.substringAfter(':').substringBefore(':') !in protectedTracks) cache.removeResource(key)
+        }
+        return cache.cacheSpace
+    }
+
+    // Без upstream: если LRU вытеснил фрагмент, нельзя склеивать разные версии записи.
+    fun copyComplete(id: String, target: File): Boolean {
+        val cache = openCache(context) ?: return false
+        val key = "progressive:${digest(id)}"
+        if (!cache.complete(key)) return false
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        val data = CacheDataSource.Factory().setCache(cache).createDataSource()
+        val spec = DataSpec.Builder().setUri("mcrate://offline/track").setKey(key).setLength(length).build()
+        return try {
+            androidx.media3.datasource.DataSourceInputStream(data, spec).use { input ->
+                target.outputStream().use { input.copyTo(it) == length }
+            }
+        } catch (_: androidx.media3.datasource.DataSourceException) { false }
+        catch (e: java.io.IOException) {
+            if (cache.complete(key)) throw e
+            false
+        }
+    }
+
+    companion object {
+        @Volatile private var protectedTracks = emptySet<String>()
+        fun protect(ids: List<String>) { protectedTracks = ids.map(::digest).toSet() }
+
         const val MAX_BYTES = 512L * 1024 * 1024
         private var shared: Cache? = null
 

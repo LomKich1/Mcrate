@@ -44,6 +44,11 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+                    val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { player.getMediaItemAt(it).mediaId }
+                    PlaybackCache.protect(listOfNotNull(player.currentMediaItem?.mediaId, next))
+                }
                 if (player.isPlaying && !recorded) {
                     val id = player.currentMediaItem?.mediaId ?: return
                     recorded = true
@@ -101,6 +106,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         session.release()
         player.release()
+        PlaybackCache.protect(emptyList())
         AudioLevels.clear()
         super.onDestroy()
     }
