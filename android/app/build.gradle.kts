@@ -29,7 +29,7 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild.cmake {
             arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
-            targets += "mcrate_whisper"
+            targets += listOf("mcrate_whisper", "mcrate_whisper_fast")
         }
     }
 

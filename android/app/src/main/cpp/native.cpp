@@ -65,7 +65,8 @@ JNI_METHOD(jbyteArray) Java_dev_mcrate_android_Whisper_decode(JNIEnv *env, jobje
     env->GetFloatArrayRegion(pcm, 0, audio.size(), audio.data());
     if (env->ExceptionCheck()) return nullptr;
     auto p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    p.n_threads = 3;
+    // На SM8635 пятый поток уже замедляет распознавание. Базовая сборка оставляет три.
+    p.n_threads = MCRATE_WHISPER_THREADS;
     p.language = s->lang < 0 ? "auto" : whisper_lang_str(s->lang);
     p.no_context = true;
     p.token_timestamps = true;

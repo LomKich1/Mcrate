@@ -46,12 +46,21 @@ class SpeechTest {
         } finally { prefs.save(original) }
     }
 
+    @Test fun armCapabilities() {
+        val full = "Features : fp asimdhp fphp asimddp atomics crc32 i8mm"
+        check(supportsFastWhisper(full))
+        check(!supportsFastWhisper(""))
+        check(!supportsFastWhisper(full.replace("asimddp", "asimddp2")))
+        check(!supportsFastWhisper("$full\nFeatures: fp asimd"))
+    }
+
     @Test fun mobileWhisper() = with(compose) {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("speech") == "true")
         check(activity.packageName == "dev.mcrate.android.smoke")
         val app = activity.application as McrateApplication
         val models = app.speechModels
-        val model = SpeechModel.Tiny
+        val args = InstrumentationRegistry.getArguments()
+        val model = SpeechModel.valueOf(args.getString("model") ?: "Tiny")
         if (model !in models.ready) {
             runOnUiThread { models.download(model) }
             waitUntil(120000) { models.current == null }
@@ -64,7 +73,10 @@ class SpeechTest {
         } else PlaybackTest().wave(activity, "voice", 3).song()
         var seconds = 0
         runBlocking {
+            val started = android.os.SystemClock.elapsedRealtime()
             val words = Whisper.run(app, song, model) { seconds = it }
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            android.util.Log.i("McrateBench", "$model fast=${Whisper.accelerated} audio=$seconds elapsedMs=$elapsed words=${words.size}")
             if (fixture.exists()) {
                 check(words.size >= 3 && words.last().startMs > words.first().startMs) { "Нет слов или меток: ${words.size}" }
             } else check(seconds == 3)

@@ -12,8 +12,18 @@ import uniffi.mcrate_ffi.LineInfo
 import uniffi.mcrate_ffi.SongText
 import uniffi.mcrate_ffi.WordInfo
 
+// При неизвестном составе ядер или недоступном cpuinfo используем базовую ARM64-сборку.
+internal fun supportsFastWhisper(cpuInfo: String): Boolean {
+    val features = cpuInfo.lineSequence().filter { it.substringBefore(':').trim() == "Features" }
+        .map { it.substringAfter(':').trim().split(Regex("\\s+")).toSet() }.toList()
+    val required = setOf("asimdhp", "fphp", "asimddp", "atomics", "crc32")
+    return features.isNotEmpty() && features.all { it.containsAll(required) }
+}
+
 internal object Whisper {
-    init { System.loadLibrary("mcrate_whisper") }
+    val accelerated = runCatching { supportsFastWhisper(File("/proc/cpuinfo").readText()) }.getOrDefault(false) &&
+        runCatching { System.loadLibrary("mcrate_whisper_fast") }.isSuccess
+    init { if (!accelerated) System.loadLibrary("mcrate_whisper") }
     private external fun open(path: String): Long
     private external fun decode(ptr: Long, pcm: FloatArray): ByteArray?
     private external fun cancel(ptr: Long)
