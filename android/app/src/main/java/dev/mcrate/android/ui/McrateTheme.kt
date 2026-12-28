@@ -173,7 +173,8 @@ internal fun <T : Any> SettingsPush(
 
 /// Одно положение управляет обоими слоями, поэтому при отмене жеста затемнение не скачет.
 internal class SettingsMotion(restored: Boolean) {
-    private val progress = Animatable(if (restored) 1f else 0f)
+    private val progress = Animatable(if (restored) 1f else 0f).apply { updateBounds(0f, 1f) }
+    private var releaseVelocity: Float? = null
     private var drag by mutableFloatStateOf(0f)
     var dragging by mutableStateOf(false)
     val shown get() = (progress.value - drag).coerceIn(0f, 1f)
@@ -183,15 +184,25 @@ internal class SettingsMotion(restored: Boolean) {
         drag = distance.coerceIn(0f, 1f)
     }
 
+    fun release(velocityX: Float, width: Int): Boolean {
+        // При движении вправо видимая доля страницы уменьшается.
+        releaseVelocity = -velocityX / width.coerceAtLeast(1)
+        return 1f - shown > DismissFraction || velocityX > FlickVelocity
+    }
+
     suspend fun settle(open: Boolean, reduced: Boolean) {
         val current = shown
         val target = if (open) 1f else 0f
-        val returning = drag > 0f && open
+        val velocity = releaseVelocity
+        releaseVelocity = null
         progress.snapTo(current)
         drag = 0f
         when {
             reduced || current == target -> progress.snapTo(target)
-            returning -> progress.animateTo(target, spring(dampingRatio = 1f, stiffness = 632f, visibilityThreshold = .0005f))
+            velocity != null || (open && current > 0f) -> progress.animateTo(
+                target, spring(dampingRatio = 1f, stiffness = 632f, visibilityThreshold = .0005f),
+                initialVelocity = velocity ?: 0f,
+            )
             open -> progress.animateTo(target, tween((OpenMs * (1f - current)).toInt().coerceAtLeast(120), easing = OpenEasing))
             else -> progress.animateTo(target, tween((CloseMs * current).toInt().coerceAtLeast(100), easing = FastOutLinearInEasing))
         }
@@ -214,7 +225,7 @@ private fun Modifier.swipeBack(motion: SettingsMotion, open: Boolean, close: () 
                 val delta = change.position - down.position
                 velocity.addPosition(change.uptimeMillis, change.position)
                 if (!change.pressed) {
-                    if (motion.dragging && (1f - motion.shown > DismissFraction || velocity.calculateVelocity().x > FlickVelocity)) close()
+                    if (motion.dragging && motion.release(velocity.calculateVelocity().x, size.width)) close()
                     break
                 }
                 if (!motion.dragging) {

@@ -26,6 +26,35 @@ class MotionTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun backSwipeKeepsReleaseSpeed() = with(compose) {
+        val slow = SettingsMotion(true)
+        val fast = SettingsMotion(true)
+        val returning = SettingsMotion(true)
+        mainClock.autoAdvance = false
+        try {
+            runOnUiThread {
+                for (motion in listOf(slow, fast)) motion.move(.4f)
+                check(slow.release(0f, 1000))
+                check(fast.release(9000f, 1000))
+                returning.move(.25f)
+                check(!returning.release(-3000f, 1000))
+                activity.setContent {
+                    androidx.compose.runtime.LaunchedEffect(Unit) { slow.settle(false, false) }
+                    androidx.compose.runtime.LaunchedEffect(Unit) { fast.settle(false, false) }
+                    androidx.compose.runtime.LaunchedEffect(Unit) { returning.settle(true, false) }
+                }
+            }
+            mainClock.advanceTimeBy(64)
+            runOnIdle {
+                check(fast.shown < slow.shown - .06f) { "Быстрый: ${fast.shown}, медленный: ${slow.shown}" }
+                check(returning.shown > .75f)
+            }
+            mainClock.advanceTimeBy(600)
+            runOnIdle { check(fast.shown == 0f && slow.shown == 0f && returning.shown == 1f) }
+        } finally { mainClock.autoAdvance = true }
+    }
+
+    @Test
     fun downloadMovesFromTrayToRingAndFollowsBusyTrack() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val busy = kotlinx.coroutines.flow.MutableStateFlow(setOf("first"))
