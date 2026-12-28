@@ -10,7 +10,11 @@ use mcrate_lyrics::TimedLyricLine;
 #[derive(Default)]
 pub(crate) struct Recognition {
     key: Option<(ProviderKind, String)>,
+    method: &'static str,
+    reference: Vec<(i64, String)>,
     task: Option<Child>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     started: Option<Instant>,
     pub(crate) lines: Vec<TimedLyricLine>,
     words: Vec<(u64, u64, String)>,
@@ -21,33 +25,89 @@ pub(crate) struct Recognition {
     queued: bool,
 }
 
+/// При закрытии панели завершаем и дочерние процессы venv, ffmpeg и whisper-cli.
+#[cfg(windows)]
+fn bind_job(child: &Child) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // Дескриптор задания передаём OwnedHandle единожды, дескриптор процесса только заимствуем.
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let owner = OwnedHandle::from_raw_handle(job.0);
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            std::ptr::from_ref(&limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+        .ok()?;
+        AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).ok()?;
+        Some(owner)
+    }
+}
+
 fn root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Mcrate/LyricsLab"))
 }
 
-fn start(path: &Path, recognize: bool, gpu: bool) -> Option<Child> {
+fn start(path: &Path, recognize: bool, gpu: bool, method: &str, reference: &[(i64, String)]) -> Option<Child> {
     let root = root()?;
-    let mut cmd = Command::new(root.join("runtime/Scripts/python.exe"));
+    let runtime = if method == "qwen" { "qwen-runtime" } else { "runtime" };
+    let mut cmd = Command::new(root.join(runtime).join("Scripts/python.exe"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // Без консоли, с приоритетом ниже обычного.
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
-    cmd.current_dir(root)
-        .args(["-E", "-P", "-c", include_str!("recognize.py")])
+    let mut child = cmd
+        .current_dir(root)
+        .args(["-E", "-P", "-c", concat!(include_str!("align.py"), "\n", include_str!("recognize.py"))])
         .arg(path)
         .arg(if recognize { "run" } else { "cached" })
         .arg(if gpu { "cuda" } else { "cpu" })
-        .stdin(Stdio::null())
+        .arg(if method.is_empty() { "ctc" } else { method })
+        .stdin(if reference.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()
+        .ok()?;
+    if let Some(pipe) = child.stdin.take() {
+        let lines = reference.to_vec();
+        std::thread::spawn(move || {
+            let _ = serde_json::to_writer(pipe, &lines);
+        });
+    }
+    Some(child)
 }
 
 impl Recognition {
-    pub(crate) fn words(&self) -> &[(u64, u64, String)] { &self.words }
+    pub(super) fn configure(&mut self, model: usize, reference: &[(i64, String)]) {
+        let method = if !reference.is_empty() {
+            "align"
+        } else {
+            match model {
+                1 => "whisper",
+                2 => "qwen",
+                _ => "ctc",
+            }
+        };
+        if self.method != method || self.reference != reference {
+            *self = Self::default();
+            self.method = method;
+            self.reference = reference.to_vec();
+        }
+    }
+
+    pub(crate) fn aligning(&self) -> bool {
+        !self.reference.is_empty()
+    }
+
+    pub(crate) fn words(&self) -> &[(u64, u64, String)] {
+        &self.words
+    }
 
     #[cfg(test)]
     fn word_at(&self, ms: u64) -> Option<&str> {
@@ -61,6 +121,8 @@ impl Recognition {
     }
 
     pub(crate) fn suspend(&mut self) {
+        #[cfg(windows)]
+        drop(self.job.take());
         if let Some(mut child) = self.task.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -72,13 +134,23 @@ impl Recognition {
         self.manual.set(false);
     }
 
-    pub(super) fn update(&mut self, track: Option<&Track>, visible: bool, automatic: bool, gpu: bool, path: impl FnOnce() -> Option<PathBuf>) {
+    pub(super) fn update(
+        &mut self,
+        track: Option<&Track>,
+        visible: bool,
+        automatic: bool,
+        gpu: bool,
+        path: impl FnOnce() -> Option<PathBuf>,
+    ) {
         let Some(track) = track else {
             *self = Self::default();
             return;
         };
         if !self.key.as_ref().is_some_and(|(p, id)| *p == track.provider && *id == track.id) {
-            *self = Self::default();
+            self.suspend();
+            self.words.clear();
+            self.lines.clear();
+            self.message = None;
             self.key = Some((track.provider, track.id.clone()));
         }
         if !visible {
@@ -104,7 +176,11 @@ impl Recognition {
         self.retry_cache = None;
         let recognize = manual || automatic || self.queued;
         self.queued = false;
-        self.task = start(&path, recognize, gpu);
+        self.task = start(&path, recognize, gpu, self.method, &self.reference);
+        #[cfg(windows)]
+        {
+            self.job = self.task.as_ref().and_then(bind_job);
+        }
         self.started = self.task.as_ref().map(|_| Instant::now());
         self.message = if !self.running() {
             Some("Не установлен локальный модуль LyricsLab")
@@ -127,6 +203,8 @@ impl Recognition {
             return;
         }
         let child = self.task.take().unwrap();
+        #[cfg(windows)]
+        drop(self.job.take());
         self.message = Some("Не удалось распознать текст. Проверьте модель и аудиофайл.");
         let Ok(out) = child.wait_with_output() else { return };
         if !out.status.success() {
@@ -138,7 +216,7 @@ impl Recognition {
             return;
         }
         if let Some(words) = read_words(name.trim()) {
-            self.lines = group_lines(&words);
+            self.lines = if self.aligning() { restore_lines(&self.reference, &words) } else { group_lines(&words) };
             self.words = words;
             self.message = self.words.is_empty().then_some("Слова не распознаны");
         }
@@ -169,6 +247,18 @@ fn read_words(name: &str) -> Option<Vec<(u64, u64, String)>> {
     (data.complete && data.words.windows(2).all(|w| w[0].0 <= w[1].0)).then_some(data.words)
 }
 
+fn restore_lines(reference: &[(i64, String)], words: &[(u64, u64, String)]) -> Vec<TimedLyricLine> {
+    let mut cursor = 0;
+    let mut lines = Vec::new();
+    for (stamp, text) in reference {
+        let Some(first) = words.get(cursor) else { break };
+        let timestamp_ms = if *stamp >= 0 { (*stamp as u64).min(first.0) } else { first.0 };
+        lines.push(TimedLyricLine { timestamp_ms, text: text.clone() });
+        cursor += text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+    }
+    lines
+}
+
 fn group_lines(words: &[(u64, u64, String)]) -> Vec<TimedLyricLine> {
     let mut lines = Vec::new();
     let mut end = 0;
@@ -193,6 +283,8 @@ fn cached_words_from_worker() {
     let file = PathBuf::from(std::env::var_os("MCRATE_LYRICS_FIXTURE").unwrap());
     let track = Track { id: file.to_string_lossy().into_owned(), provider: ProviderKind::Local, ..Track::default() };
     let mut state = Recognition::default();
+    let model = std::env::var("MCRATE_LYRICS_MODEL").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    state.configure(model, &[]);
     state.update(Some(&track), false, true, false, || panic!("скрытое окно"));
     assert!(!state.running());
     state.update(Some(&track), true, false, false, || Some(file));
@@ -206,6 +298,21 @@ fn cached_words_from_worker() {
     state.suspend();
     state.update(Some(&track), true, true, false, || panic!("повторная загрузка"));
     assert!(!state.running());
+}
+
+#[test]
+fn reference_retains_line_breaks_and_model_switch_resets_state() {
+    let rows = vec![(-1, "Раз, два".to_owned()), (-1, "Три".to_owned())];
+    let words = vec![(300, 600, "Раз,".into()), (620, 900, "два".into()), (1800, 2100, "Три".into())];
+    let mut state = Recognition::default();
+    state.configure(1, &rows);
+    assert!(state.aligning());
+    state.lines = restore_lines(&rows, &words);
+    assert_eq!(state.lines[0].text, "Раз, два");
+    assert_eq!(state.lines[1].timestamp_ms, 1800);
+    state.configure(2, &[]);
+    assert!(state.lines.is_empty());
+    assert_eq!(state.method, "qwen");
 }
 
 #[test]

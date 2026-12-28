@@ -68,10 +68,19 @@ pub(super) struct LyricsState {
     /// Разобранные строки текущего текста: разбор один раз по приходу ответа, а не каждый кадр.
     timed: Vec<TimedLyricLine>,
     pub(super) words: Vec<(u64, u64, String)>,
+    pub(super) reference: Vec<(i64, String)>,
     status: LyricsStatus,
     tx: mpsc::Sender<LyricsCompleted>,
     rx: mpsc::Receiver<LyricsCompleted>,
     startup_error: Option<String>,
+}
+
+fn reference_rows(timed: &[TimedLyricLine], plain: &str) -> Vec<(i64, String)> {
+    if !timed.is_empty() {
+        return timed.iter().map(|line| (line.timestamp_ms as i64, line.text.clone())).collect();
+    }
+    plain.lines().map(str::trim).filter(|s| !s.is_empty() && !(s.starts_with('[') && s.ends_with(']')))
+        .map(|s| (-1, s.to_owned())).collect()
 }
 
 impl LyricsState {
@@ -110,6 +119,7 @@ impl LyricsState {
             lyrics: None,
             timed: Vec::new(),
             words: Vec::new(),
+            reference: Vec::new(),
             status: LyricsStatus::Idle,
             tx,
             rx,
@@ -196,8 +206,12 @@ impl LyricsState {
             let synced = completed.result.as_ref().ok().and_then(Option::as_ref).and_then(|l| l.synced.as_deref());
             self.timed = synced.map(mcrate_lyrics::parse_lrc).unwrap_or_default();
             self.words = synced.map(mcrate_lyrics::parse_word_times).unwrap_or_default();
+            self.reference.clear();
             match completed.result {
                 Ok(Some(lyrics)) => {
+                    if self.words.is_empty() && !lyrics.instrumental {
+                        self.reference = reference_rows(&self.timed, lyrics.plain.as_deref().unwrap_or_default());
+                    }
                     self.lyrics = Some(lyrics);
                     self.status = LyricsStatus::Loaded;
                 }

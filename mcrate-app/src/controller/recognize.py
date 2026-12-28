@@ -49,6 +49,10 @@ def decode(model, extractor, vocab, pcm, start, torch):
 def run(path):
     with path.open('rb') as f:
         key = hashlib.file_digest(f, 'sha256').hexdigest()
+    method = sys.argv[4] if len(sys.argv) > 4 else 'ctc'
+    reference = sys.stdin.buffer.read() if method == 'align' else b''
+    if method != 'ctc':
+        key = hashlib.sha256(key.encode() + method.encode() + reference).hexdigest()
     folder = ROOT / 'transcripts' / 'ctc-v1'
     folder.mkdir(parents=True, exist_ok=True)
     cache = folder / (key + '.json')
@@ -68,16 +72,34 @@ def run(path):
         pcm = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768
         if not 0 < len(pcm) <= RATE * 1200:
             raise ValueError('duration')
+        gpu = sys.argv[3] == 'cuda' and torch.cuda.is_available() and torch.cuda.mem_get_info()[0] >= 5 * 1024**3
+        rows = json.loads(reference) if reference else []
+        if method in ('qwen', 'whisper'):
+            if method == 'qwen' and gpu and torch.cuda.mem_get_info()[0] < 8 * 1024**3:
+                raise RuntimeError('VRAM')
+            if not state.get('recognized'):
+                state['recognized'] = transcribe(method, pcm, gpu, torch)
+                save(cache, state)
+            rows = [(-1, state['recognized'])]
+            gc.collect()
+            if gpu: torch.cuda.empty_cache()
         extractor = SeamlessM4TFeatureExtractor.from_pretrained(MODEL, local_files_only=True)
         model = Wav2Vec2BertForCTC.from_pretrained(MODEL, local_files_only=True, use_safetensors=True).eval()
         # Не занимаем видеопамять при её нехватке. CPU остаётся резервным вариантом.
-        if sys.argv[3] == 'cuda' and torch.cuda.is_available():
+        if gpu:
             try:
                 if torch.cuda.mem_get_info()[0] >= 5 * 1024**3:
                     model.to('cuda')
             except RuntimeError:
                 model.cpu()
                 torch.cuda.empty_cache()
+        if method != 'ctc':
+            state['words'] = align(acoustic(model, extractor, pcm, torch, np), rows, {v: k for k, v in vocab.items()}, np)
+            state['complete'] = True
+            state['device'] = model.device.type
+            state['offset'] = len(pcm)
+            state.pop('recognized', None)
+            save(cache, state)
         for start in range(state['offset'], len(pcm), STEP):
             try:
                 words = decode(model, extractor, vocab, pcm, start, torch)

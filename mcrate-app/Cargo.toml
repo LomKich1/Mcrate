@@ -40,7 +40,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [target.'cfg(windows)'.dependencies]
 winit = "0.30"
 # Системная панель воспроизведения (SMTC) для обычного окна Win32.
-windows = { version = "0.62.2", features = ["Media", "Storage_Streams", "Win32_System_WinRT"] }
+windows = { version = "0.62.2", features = ["Media", "Storage_Streams", "Win32_System_WinRT", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 # Резервные глобальные медиаклавиши, если Windows не дала создать SMTC.
 # На Windows это RegisterHotKey: нужен цикл сообщений главного потока, его даёт winit.
 global-hotkey = "0.10"

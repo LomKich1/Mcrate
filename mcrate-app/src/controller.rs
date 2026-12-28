@@ -647,8 +647,11 @@ impl Controller {
     }
 
     pub(crate) fn use_recognition(&self, prefs: &crate::settings::Preferences) -> bool {
-        prefs.local_lyrics || (prefs.lyrics_fallback && matches!(self.lyrics_status(),
-            LyricsStatus::NotFound | LyricsStatus::MissingMetadata | LyricsStatus::Unavailable | LyricsStatus::Error(_)))
+        prefs.local_lyrics || (prefs.lyrics_fallback && match self.lyrics_status() {
+            LyricsStatus::Loaded => !self.lyrics_state.reference.is_empty() && (self.lyrics_lines().is_empty() || prefs.word_lyrics),
+            LyricsStatus::NotFound | LyricsStatus::MissingMetadata | LyricsStatus::Unavailable | LyricsStatus::Error(_) => true,
+            _ => false,
+        })
     }
 
     pub(crate) fn update_lyrics(&mut self, prefs: &crate::settings::Preferences, visible: bool) {
@@ -656,6 +659,8 @@ impl Controller {
         let track = self.now.as_ref();
         self.lyrics_state.ensure_for_track(if prefs.local_lyrics { None } else { track }, &handle);
         if self.use_recognition(prefs) {
+            let reference = if self.lyrics().is_some() { self.lyrics_state.reference.as_slice() } else { &[] };
+            self.recognition.configure(prefs.lyrics_model, reference);
             self.recognition.update(track, visible, prefs.auto_recognize, prefs.lyrics_gpu, || {
                 let track = track?;
                 if track.provider == ProviderKind::Local {

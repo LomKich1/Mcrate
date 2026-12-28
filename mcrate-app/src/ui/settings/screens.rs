@@ -169,6 +169,10 @@ impl McrateApp {
         let mut rows = vec![Row::plain("Источник", Trailing::Choice(choice))];
         rows.push(Row::plain("Выделять слова в строках", Trailing::Switch(&mut self.prefs.word_lyrics)));
         if self.prefs.local_lyrics || self.prefs.lyrics_fallback {
+            let chips = ["W2V-BERT", "Whisper Turbo", "Qwen3 1.7B"].into_iter().map(Chip::new).collect();
+            self.prefs.lyrics_model = self.prefs.lyrics_model.min(2);
+            let choice = Choice { chips, selected: &mut self.prefs.lyrics_model, stretch: false };
+            rows.push(Row::plain("Модель", Trailing::Choice(choice)));
             rows.push(Row::plain("Распознавать при открытии текста", Trailing::Switch(&mut self.prefs.auto_recognize)));
             rows.push(Row::plain("Использовать видеокарту NVIDIA (CUDA)", Trailing::Switch(&mut self.prefs.lyrics_gpu)));
         }

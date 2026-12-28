@@ -18,6 +18,42 @@ pub(crate) struct NowPlayingState {
     pub lyrics_open: bool,
     lyrics_pos: f32,
     lyrics_vel: f32,
+    clock: LyricClock,
+}
+
+/// Движок публикует позицию с интервалом около 100 мс. Между снимками ведём
+/// отдельные часы от времени кадра, без дополнительных запросов к аудиопотоку.
+#[derive(Default)]
+struct LyricClock {
+    sample: u64,
+    seen: f64,
+    frame: f64,
+    ms: f64,
+    playing: bool,
+    track: Option<Id>,
+}
+
+impl LyricClock {
+    fn advance(&mut self, track: Option<Id>, sample: u64, now: f64, playing: bool) {
+        let dt = (now - self.frame).max(0.0);
+        let changed = self.sample != sample;
+        let jump = self.track != track || self.sample.abs_diff(sample) > 260 || dt > 0.3;
+        if !playing || !self.playing || jump || sample < self.sample {
+            self.ms = sample as f64;
+            self.seen = now;
+        } else {
+            if changed { self.seen = now; }
+            let predicted = sample as f64 + ((now - self.seen) * 1000.0).clamp(0.0, 140.0);
+            let step = dt * 1000.0;
+            let error = predicted - self.ms - step;
+            let speed = 1.0 + (error / 240.0).clamp(-0.25, 0.25);
+            self.ms = (self.ms + step * speed).min(sample as f64 + 140.0);
+        }
+        self.sample = sample;
+        self.playing = playing;
+        self.frame = now;
+        self.track = track;
+    }
 }
 
 /// Критическое затухание без перелёта. Точное решение сохраняет скорость при смене направления.
@@ -64,6 +100,9 @@ impl McrateApp {
 
     /// Один шаг за кадр, даже когда страница повторно рисуется в текстуру размытия.
     pub(crate) fn step_now_playing(&mut self, ctx: &egui::Context) {
+        let track = self.ctl.now.as_ref().map(|t| Id::unique((t.provider, &t.id)));
+        let playing = self.np.lyrics_open && self.ctl.is_playing() && !self.ctl.is_loading();
+        self.np.clock.advance(track, self.ctl.position().as_millis() as u64, ctx.input(|i| i.time), playing);
         let target = if self.np.lyrics_open { SPRING_SCALE } else { 0.0 };
         if self.theme.settings.reduce_motion {
             self.np.lyrics_pos = target;
@@ -125,7 +164,7 @@ impl McrateApp {
             }
             return None;
         }
-        let position = self.ctl.position().as_millis() as u64;
+        let position = self.np.clock.ms as u64;
         let id = Id::unique(("local_lyrics", track.provider, &track.id));
         let mut view = LyricsScroll::main(id, &state.lines, position);
         if self.prefs.word_lyrics {
@@ -136,7 +175,18 @@ impl McrateApp {
 
     fn lyrics_panel(&self, ui: &mut Ui, theme: &Theme, track: &Track) -> Option<u64> {
         if self.ctl.use_recognition(&self.prefs) {
-            return self.local_text(ui, theme, track);
+            let state = &self.ctl.recognition;
+            if !state.aligning() || !state.lines.is_empty() {
+                return self.local_text(ui, theme, track);
+            }
+            // Пока разметка не готова, сохраняем исходный текст на экране.
+            if state.running() {
+                ui.label("Синхронизация текста…");
+            } else if super::widgets::dialog_button(ui, theme, "Синхронизировать текст", None, super::widgets::ButtonKind::Tonal).clicked() {
+                state.manual.set(true);
+                ui.request_repaint();
+            }
+            if !state.running() && let Some(message) = state.message { ui.label(message); }
         }
         let identity = (track.provider, &track.id);
         let message = match (self.ctl.lyrics_status(), self.ctl.lyrics()) {
@@ -154,7 +204,7 @@ impl McrateApp {
                 let lines = self.ctl.lyrics_lines();
                 if !lines.is_empty() {
                     let rect = ui.available_rect_before_wrap();
-                    let position_ms = self.ctl.position().as_millis().min(u128::from(u64::MAX)) as u64;
+                    let position_ms = self.np.clock.ms as u64;
                     let mut view = LyricsScroll::main(Id::unique(("np_lyrics_scroll", identity)), lines, position_ms);
                     if self.prefs.word_lyrics {
                         view.words = self.ctl.lyrics_words();
@@ -253,6 +303,23 @@ pub(super) fn artists_row(ui: &mut Ui, theme: &Theme, track: &Track, (align, id)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyric_clock_interpolates_but_does_not_run_through_stalls_or_seeks() {
+        let mut clock = LyricClock::default();
+        clock.advance(None, 1000, 0.0, true);
+        for i in 1..=24 {
+            let prev = clock.ms;
+            clock.advance(None, 1000 + (i / 12) * 100, i as f64 / 120.0, true);
+            assert!((7.0..10.0).contains(&(clock.ms - prev)));
+        }
+        clock.advance(None, 1200, 0.45, true);
+        assert!(clock.ms <= 1340.0);
+        clock.advance(None, 8000, 0.46, true);
+        assert_eq!(clock.ms, 8000.0);
+        clock.advance(None, 500, 0.48, false);
+        assert_eq!(clock.ms, 500.0);
+    }
 
     #[test]
     fn cover_lifts_smoothly_without_overshoot() {

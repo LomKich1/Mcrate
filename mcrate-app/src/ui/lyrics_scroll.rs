@@ -159,7 +159,7 @@ impl Browse {
 }
 
 /// Строку не перевёрстываем: двигаем только вершины букв поверх готовой раскладки.
-fn lift_words(galley: &mut Arc<Galley>, view: &LyricsScroll<'_>, index: usize, accent: Color32, reduced: bool) {
+fn lift_words(galley: &mut Arc<Galley>, view: &LyricsScroll<'_>, index: usize, color: Color32, reduced: bool) {
     if view.words.is_empty() { return; }
     let from = view.lines[index].timestamp_ms;
     let mut word = view.words.partition_point(|w| w.0 < from);
@@ -187,16 +187,19 @@ fn lift_words(galley: &mut Arc<Galley>, view: &LyricsScroll<'_>, index: usize, a
             let Some((start, end, _)) = view.words.get(number) else { continue };
             let stop = view.words.get(number + 1).map_or(u64::MAX, |w| w.0);
             let t = word_lift(view.position_ms, *start, *end, stop);
-            if t == 0.0 { continue; }
+            let light = if reduced { (view.position_ms >= *start) as u8 as f32 } else {
+                let x = (view.position_ms.saturating_add(50).saturating_sub(*start) as f32 / 125.0).min(1.0);
+                x * x * (3.0 - 2.0 * x)
+            };
+            if t == 0.0 && light == 1.0 { continue; }
             let Some(vertices) = row.visuals.mesh.vertices.get_mut(range) else { continue };
             if vertices.is_empty() { continue; }
             let mut bounds = Rect::NOTHING;
             for vertex in vertices.iter() { bounds.extend_with(vertex.pos); }
             let center = bounds.center();
             for vertex in vertices {
-                if reduced {
-                    vertex.color = accent;
-                } else {
+                vertex.color = color.gamma_multiply(0.38 + 0.62 * light);
+                if !reduced {
                     let grow = (5.0 / bounds.width().max(1.0)).min(0.12);
                     vertex.pos += (vertex.pos - center) * (grow * t) - vec2(0.0, view.font_size * 0.16 * t);
                 }
@@ -279,7 +282,7 @@ pub(super) fn lyrics_scroll(ui: &mut Ui, theme: &Theme, rect: Rect, view: Lyrics
         let color = theme.palette.on_surface.gamma_multiply(egui::lerp(alpha..=1.0, hover));
         let mut galley = galley;
         if index as isize == active {
-            lift_words(&mut galley, &view, index, theme.palette.primary.gamma_multiply(alpha), reduced);
+            lift_words(&mut galley, &view, index, color, reduced);
         }
         let mut shape = Shape::galley(pos2(0.0, 0.0), galley, color);
         shape.transform(TSTransform::new(center - vec2(0.0, half), scale));
@@ -348,6 +351,12 @@ mod tests {
             let mut view = LyricsScroll::main(Id::unique("words"), &lines, 500);
             view.words = &words;
             let base = layout_line(ui, &lines[0].text, view.font_size, 350.0);
+            let mut dimmed = base.clone();
+            view.position_ms = 200;
+            lift_words(&mut dimmed, &view, 0, Color32::WHITE, false);
+            let letters = &dimmed.rows[0].visuals.mesh.vertices;
+            assert!(letters[0].color.a() > letters.last().unwrap().color.a());
+            view.position_ms = 500;
             let mut lifted = base.clone();
             lift_words(&mut lifted, &view, 0, Color32::RED, false);
             assert_eq!(base.size(), lifted.size());
