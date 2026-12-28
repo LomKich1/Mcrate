@@ -13,6 +13,7 @@ internal class Crossfade(private val prepare: (Int) -> ExoPlayer, private val pr
     private var outgoing: ExoPlayer? = null
     private var blocked = false
     private var start = 0L
+    private var length = 0L
     private var level = 1f
     private var fading = false
 
@@ -38,9 +39,10 @@ internal class Crossfade(private val prepare: (Int) -> ExoPlayer, private val pr
     fun tick(player: ExoPlayer, seconds: Int): Long {
         if (blocked || seconds == 0 || !player.isPlaying) return if (fading) 30L else 400L
         val index = player.nextMediaItemIndex
-        if (index == C.INDEX_UNSET || player.repeatMode == Player.REPEAT_MODE_ONE || player.duration <= 0L) return 300L
-        val remaining = player.duration - player.currentPosition
-        val window = minOf(seconds * 1000L, player.duration / 2)
+        val duration = player.trackEnd()
+        if (index == C.INDEX_UNSET || player.repeatMode == Player.REPEAT_MODE_ONE || duration <= 0L) return 300L
+        val remaining = duration - player.currentPosition
+        val window = minOf(seconds * 1000L, duration / 2)
         if (remaining > window + 2500L || window < 250L) return 200L
         val next = incoming ?: prepare(index).also {
             incoming = it
@@ -58,9 +60,11 @@ internal class Crossfade(private val prepare: (Int) -> ExoPlayer, private val pr
             return 30L
         }
         if (!fading) {
-            val limit = if (next.duration > 0L) minOf(window, next.duration / 2) else window
+            val nextEnd = next.trackEnd()
+            val limit = if (nextEnd > 0L) minOf(window, nextEnd / 2) else window
             if (remaining > limit || remaining < 200L) return 30L
             start = player.currentPosition
+            length = (duration - start - 100L).coerceAtLeast(1L)
             level = player.volume
             fading = true
         }
@@ -70,9 +74,13 @@ internal class Crossfade(private val prepare: (Int) -> ExoPlayer, private val pr
         return 16L
     }
 
+    // Каталог округляет до секунд. Точную границу берём у декодера, но не у неполного потока.
+    private fun Player.trackEnd(): Long {
+        val known = currentMediaItem?.mediaMetadata?.durationMs ?: return duration
+        return if (duration < known - 1000L) known else duration
+    }
+
     private fun blend(player: ExoPlayer, next: ExoPlayer) {
-        // Завершаем чуть раньше границы Media3, чтобы первая дека не запустила трек повторно.
-        val length = (player.duration - start - 100L).coerceAtLeast(1L)
         val fraction = ((player.currentPosition - start).toDouble() / length).coerceIn(0.0, 1.0)
         val angle = fraction * Math.PI / 2
         player.volume = level * cos(angle).toFloat()

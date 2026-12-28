@@ -153,6 +153,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun source(song: Song): MediaSource {
         val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+            .setDurationMs(song.duration.takeIf { it > 0 })
             .setArtworkUri(song.cover?.let(Uri::parse)).build()
         val saved = app.offlineFile(song.id)
         val uri = when {

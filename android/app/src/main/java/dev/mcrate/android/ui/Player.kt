@@ -101,7 +101,7 @@ internal fun MiniPlayer(motion: PlayerMotion, music: Music, player: Player, expa
     FloatingSurface(layer, shape) {
         Row(Modifier.fillMaxSize().clip(shape).clickable(onClickLabel = "Открыть плеер", onClick = expand)
             .padding(horizontal = Metrics.gap), verticalAlignment = Alignment.CenterVertically) {
-            RingButton(player, state)
+            RingButton(player, state, music.current?.duration)
             Text(title.ifBlank { "Без названия" }, Modifier.weight(1f).padding(horizontal = Metrics.gap),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -111,12 +111,16 @@ internal fun MiniPlayer(motion: PlayerMotion, music: Music, player: Player, expa
     }
 }
 
+/// У прогрессивного потока Media3 может сообщать лишь длительность уже прочитанной части.
+internal fun Playback.trackDuration(known: Long?, measured: Long): Long =
+    item?.mediaMetadata?.durationMs?.takeIf { it > 0 } ?: known?.takeIf { it > 0 } ?: measured
+
 @Composable
-private fun RingButton(player: Player, state: Playback) {
+private fun RingButton(player: Player, state: Playback, knownDuration: Long?) {
     var progress by remember(player, state.item) { mutableFloatStateOf(0f) }
-    LaunchedEffect(player, state) {
+    LaunchedEffect(player, state, knownDuration) {
         do {
-            val duration = player.duration
+            val duration = state.trackDuration(knownDuration, player.duration)
             progress = if (duration > 0) (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
             delay(125)
         } while (state.active || state.buffering)
@@ -346,13 +350,14 @@ internal fun PlayButton(player: Player, state: Playback, large: Boolean) {
 @Composable
 private fun Timeline(player: Player, state: Playback, knownDuration: Long? = null) {
     val id = state.item?.mediaId
-    var duration by remember(player, id) { mutableLongStateOf(player.duration) }
+    var measured by remember(player, id) { mutableLongStateOf(player.duration) }
+    val duration = state.trackDuration(knownDuration, measured)
     var position by remember(player, id) { mutableLongStateOf(player.currentPosition) }
     var drag by remember(player, id) { mutableStateOf<Float?>(null) }
     val smooth = !LocalReduceMotion.current
     LaunchedEffect(player, state, smooth) {
         do {
-            duration = player.duration
+            measured = player.duration
             position = player.currentPosition
             delay(if (smooth) 100 else 350)
         } while (state.active || state.buffering)
@@ -378,8 +383,7 @@ private fun Timeline(player: Player, state: Playback, knownDuration: Long? = nul
             val timeStyle = MaterialTheme.typography.labelLarge
             Row(Modifier.fillMaxWidth().playerLineHeight(timeStyle), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(timestamp(drag?.let { (it * duration).toLong() } ?: position), style = timeStyle, maxLines = 1)
-                val length = duration.takeIf { it > 0 } ?: knownDuration?.takeIf { it > 0 } ?: -1L
-                Text(timestamp(length), style = timeStyle, maxLines = 1)
+                Text(timestamp(duration.takeIf { it > 0 } ?: -1L), style = timeStyle, maxLines = 1)
             }
     }
 }

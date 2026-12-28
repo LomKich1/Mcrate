@@ -40,6 +40,17 @@ class PlaybackTest {
     }
 
     @Test
+    fun trackDurationDoesNotGrowWithBuffer() {
+        val metadata = androidx.media3.common.MediaMetadata.Builder().setDurationMs(240000L).build()
+        val playback = Playback(item = androidx.media3.common.MediaItem.Builder().setMediaMetadata(metadata).build())
+        for (partial in listOf(-1L, 10000L, 45000L, 200000L)) {
+            check(playback.trackDuration(null, partial) == 240000L)
+            check(Playback().trackDuration(240000L, partial) == 240000L)
+            check(Playback().trackDuration(0L, partial) == partial)
+        }
+    }
+
+    @Test
     fun batchRefillsAndStopsWithoutStartingMore() = runBlocking {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val started = mutableListOf<Int>()
@@ -76,6 +87,7 @@ class PlaybackTest {
                 screen.onActivity { app.playList(selected.map { it.song() }, start) }
                 await { player.isPlaying && player.mediaItemCount == selected.size && player.currentMediaItemIndex == start &&
                     player.currentMediaItem?.mediaId == tracks.first().id }
+                instrumentation.runOnMainSync { check(player.currentMediaItem?.mediaMetadata?.durationMs == 2000L) }
                 screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
                 await { player.currentMediaItemIndex == start && player.volume in .1f.. .95f }
                 instrumentation.runOnMainSync { player.pause() }
