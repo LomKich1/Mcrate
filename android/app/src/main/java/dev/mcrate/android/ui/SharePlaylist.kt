@@ -16,13 +16,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.*
 
 @Composable
-internal fun SharePlaylist(app: McrateApplication, title: String, songs: List<Song>) {
+internal fun SharePlaylist(app: McrateApplication, title: String, songs: List<Song>, compact: Boolean = false) {
     if (songs.isEmpty()) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    if (busy) LoadingRow() else FilledTonalButton(modifier = Modifier.padding(horizontal = Metrics.gutter), onClick = {
-        if (busy) return@FilledTonalButton
+    val share: () -> Unit = action@{
+        if (busy) return@action
         busy = true
         scope.launch {
             try {
@@ -33,7 +33,10 @@ internal fun SharePlaylist(app: McrateApplication, title: String, songs: List<So
             catch (_: Exception) { app.report("Не удалось отправить плейлист") }
             finally { busy = false }
         }
-    }) {
+    }
+    if (compact) IconButton(onClick = share, enabled = !busy) {
+        if (busy) LoadingMark() else Icon(Icons.Rounded.Share, "Поделиться")
+    } else if (busy) LoadingRow() else FilledTonalButton(modifier = Modifier.padding(horizontal = Metrics.gutter), onClick = share) {
         Icon(Icons.Rounded.Share, null)
         Spacer(Modifier.width(Metrics.inset))
         Text("Поделиться")
@@ -41,12 +44,10 @@ internal fun SharePlaylist(app: McrateApplication, title: String, songs: List<So
 }
 
 @Composable
-internal fun OpenPlaylist() {
-    val activity = LocalContext.current as? MainActivity ?: return
+internal fun rememberPlaylistPicker(): () -> Unit {
+    val activity = LocalContext.current as? MainActivity ?: return {}
     val picker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(activity.receiver::open) }
-    TextButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.padding(horizontal = Metrics.gap)) {
-        Text("Открыть плейлист JSON")
-    }
+    return { picker.launch(arrayOf("*/*")) }
 }
 
 @Composable

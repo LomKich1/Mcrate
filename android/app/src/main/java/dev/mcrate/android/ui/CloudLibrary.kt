@@ -52,12 +52,11 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
         return
     }
     RefreshableList(padding, refreshing, { refresh++ }) {
-        if (data.tracks.isNotEmpty()) item {
-            Button(onClick = { music.app.playList(data.tracks, 0) }, modifier = Modifier.padding(horizontal = Metrics.gutter)) { Text("Слушать") }
-        }
-        if (data.tracks.isNotEmpty()) item { SharePlaylist(music.app, page.title, data.tracks) }
-        if (page.kind == CloudKind.Playlist && data.tracks.isNotEmpty()) item {
-            DownloadAll(music.app.offline, "cloud:${page.owner}:${page.id}", data.tracks)
+        if (data.tracks.isNotEmpty() && page.kind == CloudKind.Playlist) item {
+            PlaylistControls(music.app, page.title, "cloud:${page.owner}:${page.id}", data.tracks)
+        } else if (data.tracks.isNotEmpty()) {
+            item { Button(onClick = { music.app.playList(data.tracks, 0) }, modifier = Modifier.padding(horizontal = Metrics.gutter)) { Text("Слушать") } }
+            item { SharePlaylist(music.app, page.title, data.tracks) }
         }
         data.error?.let { error -> item { Text(error, Modifier.padding(Metrics.gutter)) } }
         items(data.artists, key = { it.id }) { user ->

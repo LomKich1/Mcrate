@@ -152,7 +152,10 @@ class CollectionTest {
                 DetailPage(music, Detail(CollectionKind.Lists, playlist), PaddingValues(0.dp))
             }
         }
-        onNodeWithText("Скачать все").assertIsDisplayed().performClick()
+        for (label in listOf("Слушать", "Перемешать", "Поделиться", "Меню плейлиста")) {
+            onNodeWithContentDescription(label).assertIsDisplayed()
+        }
+        onNodeWithContentDescription("Скачать все").assertIsDisplayed().performClick()
         waitUntil(10000) { app.offline.batch.value == null && songs.all { item -> app.library.value.downloaded.any { it.id == item.id } } }
         for (item in songs) check(app.offlineFile(item.id)?.length() == 32044L)
         onNodeWithContentDescription("Скачать все").assertIsDisplayed()

@@ -38,7 +38,13 @@ class ImportTest {
         }
         for (mode in listOf(false, true)) {
             runOnIdle { glass.value = mode }
-            onNodeWithText("Импорт треков").performClick()
+            onNodeWithText("Создать новый").assertIsDisplayed()
+            onNodeWithText("Импорт").performClick()
+            onNodeWithText("Плейлист JSON").performScrollTo().assertIsDisplayed()
+            onNodeWithText("CSV и другие файлы").performClick()
+            onNodeWithText("Выбрать файл со списком").assertIsDisplayed()
+            onNodeWithContentDescription("Назад").performClick()
+            onNodeWithText("VK Музыка").performScrollTo().performClick()
             onNodeWithTag("importLink").performTextReplacement("https://vk.com.invalid/audio1_2")
             onNodeWithText("Найти совпадения").performScrollTo().performClick()
             onNodeWithText("Нужна полная ссылка", substring = true).assertExists()
@@ -50,6 +56,7 @@ class ImportTest {
             onNodeWithTag("cloudToken").assertDoesNotExist()
             onNodeWithContentDescription("Назад").performClick()
             onNodeWithTag("importPage").assertDoesNotExist()
+            onNodeWithContentDescription("Назад").performClick()
         }
     }
 

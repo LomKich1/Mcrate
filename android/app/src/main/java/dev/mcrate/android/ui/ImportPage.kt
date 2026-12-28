@@ -24,7 +24,7 @@ private const val NAME_LIMIT = 120
 private const val LINK_LIMIT = 4096
 
 @Composable
-internal fun ImportPage(music: Music, padding: PaddingValues, close: () -> Unit) {
+internal fun ImportPage(music: Music, padding: PaddingValues, source: ImportSource, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val session = remember(music.app) { ImportSession(music.app, scope) }
     DisposableEffect(session) { onDispose { session.cancel() } }
@@ -35,22 +35,22 @@ internal fun ImportPage(music: Music, padding: PaddingValues, close: () -> Unit)
         when {
             progress != null -> Column(Modifier.padding(padding).padding(inset)) { ImportProgress(progress, session::cancel) }
             report != null -> ImportReview(session, report, music.library.playlists, padding, close)
-            else -> ImportForm(session, padding, music.app.routes.vpnActive.collectAsState().value)
+            else -> ImportForm(session, source, padding, music.app.routes.vpnActive.collectAsState().value)
         }
     }
 }
 
 @Composable
-private fun ImportForm(session: ImportSession, padding: PaddingValues, vpnActive: Boolean) {
+private fun ImportForm(session: ImportSession, source: ImportSource, padding: PaddingValues, vpnActive: Boolean) {
     val input = session.input
     val picker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(session::chooseFile) }
     var request by remember { mutableStateOf<String?>(null) }
     request?.let { TokenDialog({ request = null }, it, session::start) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = Metrics.gutter), contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-        item { SectionTitle("Откуда перенести") }
-        item {
-            if (input.file == null) {
+        item { SectionTitle(if (source.service != null) "Ссылка · ${source.title}" else if (source == ImportSource.Spotify) "Выгрузка Spotify · JSON или CSV" else "CSV · TSV · TXT · M3U · M3U8") }
+        if (source.service != null || input.file != null) item {
+            if (source.service != null) {
                 OutlinedTextField(input.link, { session.input = input.copy(link = it.take(LINK_LIMIT)); session.error = null },
                     Modifier.fillMaxWidth().testTag("importLink"), label = { Text("Ссылка на трек или плейлист") }, singleLine = true)
             } else {
@@ -62,7 +62,7 @@ private fun ImportForm(session: ImportSession, padding: PaddingValues, vpnActive
                 }
             }
         }
-        item {
+        if (source.service == null) item {
             FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.UploadFile, null)
                 Spacer(Modifier.width(Metrics.inset))
@@ -76,11 +76,13 @@ private fun ImportForm(session: ImportSession, padding: PaddingValues, vpnActive
         item {
             session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {
-                if (input.file != null) session.start(null) else when (importSource(input.link)) {
+                if (input.file != null) session.start(null)
+                else if (importSource(input.link) != source.service) session.error = "Нужна полная ссылка на трек или плейлист ${source.title}."
+                else when (source.service) {
                     "deezer" -> session.start(null)
                     "vk" -> request = "VK"
                     "yandex" -> request = "Яндекс Музыка"
-                    else -> session.error = "Нужна полная ссылка на поддерживаемый трек или плейлист. Для Spotify выберите файл."
+                    else -> session.error = "Выберите файл со списком"
                 }
             }, enabled = input.link.isNotBlank() || input.file != null, modifier = Modifier.fillMaxWidth()) { Text("Найти совпадения") }
         }

@@ -66,7 +66,8 @@ internal fun BrowseStack(
                     Box(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize()) {
                         when (route) {
                             null -> root(actions, padding)
-                            Destination.Import -> ImportPage(music, padding) { back?.invoke() }
+                            Destination.Import -> ImportSources(padding, actions.open)
+                            is ImportSource -> ImportPage(music, padding, route) { back?.invoke() }
                             is Destination.Category -> CollectionPage(music, rememberLazyListState(), padding, actions, route.kind)
                             is Detail -> DetailPage(music, route, padding)
                             is ArtistPage -> ArtistOverview(music, route, padding, actions.open)
