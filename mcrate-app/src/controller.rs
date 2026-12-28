@@ -65,6 +65,12 @@ pub fn provider_label(kind: ProviderKind) -> &'static str {
 /// Сколько после перемотки показываем выбранную позицию, не дожидаясь снимка движка
 /// (снимок обновляется раз в ~100 мс; без этого ползунок на миг прыгал бы назад).
 const SEEK_HOLD: Duration = Duration::from_millis(300);
+/// Только отсутствующие онлайн-треки, без дублей и в порядке списка.
+fn pending_downloads(list: &[Track], downloaded: &[Track]) -> Vec<Track> {
+    let mut seen: std::collections::HashSet<_> = downloaded.iter().map(|t| (t.provider, t.id.as_str())).collect();
+    list.iter().filter(|t| t.provider != ProviderKind::Local && seen.insert((t.provider, t.id.as_str()))).cloned().collect()
+}
+
 /// Длина падения стрелки и время исчезновения значка после завершения скачивания.
 pub(crate) const DOWNLOAD_ICON_DROP: Duration = Duration::from_millis(620);
 pub(crate) const DOWNLOAD_ICON_FADE: Duration = Duration::from_millis(220);
@@ -1188,16 +1194,15 @@ impl Controller {
         engine.download_track(track);
     }
 
-    /// Поставить в очередь движка все онлайн-треки из «Понравившихся», которых ещё нет в загрузках.
-    pub fn download_liked_tracks(&mut self) {
-        let downloaded: std::collections::HashSet<_> = self.downloaded.iter().map(|track| (track.provider, track.id.as_str())).collect();
-        let tracks: Vec<Track> = self
-            .likes
-            .items()
-            .iter()
-            .filter(|track| track.provider != ProviderKind::Local && !downloaded.contains(&(track.provider, track.id.as_str())))
-            .cloned()
-            .collect();
+    /// Общая кнопка для понравившихся и плейлистов. При отмене затрагиваем только треки открытого списка.
+    pub(crate) fn toggle_list_download(&mut self, list: &[Track]) {
+        if self.list_downloading(list) {
+            if let Some(engine) = &self.engine {
+                engine.cancel_downloads(list.iter().filter(|t| self.downloading(t)).cloned().collect());
+            }
+            return;
+        }
+        let tracks = pending_downloads(list, &self.downloaded);
         if tracks.is_empty() {
             return;
         }
@@ -1208,27 +1213,13 @@ impl Controller {
         engine.download_tracks(tracks);
     }
 
-    /// Отменить все ещё выполняющиеся загрузки из «Понравившихся».
-    pub fn cancel_liked_downloads(&mut self) {
-        let active = &self.download_visuals;
-        let tracks: Vec<Track> = self
-            .likes
-            .items()
-            .iter()
-            .filter(|track| active.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none()))
-            .cloned()
-            .collect();
-        if let Some(engine) = &self.engine {
-            engine.cancel_downloads(tracks);
-        }
+    fn downloading(&self, track: &Track) -> bool {
+        self.download_visuals.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none())
     }
 
-    /// Есть ли сейчас хотя бы одна незавершённая загрузка из «Понравившихся».
-    pub fn liked_downloads_in_progress(&self) -> bool {
-        self.likes
-            .items()
-            .iter()
-            .any(|track| self.download_visuals.get(&(track.provider, track.id.clone())).is_some_and(|visual| visual.finished_at.is_none()))
+    /// Завершающая анимация обложки уже не считается активным скачиванием.
+    pub(crate) fn list_downloading(&self, list: &[Track]) -> bool {
+        !self.download_visuals.is_empty() && list.iter().any(|track| self.downloading(track))
     }
 
     /// Очистить кэш онлайн-треков. Играющий и готовящийся следующий трек остаются; движок делает это
@@ -1478,6 +1469,19 @@ mod tests {
         for kind in [ProviderKind::Yandex, ProviderKind::Vk] {
             assert!(find.statuses().any(|(k, status)| k == kind && matches!(status, mcrate_providers::SourceStatus::Unavailable(_))));
         }
+    }
+
+    #[test]
+    fn playlist_download_skips_saved_local_and_repeated_tracks() {
+        let song = |provider, id: &str| Track { provider, id: id.into(), ..Track::default() };
+        let a = song(ProviderKind::SoundCloud, "1");
+        let b = song(ProviderKind::YoutubeMusic, "1");
+        let c = song(ProviderKind::SoundCloud, "2");
+        let list = [a.clone(), b.clone(), song(ProviderKind::Local, "3"), b, c];
+        let pending = pending_downloads(&list, &[a]);
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].provider, ProviderKind::YoutubeMusic);
+        assert_eq!(pending[1].id, "2");
     }
 
     #[test]

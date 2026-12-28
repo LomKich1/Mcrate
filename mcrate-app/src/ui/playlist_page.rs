@@ -79,6 +79,7 @@ impl Dock {
 enum Action {
     Play,
     Shuffle,
+    Download,
     Favorite,
     Share,
     Rename,
@@ -103,6 +104,8 @@ struct Head {
     name: String,
     /// Свой плейлист: его можно переименовать, удалить и отметить.
     own: bool,
+    /// Нет кнопки у пустых и полностью локальных списков.
+    downloading: Option<bool>,
     /// Для альбома и подборки: уже сохранённый плейлист с этим названием.
     saved: Option<u64>,
     caption: &'static str,
@@ -169,6 +172,7 @@ impl McrateApp {
                 }
                 clicked = Some(0);
             }
+            Some(Action::Download) => self.ctl.toggle_list_download(&self.page_tracks(&source).to_vec()),
             Some(Action::Share) => self.share = Some(self.page_share(&source, &head)),
             Some(Action::Save) => {
                 let tracks = self.page_tracks(&source).to_vec();
@@ -232,6 +236,9 @@ impl McrateApp {
         let own = matches!(source, PageSource::Playlist(_));
         let mut head = Head {
             own,
+            downloading: ((own || matches!(source, PageSource::Album(a) if a.kind == AlbumKind::Playlist))
+                && tracks.iter().any(|t| t.provider != ProviderKind::Local))
+                .then(|| self.ctl.list_downloading(tracks)),
             saved: if own { None } else { self.ctl.playlists.list().iter().find(|p| p.name == name).map(|p| p.id) },
             favorite: matches!(source, PageSource::Playlist(id) if self.ctl.playlists.is_favorite(*id)),
             name,
@@ -338,6 +345,11 @@ impl McrateApp {
             }
             if shuffle {
                 action = Some(Action::Shuffle);
+            }
+            if let Some(active) = head.downloading {
+                if super::library::list_download_button(ui, theme, active, "Скачать все треки плейлиста").clicked() {
+                    action = Some(Action::Download);
+                }
             }
             if head.own {
                 let more = IconButton::new(Icon::MoreVertical, BUTTON_H, "Ещё").kind(ButtonKind::Tonal);

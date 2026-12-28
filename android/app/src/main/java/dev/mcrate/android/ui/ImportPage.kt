@@ -35,13 +35,13 @@ internal fun ImportPage(music: Music, padding: PaddingValues, close: () -> Unit)
         when {
             progress != null -> Column(Modifier.padding(padding).padding(inset)) { ImportProgress(progress, session::cancel) }
             report != null -> ImportReview(session, report, music.library.playlists, padding, close)
-            else -> ImportForm(session, padding)
+            else -> ImportForm(session, padding, music.app.routes.vpnActive.collectAsState().value)
         }
     }
 }
 
 @Composable
-private fun ImportForm(session: ImportSession, padding: PaddingValues) {
+private fun ImportForm(session: ImportSession, padding: PaddingValues, vpnActive: Boolean) {
     val input = session.input
     val picker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(session::chooseFile) }
     var request by remember { mutableStateOf<String?>(null) }
@@ -70,6 +70,9 @@ private fun ImportForm(session: ImportSession, padding: PaddingValues) {
             }
         }
         item { TargetOptions(session) }
+        if (vpnActive && input.target != ImportTarget.Local) {
+            item { ImportHint("С VPN сервис может найти не все треки. Если совпадений мало, смените сервер VPN и повторите поиск.") }
+        }
         item {
             session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {

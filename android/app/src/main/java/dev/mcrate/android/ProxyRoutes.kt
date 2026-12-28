@@ -134,6 +134,8 @@ internal class ProxyRoutes(
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val exclusions = MutableStateFlow(prefs.getStringSet("exclude", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet())
     val excluded = exclusions.asStateFlow()
+    private val vpn = MutableStateFlow(false)
+    val vpnActive = vpn.asStateFlow()
     private val bypass = MutableStateFlow(false)
     val paused = bypass.asStateFlow()
     private val switching = MutableStateFlow(prefs.getBoolean("switching", true))
@@ -152,6 +154,7 @@ internal class ProxyRoutes(
 
     private fun updateNetwork() {
         val caps = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+        vpn.value = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         bypass.value = caps != null && exclusions.value.any { caps.hasTransport(it) }
         if (bypass.value && state.value.busy) cancel()
     }

@@ -445,13 +445,9 @@ impl McrateApp {
     /// Круглые кнопки «скачать все» и (если есть вход в сервис) «синхронизировать» в текущем горизонтальном ряду.
     fn liked_round_buttons(&mut self, ui: &mut Ui, theme: &Theme) {
         ui.spacing_mut().item_spacing.x = HERO_ACTIONS_ITEM_GAP;
-        let active = self.ctl.liked_downloads_in_progress();
-        if liked_download_button(ui, theme, active).clicked() {
-            if active {
-                self.ctl.cancel_liked_downloads();
-            } else {
-                self.ctl.download_liked_tracks();
-            }
+        let active = self.ctl.list_downloading(self.ctl.likes.items());
+        if list_download_button(ui, theme, active, "Скачать все понравившиеся треки").clicked() {
+            self.ctl.toggle_list_download(&self.ctl.likes.items().to_vec());
         }
         if self.ctl.can_sync_accounts() && sync_button(ui, theme, &self.ctl).clicked() && !self.ctl.account_syncing() {
             // Только отмечаем нажатие: страницы Liquid Glass рисуются дважды за кадр, действие выполнит `ui` приложения.
@@ -661,7 +657,7 @@ fn pane_bottom(ui: &Ui) -> f32 {
 }
 
 /// Массовая загрузка: сохраняем анимацию стрелки и отмену внутри тональной кнопки.
-fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Response {
+pub(super) fn list_download_button(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> egui::Response {
     use egui::CursorIcon;
     use std::time::{Duration, Instant};
 
@@ -681,7 +677,7 @@ fn liked_download_button(ui: &mut Ui, theme: &Theme, active: bool) -> egui::Resp
     if !active && pressed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs_f32(BUTTON_PRESS_SECS)) {
         ui.ctx().data_mut(|data| data.insert_temp(animation_id, Option::<Instant>::None));
     }
-    crate::ui::tooltip::tip(response, theme, if active { "Отменить скачивание" } else { "Скачать все понравившиеся треки" })
+    crate::ui::tooltip::tip(response, theme, if active { "Отменить скачивание" } else { label })
 }
 
 fn tonal_action(ui: &mut Ui, theme: &Theme, rect: Rect, resp: &egui::Response, icon: impl FnOnce(&mut Ui)) {
