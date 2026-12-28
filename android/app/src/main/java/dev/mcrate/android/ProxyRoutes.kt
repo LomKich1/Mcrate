@@ -3,6 +3,7 @@ package dev.mcrate.android
 import android.content.Context
 import android.os.SystemClock
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -206,32 +207,48 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
                     publish(old.copy(results = pool, message = if (row.sc == null && row.yt == null) "Нет ответа от обоих сервисов" else "Выберите сервис для закрепления"))
                     return@launch
                 }
-                val direct = withContext(Dispatchers.IO) { probe("", "Напрямую", true, true) }
+                val scCheck = async(Dispatchers.IO) { probe("", "Напрямую", true, false) }
+                val ytCheck = async(Dispatchers.IO) { probe("", "Напрямую", false, true) }
+                val direct = scCheck.await().copy(yt = ytCheck.await().yt)
                 val pool = mutableListOf(direct)
+                fun best(cloud: Boolean) = pool.filter { it.delay(cloud) != null }.minByOrNull { it.delay(cloud)!! }?.address?.ifEmpty { null }
+                val own = old.results.filter { it.country == "Свой" }
                 if (direct.sc == null || direct.yt == null) {
-                    val list = withContext(Dispatchers.IO) { candidates() }
                     val cached = old.results.filter { it.address.isNotEmpty() && it.country != "Свой" }.take(4)
-                    val addresses = (cached.associate { it.address to it.country } + list).entries.take(18)
-                    for (batch in addresses.chunked(4)) {
+                    val fresh = async(Dispatchers.IO) { candidates() }
+                    suspend fun checkBatch(batch: Map<String, String>): Boolean {
                         val sc = direct.sc == null && pool.count { it.sc != null } < 2
                         val yt = direct.yt == null && pool.count { it.yt != null } < 2
-                        if (!sc && !yt) break
-                        current.value = current.value.copy(message = "Проверено: ${pool.size - 1} из ${addresses.size}")
-                        pool += batch.map { (ip, country) -> async(Dispatchers.IO) { probe(ip, country, sc, yt) } }.awaitAll()
+                        if (!sc && !yt) return false
+                        val replies = Channel<RouteResult>(batch.size)
+                        batch.forEach { (ip, country) -> launch(Dispatchers.IO) { replies.send(probe(ip, country, sc, yt)) } }
+                        repeat(batch.size) {
+                            val row = replies.receive()
+                            pool += row
+                            val message = "Проверено прокси: ${pool.size - 1}"
+                            if (row.sc != null || row.yt != null) {
+                                val good = pool.filter { it.sc != null || it.yt != null }
+                                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + own, busy = true, message = message))
+                            } else current.value = current.value.copy(message = message)
+                        }
+                        return true
                     }
+                    if (cached.isNotEmpty()) checkBatch(cached.associate { it.address to it.country })
+                    val known = cached.map { it.address }.toSet()
+                    val remaining = fresh.await().filterKeys { it !in known }.entries.take(18 - cached.size)
+                    for (batch in remaining.chunked(4)) if (!checkBatch(batch.associate { it.toPair() })) break
                 }
                 val good = pool.filter { it.sc != null || it.yt != null }.sortedBy { minOf(it.sc ?: Long.MAX_VALUE, it.yt ?: Long.MAX_VALUE) }
-                fun best(cloud: Boolean) = good.filter { it.delay(cloud) != null }.minByOrNull { it.delay(cloud)!! }?.address?.ifEmpty { null }
                 val missing = listOfNotNull("SoundCloud".takeIf { good.none { it.sc != null } }, "YouTube Music".takeIf { good.none { it.yt != null } })
                 val message = if (missing.isEmpty()) "Поиск доступен в обоих сервисах" else "Нет ответа: ${missing.joinToString()}"
                 if (good.isEmpty()) {
                     current.value = old.copy(message = "$message. Маршруты не изменены.")
                     return@launch
                 }
-                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + old.results.filter { it.country == "Свой" }, message = message))
+                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + own, message = message))
                 prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { current.value = old.copy(message = "Не удалось проверить прокси") }
+            catch (_: Exception) { current.value = current.value.copy(busy = false, message = "Не удалось проверить прокси") }
         }
     }
 }
