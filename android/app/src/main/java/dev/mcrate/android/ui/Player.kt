@@ -144,10 +144,15 @@ internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, a
         }.testTag("fullPlayer").semantics { dismiss { close(); true } }
         .nestedScroll(motion.scroll).pullPlayer(motion)) {
         Backdrop(content = {}) {
-            Column(Modifier.fillMaxSize().graphicsLayer { alpha = motion.contentAlpha }.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.padding(vertical = 14.dp).size(38.dp, 4.dp)
-                    .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = motion.contentAlpha }.safeDrawingPadding()) {
                 PlayerBody(music, player) { song -> artist(song); close() }
+                Box(Modifier.fillMaxWidth().height(Metrics.touch).padding(horizontal = Metrics.inset)) {
+                    Spacer(Modifier.align(Alignment.Center).size(38.dp, 4.dp)
+                        .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
+                    music.current?.let { song ->
+                        Box(Modifier.align(Alignment.CenterEnd)) { TrackMenu(music, song, null) }
+                    }
+                }
             }
         }
     }
@@ -160,13 +165,14 @@ private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
     val skip = remember(player) { TrackSkip(player) }
     val scale by animateFloatAsState(if (music.playback.active || LocalReduceMotion.current) 1f else .91f, label = "Винил")
     BoxWithConstraints(Modifier.widthIn(max = Metrics.pageWidth).fillMaxSize().padding(horizontal = Metrics.gutter)) {
-        val landscape = maxWidth > maxHeight && maxWidth >= 520.dp
-        val side = if (landscape) minOf(maxWidth * .4f, maxHeight - Metrics.gutter)
-            else minOf(maxWidth, maxHeight * .54f, 420.dp)
+        val available = maxHeight - Metrics.touch
+        val landscape = maxWidth > available && maxWidth >= 520.dp
+        val side = if (landscape) minOf(maxWidth * .4f, available - Metrics.gutter)
+            else minOf(maxWidth, available * .54f, 420.dp)
         val artwork: @Composable () -> Unit = {
             val song = music.current
             val frame = Modifier.size(side.coerceAtLeast(0.dp))
-            ArtworkTransition(lyrics && song != null, if (landscape) frame.clip(androidx.compose.ui.graphics.RectangleShape) else frame, cover = {
+            ArtworkTransition(lyrics && song != null, frame, cover = {
                 PlayerCover(music, skip, !lyrics, scale, Modifier.fillMaxSize(),
                     if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
             }) {
@@ -174,14 +180,14 @@ private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
             }
         }
         if (landscape) {
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.fillMaxSize().padding(top = Metrics.touch), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gutter)) {
                 artwork()
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { PlayerControls(music, player, skip, lyrics, artist) { lyrics = !lyrics } }
             }
         } else {
             Column(Modifier.widthIn(max = Metrics.playerWidth).align(Alignment.Center).fillMaxSize()
-                .verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+                .verticalScroll(rememberScrollState()).padding(top = Metrics.touch), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly) {
                 artwork()
                 PlayerControls(music, player, skip, lyrics, artist) { lyrics = !lyrics }
@@ -196,14 +202,21 @@ internal fun ArtworkTransition(showText: Boolean, modifier: Modifier, cover: @Co
     val progress by animateFloatAsState(if (showText) 1f else 0f,
         if (LocalReduceMotion.current) snap() else tween(440, easing = CubicBezierEasing(.3f, .05f, .25f, 1f)),
         label = "Обложка и текст")
-    Box(if (progress > 0f) modifier.clip(androidx.compose.ui.graphics.RectangleShape) else modifier) {
+    Box(modifier) {
+        // Нижний край обложки и верх текста идут друг за другом, без наложения.
         if (progress < 1f) Box(Modifier.fillMaxSize().graphicsLayer {
-            translationY = -size.height * .20f * progress
-            alpha = (1f - progress / .80f).coerceIn(0f, 1f)
+            val shrink = .48f * progress
+            scaleX = 1f - shrink
+            scaleY = scaleX
+            translationY = -size.height * (progress - shrink / 2f)
+            alpha = (1f - progress) * (1f - progress)
         }.testTag("playerArtwork")) { cover() }
-        if (showText || progress > 0f) Box(Modifier.fillMaxSize().graphicsLayer {
-            alpha = ((progress - .24f) / .76f).coerceIn(0f, 1f)
-        }.testTag("playerLyrics")) { text() }
+        if (showText || progress > 0f) Box(Modifier.fillMaxSize().clip(androidx.compose.ui.graphics.RectangleShape)) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                translationY = (size.height + 12.dp.toPx()) * (1f - progress)
+                alpha = playerSmooth(progress)
+            }.testTag("playerLyrics")) { text() }
+        }
     }
 }
 

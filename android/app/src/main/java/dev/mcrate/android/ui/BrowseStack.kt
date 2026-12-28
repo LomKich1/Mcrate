@@ -35,7 +35,8 @@ internal class BrowseNavigator {
         }
     }
 
-    fun artist(song: Song) { levels.lastOrNull()?.value?.invoke(ArtistPage(song)) }
+    fun open(page: Destination) { levels.lastOrNull()?.value?.invoke(page) }
+    fun artist(song: Song) = open(ArtistPage(song))
 }
 
 /// Стекло дока читает уже собранные страницы, но не сам док. Шапки остаются в своих подложках.

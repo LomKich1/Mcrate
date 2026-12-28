@@ -63,8 +63,12 @@ internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modi
 /// Ответ может прийти уже после ухода обложки. Тогда плавно заменяем индикатор самим текстом.
 @Composable
 internal fun LyricsReveal(loading: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
-    Crossfade(loading, modifier, animationSpec = if (LocalReduceMotion.current) snap() else tween(260), label = "Загрузка текста") { pending ->
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val still = LocalReduceMotion.current
+    val reveal by animateFloatAsState(if (loading) 0f else 1f, if (still) snap() else tween(300), label = "Подъём текста")
+    Crossfade(loading, modifier, animationSpec = if (still) snap() else tween(260), label = "Загрузка текста") { pending ->
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            if (!pending) translationY = size.height * .18f * (1f - reveal)
+        }, contentAlignment = Alignment.Center) {
             if (pending) LoadingMark() else content()
         }
     }

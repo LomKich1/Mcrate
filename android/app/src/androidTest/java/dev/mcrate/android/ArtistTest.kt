@@ -175,6 +175,9 @@ class ArtistTest {
             onNodeWithText("Песня 1").assertIsDisplayed()
             onNodeWithContentDescription("Предыдущий трек").performClick()
             onNodeWithText("Песня 0").assertIsDisplayed()
+            onNodeWithContentDescription("Меню трека Песня 0").performClick()
+            onNodeWithText("Добавить в плейлист").assertIsDisplayed()
+            onNodeWithText("Поделиться").assertIsDisplayed()
         } finally { runOnUiThread { activity.setContent {}; player.release() } }
         Unit
     }
@@ -190,13 +193,14 @@ class ArtistTest {
                 }
             }
         }
-        fun brightness() = onNodeWithTag("late").captureToImage().toPixelMap()[30, 30].red
+        fun brightness() = onNodeWithTag("late").captureToImage().toPixelMap().let { it[30, it.height / 2].red }
         check(brightness() < .05f)
         mainClock.autoAdvance = false
         try {
             runOnUiThread { loading.value = false }
             mainClock.advanceTimeBy(128)
             check(brightness() in .05f.. .95f)
+            check(onNodeWithTag("late").captureToImage().toPixelMap()[30, 3].red < .05f)
             mainClock.advanceTimeBy(320)
             check(brightness() > .95f)
         } finally { mainClock.autoAdvance = true }
@@ -222,15 +226,17 @@ class ArtistTest {
             runOnUiThread { show.value = true }
             mainClock.advanceTimeBy(176)
             val middle = frame()
-            val color = middle[30, 30]
-            check(color.red in .02f.. .92f && color.blue in .02f.. .92f) { "$color" }
-            check(middle[30, middle.height - 5].red < .02f)
+            val x = middle.width / 2
+            val red = (0 until middle.height).filter { middle[x, it].red > .02f }
+            val blue = (0 until middle.height).filter { middle[x, it].blue > .02f }
+            check(red.isNotEmpty() && blue.isNotEmpty() && red.last() < blue.first())
+            check(middle[x, 5].red < .95f && middle[5, 5].red < .02f)
             mainClock.advanceTimeBy(500)
             onNodeWithTag("playerArtwork").assertDoesNotExist()
             check(frame()[30, 30].blue > .95f)
             runOnUiThread { show.value = false }
             mainClock.advanceTimeBy(176)
-            check(frame()[30, 30].red in .02f.. .92f)
+            check(frame()[x, 5].red in .02f.. .99f)
             mainClock.advanceTimeBy(500)
             onNodeWithTag("playerLyrics").assertDoesNotExist()
             runOnUiThread { reduce.value = true; show.value = true }

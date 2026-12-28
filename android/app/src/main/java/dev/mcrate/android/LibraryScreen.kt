@@ -70,7 +70,13 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, receiver: PlaylistR
                 backEnabled = !showPlayer, navigator = navigator,
                 dock = { navVisibility ->
                     if (connected && (motion.progress > 0f || showPlayer || motion.dragging)) {
-                        PlayerOverlay(motion, music, player, navigator::artist) { expanded = false }
+                        val detail: (Destination?) -> Unit = { page ->
+                            page?.let(navigator::open)
+                            expanded = false
+                        }
+                        CompositionLocalProvider(LocalDetail provides detail) {
+                            PlayerOverlay(motion, music, player, navigator::artist) { expanded = false }
+                        }
                     }
                     if (dockVisible) Dock(pager, navigate, motion, navVisibility) {
                         if (connected) MiniPlayer(motion, music, player) { expanded = true }
