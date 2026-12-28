@@ -32,7 +32,8 @@ import kotlin.math.exp
 
 /// Поиск выполняется по явному открытию текста, без отправки пути к локальному файлу.
 @Composable
-internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modifier: Modifier) = key(song.id) {
+internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modifier: Modifier, active: Boolean) = key(song.id, LocalAppearance.current.lyricsSource) {
+    val prefs = LocalAppearance.current
     var attempt by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<SongText?>(null) }
@@ -41,7 +42,7 @@ internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modi
         loading = true
         error = null
         try {
-            result = app.lyrics(song)
+            if (prefs.lyricsSource != LyricsSource.Local) result = app.lyrics(song)
         } catch (_: CatalogException) {
             error = "Не удалось загрузить текст"
         } finally { loading = false }
@@ -50,6 +51,9 @@ internal fun LyricsPane(app: McrateApplication, song: Song, player: Player, modi
         val data = result
         when {
             data?.instrumental == true -> Text("Инструментальная композиция")
+            prefs.lyricsSource != LyricsSource.Services && (data == null || data.lines.isEmpty() ||
+                data.lines.first().timeMs < 0 || (prefs.wordLyrics && data.lines.none { it.words.isNotEmpty() })) ->
+                RecognizedText(app, song, player, data?.takeIf { it.lines.isNotEmpty() }, active)
             data == null || data.lines.isEmpty() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(error ?: "Текст не найден")
                 TextButton(onClick = { attempt++ }) { Text("Повторить") }
@@ -75,7 +79,7 @@ internal fun LyricsReveal(loading: Boolean, modifier: Modifier, content: @Compos
 }
 
 @Composable
-private fun PlainLyrics(data: SongText) {
+internal fun PlainLyrics(data: SongText) {
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(data.lines) { line ->
             Text(line.text, Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -136,15 +140,18 @@ private class LyricsMotion(private val data: SongText, player: Player) : NestedS
 internal fun LyricLines(data: SongText, player: Player) {
     val motion = remember(data, player) { LyricsMotion(data, player) }
     val list = rememberLazyListState(motion.cue.index.coerceAtLeast(0))
+    val words = LocalAppearance.current.wordLyrics && remember(data) { data.lines.any { it.words.isNotEmpty() } }
+    var time by remember(motion) { mutableLongStateOf(player.currentPosition) }
     val reduced = LocalReduceMotion.current
     DisposableEffect(motion) {
         player.addListener(motion)
         onDispose { player.removeListener(motion) }
     }
-    LaunchedEffect(motion) {
+    LaunchedEffect(motion, words) {
         while (true) {
-            motion.advance(player.currentPosition)
-            delay(if (player.isPlaying) 50 else 400)
+            time = player.currentPosition
+            motion.advance(time)
+            if (words && player.isPlaying) withFrameNanos { } else delay(if (player.isPlaying) 50 else 150)
         }
     }
     LaunchedEffect(motion, list) {
@@ -171,7 +178,7 @@ internal fun LyricLines(data: SongText, player: Player) {
                     player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
                     Modifier.pressAction("Перейти к строке") { player.seekTo(line.timeMs) }
                 } else Modifier
-                LyricLine(line.text, distance, reduced || motion.cue.snap, action) { reading }
+                LyricLine(line, distance, reduced || motion.cue.snap, action, if (words) ({ time }) else null) { reading }
             }
             item { Text(data.source.uppercase(), style = MaterialTheme.typography.labelMedium) }
         }
@@ -213,17 +220,19 @@ private suspend fun LazyListState.moveToLine(target: Int, duration: Int) = scrol
 
 /// Текст всегда набран крупным шрифтом: слой меняет масштаб вокруг центра без перевёрстки.
 @Composable
-private fun LyricLine(text: String, distance: Int, instant: Boolean, action: Modifier, reading: () -> Float) {
+private fun LyricLine(line: uniffi.mcrate_ffi.LineInfo, distance: Int, instant: Boolean, action: Modifier, time: (() -> Long)?, reading: () -> Float) {
     val spec: AnimationSpec<Float> = if (instant) snap() else tween(HighlightTauMillis * HighlightPeriods, easing = HighlightCurve)
     val brightness by animateFloatAsState(if (distance < 0) 0f else LineAlpha[distance.coerceAtMost(LineAlpha.lastIndex)],
         spec, label = "Яркость строки")
     val scale by animateFloatAsState(if (distance == 0) 1f else InactiveScale, spec, label = "Масштаб строки")
     Box(Modifier.fillMaxWidth().heightIn(min = LinePitch).then(action), contentAlignment = Alignment.Center) {
-        Text(text, Modifier.fillMaxWidth(WrapRatio).graphicsLayer {
+        val layer = Modifier.fillMaxWidth(WrapRatio).graphicsLayer {
             alpha = brightness + (ReadingAlpha - brightness).coerceAtLeast(0f) * reading()
             scaleX = scale
             scaleY = scale
-        }, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
+        }
+        if (distance == 0 && time != null && line.words.isNotEmpty()) SingingLine(line, layer, time)
+        else Text(line.text, layer, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold,
             fontSize = ActiveSize.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
     }
 }

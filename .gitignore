@@ -9,7 +9,7 @@ android/local.properties
 android/.gradle/
 android/.kotlin/
 android/**/build/
-android/.cxx/
+android/**/.cxx/
 *.jks
 *.keystore
 *.apk

@@ -14,6 +14,10 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 1 } }
     buildToolsVersion = "37.0.0"
     ndkVersion = ndkRevision
+    externalNativeBuild.cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.31.6"
+    }
 
     defaultConfig {
         applicationId = if (smokeTest) "dev.mcrate.android.smoke" else "dev.mcrate.android"
@@ -23,6 +27,10 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild.cmake {
+            arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+            targets += "mcrate_whisper"
+        }
     }
 
     buildTypes.getByName("release") {

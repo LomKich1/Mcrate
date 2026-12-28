@@ -176,7 +176,7 @@ private fun PlayerBody(music: Music, player: Player, artist: (Song) -> Unit) {
                 PlayerCover(music, skip, !lyrics, scale, Modifier.fillMaxSize(),
                     if (LocalGlass.current) side.coerceAtLeast(0.dp) * .08f else Metrics.cardRadius)
             }) {
-                if (song != null) LyricsPane(music.app, song, player, Modifier.fillMaxSize())
+                if (song != null) LyricsPane(music.app, song, player, Modifier.fillMaxSize(), lyrics)
             }
         }
         if (landscape) {

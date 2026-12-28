@@ -1,0 +1,76 @@
+package dev.mcrate.android
+
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.*
+import org.junit.*
+import uniffi.mcrate_ffi.*
+
+class SpeechTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun highlightAndAlignment() = with(compose) {
+        val words = listOf(WordInfo(120, 420, "один"), WordInfo(510, 810, "два"), WordInfo(980, 1300, "три"))
+        val source = SongText(listOf(LineInfo(-1, "Один, два"), LineInfo(-1, "три")), false, "test")
+        val data = checkNotNull(alignLyrics(source, words))
+        check(data.lines.map { it.timeMs } == listOf(120L, 980L))
+        check(data.lines.first().words.first().text == "Один,")
+        check(wordLight(300, 510, false) < .45f && wordLight(650, 510, false) == 1f)
+        val clock = mutableLongStateOf(240L)
+        runOnUiThread { activity.setContent { SingingLine(data.lines.first(), Modifier.testTag("words")) { clock.longValue } } }
+        val line = onNodeWithTag("words")
+        val before = line.fetchSemanticsNode().boundsInRoot
+        line.captureToImage()
+        runOnIdle { clock.longValue = 650 }
+        check(line.fetchSemanticsNode().boundsInRoot == before)
+        line.captureToImage()
+        Unit
+    }
+
+    @Test fun chooseModel() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val prefs = activity.preferences()
+        val original = prefs.appearance()
+        try {
+            onNode(hasContentDescription("Настройки") and SemanticsMatcher("Видимая") { !it.boundsInRoot.isEmpty }).performClick()
+            onNodeWithText("Текст и нейросети").performScrollTo().performClick()
+            onNodeWithText("Только ИИ").performClick()
+            onNodeWithText("Small").performClick()
+            waitForIdle()
+            check(prefs.appearance().speechModel == SpeechModel.Small && prefs.appearance().lyricsSource == LyricsSource.Local)
+        } finally { prefs.save(original) }
+    }
+
+    @Test fun mobileWhisper() = with(compose) {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("speech") == "true")
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val app = activity.application as McrateApplication
+        val models = app.speechModels
+        val model = SpeechModel.Tiny
+        if (model !in models.ready) {
+            runOnUiThread { models.download(model) }
+            waitUntil(120000) { models.current == null }
+            check(model in models.ready) { models.error.orEmpty() }
+        }
+        val fixture = java.io.File(app.cacheDir, "fixtures/spoken.wav")
+        val song = if (fixture.exists()) {
+            val uri = androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.fixtures", fixture)
+            Song("local:$uri", "Тест", "", null, 0L)
+        } else PlaybackTest().wave(activity, "voice", 3).song()
+        var seconds = 0
+        runBlocking {
+            val words = Whisper.run(app, song, model) { seconds = it }
+            if (fixture.exists()) {
+                check(words.size >= 3 && words.last().startMs > words.first().startMs) { "Нет слов или меток: ${words.size}" }
+            } else check(seconds == 3)
+            val transcript = Transcript(app, song, model)
+            transcript.save(words)
+            check(words == transcript.read())
+        }
+    }
+}

@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 
 private enum class Section(val title: String) {
     Root("Настройки"), Accounts("Аккаунты"), Proxy("Прокси"), Design("Оформление"), Background("Фон приложения"),
-    Effects("Эффекты"), Glass("Параметры стекла"), About("О приложении"),
+    Lyrics("Текст и нейросети"), Effects("Эффекты"), Glass("Параметры стекла"), About("О приложении"),
 }
 internal typealias Change = (Appearance) -> Unit
 
@@ -50,6 +50,7 @@ private fun SettingsScreen(section: Section, close: () -> Unit, change: Change) 
                 Section.About -> AboutOptions()
                 Section.Accounts -> AccountOptions()
                 Section.Proxy -> ProxyOptions()
+                Section.Lyrics -> LyricsOptions(a, change)
             }
         }
     }) { child, back -> SettingsScreen(child, back, change) }
@@ -103,6 +104,7 @@ private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) 
             action = if (last) null else ({ search.toggle(source) }))
     }.toTypedArray())
     SettingsGroup("Воспроизведение",
+        Setting(Icons.Rounded.Lyrics, "Текст и нейросети", a.lyricsSource.title) { open(Section.Lyrics) },
         Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
             change(a.copy(autoplay = !a.autoplay))
         },

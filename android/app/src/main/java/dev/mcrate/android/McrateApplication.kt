@@ -31,6 +31,7 @@ internal data class QueueUpdate(val songs: List<Song>, val index: Int, val reque
 /** Единственный экземпляр ядра в процессе. Диск и сеть не занимают главный поток Compose. */
 class McrateApplication : Application() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val speechModels by lazy { SpeechModels(this, scope) }
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val store by lazy { MusicLibrary.open(filesDir.absolutePath) }
     internal val routes by lazy { ProxyRoutes(this, scope) }

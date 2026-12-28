@@ -2,6 +2,7 @@
 -keepattributes RuntimeVisibleAnnotations
 -keep class uniffi.mcrate_ffi.** { *; }
 -keep class com.sun.jna.** { *; }
+-keep class dev.mcrate.android.Whisper { *; }
 
 # Настольные методы JNA ссылаются на AWT, которого нет в Android.
 -dontwarn java.awt.Component

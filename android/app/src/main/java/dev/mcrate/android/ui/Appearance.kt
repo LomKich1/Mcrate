@@ -42,6 +42,10 @@ internal data class Appearance(
     val autoplay: Boolean = true,
     val crossfade: Int = 3,
     val normalize: Boolean = true,
+    val lyricsSource: LyricsSource = LyricsSource.Services,
+    val wordLyrics: Boolean = true,
+    val autoLyrics: Boolean = false,
+    val speechModel: SpeechModel = SpeechModel.Base,
 ) {
     val light get() = palette == Palette.Light || (palette == Palette.Custom && !customDark)
     operator fun get(key: Optic) = optics[key] ?: key.initial
@@ -63,6 +67,8 @@ private inline fun <reified T : Enum<T>> SharedPreferences.choice(key: String, d
 }
 
 internal fun SharedPreferences.appearance() = Appearance(
+    lyricsSource = choice("lyricsSource", LyricsSource.Services), speechModel = choice("speechModel", SpeechModel.Base),
+    wordLyrics = getBoolean("wordLyrics", true), autoLyrics = getBoolean("autoLyrics", false),
     accent = getInt("accent", Palette.Custom.sample) and 0xFFFFFF, customDark = getBoolean("customDark", true),
     glass = getBoolean("glass", false), palette = choice("palette", Palette.Dark), text = choice("text", TextScale.Medium),
     animations = getBoolean("animations", true), coverMorph = getBoolean("coverMorph", true), wave = getBoolean("wave", true),
@@ -80,6 +86,8 @@ internal fun SharedPreferences.save(value: Appearance) = with(value) {
         .putBoolean("quiet", quiet).putString("quality", quality.name).putString("photo", photo)
         .putFloat("brightness", brightness).putFloat("photoBlur", photoBlur).putBoolean(AUTO_PLAY, autoplay)
         .putInt(CROSSFADE, crossfade).putBoolean(NORMALIZE, normalize)
+        .putString("lyricsSource", lyricsSource.name).putString("speechModel", speechModel.name)
+        .putBoolean("wordLyrics", wordLyrics).putBoolean("autoLyrics", autoLyrics)
     for (key in Optic.entries) editor.putFloat(key.name, value[key])
     editor.apply()
 }
