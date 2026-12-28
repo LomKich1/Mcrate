@@ -481,6 +481,45 @@ impl SoundCloudProvider {
         Ok(info)
     }
 
+    /// Введённую ссылку не открываем. Даже при активном аккаунте и разрешение ссылки, и все пачки идут без OAuth.
+    pub async fn public_playlist(&self, link: &str) -> ProviderResult<(String, Vec<Track>)> {
+        let permalink = public_set_permalink(link)?;
+        let mut playlist = self.get_json_as(&self.api("/resolve"), &[("url", &permalink)], None).await?;
+        if playlist["kind"] != "playlist" || !public_sharing(&playlist) {
+            return Err(ProviderError::Unsupported);
+        }
+        let info = parse_playlist(&playlist, AlbumKind::Playlist).ok_or(ProviderError::Unsupported)?;
+        // Иногда resolve возвращает только карточку или первые треки, а /playlists — все позиции, включая заглушки.
+        if playlist["tracks"].as_array().is_none_or(|rows| rows.len() < info.track_count as usize) {
+            playlist = self.get_json_as(&self.api(&format!("/playlists/{}", info.id)), &[], None).await?;
+            if !public_sharing(&playlist) || playlist["id"].as_u64().is_some_and(|id| id.to_string() != info.id) {
+                return Err(ProviderError::Unsupported);
+            }
+        }
+        let items = self.playlist_items(&playlist, true).await?;
+        let tracks = items.iter().filter(|item| public_sharing(item) && item["title"].is_string()).filter_map(parse_track_metadata).collect();
+        Ok((info.title, tracks))
+    }
+
+    /// У SoundCloud вместо продолжений — список id в порядке плейлиста и отдельные страницы карточек по этим id.
+    async fn playlist_items(&self, playlist: &Value, anonymous: bool) -> ProviderResult<Vec<Value>> {
+        let listed = playlist["tracks"]
+            .as_array()
+            .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе плейлиста нет списка tracks".to_string()))?;
+        let mut fetched = Vec::new();
+        for chunk in stub_ids(listed).chunks(IDS_CHUNK) {
+            let ids = chunk.join(",");
+            let token = if anonymous { None } else { self.current_token() };
+            let page = self.get_json_as(&self.api("/tracks"), &[("ids", &ids)], token.as_deref()).await?;
+            if let Value::Array(list) = page {
+                fetched.extend(list);
+            } else if anonymous {
+                return Err(ProviderError::UnexpectedResponse("нет карточек треков".into()));
+            }
+        }
+        Ok(fill_stubs(listed, &fetched))
+    }
+
     /// Разбирает треки из списка JSON и запоминает данные об их потоках.
     /// Повторы по id убираются, порядок сохраняется.
     fn collect_tracks(&self, items: &[Value]) -> Vec<Track> {
@@ -803,20 +842,8 @@ impl MusicProvider for SoundCloudProvider {
     async fn playlist_tracks(&self, playlist_id: &str) -> ProviderResult<Vec<Track>> {
         let id = numeric_id(playlist_id)?;
         let json = self.get_json(&self.api(&format!("/playlists/{id}")), &[]).await?;
-        let listed = json["tracks"]
-            .as_array()
-            .ok_or_else(|| ProviderError::UnexpectedResponse("в ответе плейлиста нет списка tracks".to_string()))?;
-        // Сервис отдаёт полные данные только про первые треки, у остальных только id: их докачиваем пачками.
-        let stubs = stub_ids(listed);
-        let mut fetched: Vec<Value> = Vec::new();
-        for chunk in stubs.chunks(IDS_CHUNK) {
-            let ids = chunk.join(",");
-            let page = self.get_json(&self.api("/tracks"), &[("ids", ids.as_str())]).await?;
-            if let Some(list) = page.as_array() {
-                fetched.extend(list.iter().cloned());
-            }
-        }
-        Ok(self.collect_tracks(&fill_stubs(listed, &fetched)))
+        let items = self.playlist_items(&json, false).await?;
+        Ok(self.collect_tracks(&items))
     }
 
     async fn followings(&self) -> ProviderResult<Vec<ArtistInfo>> {
@@ -968,6 +995,20 @@ fn item_date(item: &Value) -> &str {
     ["display_date", "release_date", "created_at"].iter().filter_map(|k| item[k].as_str()).find(|d| !d.is_empty()).unwrap_or("")
 }
 
+fn public_set_permalink(link: &str) -> ProviderResult<String> {
+    let url = crate::import::playlist_url(link, &["soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"])?;
+    let parts: Vec<_> = url.path().trim_end_matches('/').split('/').collect();
+    let slug = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    match parts.as_slice() {
+        ["", user, "sets", set] if slug(user) && slug(set) => Ok(format!("https://soundcloud.com/{user}/sets/{set}")),
+        _ => Err(ProviderError::Unsupported),
+    }
+}
+
+fn public_sharing(item: &Value) -> bool {
+    item["sharing"].as_str().is_none_or(|sharing| sharing == "public") && item["public"].as_bool() != Some(false)
+}
+
 /// Id треков плейлиста, у которых в ответе только id (нет названия): их надо запросить отдельно.
 fn stub_ids(listed: &[Value]) -> Vec<String> {
     listed.iter().filter(|t| t["title"].is_null()).filter_map(|t| t["id"].as_u64()).map(|id| id.to_string()).collect()
@@ -1065,6 +1106,18 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
     if item["policy"].as_str() != Some("ALLOW") || item["streamable"].as_bool() == Some(false) {
         return None;
     }
+    let transcodings = parse_transcodings(item);
+    if transcodings.is_empty() {
+        return None;
+    }
+    let track = parse_track_metadata(item)?;
+    let cached =
+        CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string(), anonymous: false };
+    Some((track, cached))
+}
+
+/// В публичном списке нужны метаданные даже без доступного потока. Условия воспроизведения проверяет parse_item.
+fn parse_track_metadata(item: &Value) -> Option<Track> {
     let id = item["id"].as_u64()?.to_string(); // `?` = если поля нет, сразу вернуть None
     let title = item["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("(без названия)");
     // Исполнитель: сначала поле «artist» из метаданных. Имя загрузившего используем только
@@ -1072,11 +1125,7 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
     let metadata_artist = item["publisher_metadata"]["artist"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let artist_is_uploader = metadata_artist.is_none();
     let artist = metadata_artist.or_else(|| item["user"]["username"].as_str().map(str::trim).filter(|s| !s.is_empty()));
-    let transcodings = parse_transcodings(item);
-    if transcodings.is_empty() {
-        return None;
-    }
-    let track = Track {
+    Some(Track {
         id,
         provider: ProviderKind::SoundCloud,
         title: title.to_string(),
@@ -1088,10 +1137,7 @@ fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
         album: parse_album(item),
         genres: parse_genres(item),
         credits: parse_credits(item),
-    };
-    let cached =
-        CachedTrack { transcodings, authorization: item["track_authorization"].as_str().unwrap_or("").to_string(), anonymous: false };
-    Some((track, cached))
+    })
 }
 
 /// Автор со ссылкой на страницу: показываем имя из метаданных (или имя загрузившего), а id берём у загрузившего:
@@ -1972,6 +2018,60 @@ mod tests {
 
         p.logout();
         assert!(!p.has_token());
+    }
+
+    #[test]
+    fn public_set_requires_a_full_soundcloud_link_without_private_path() {
+        for host in ["soundcloud.com", "m.soundcloud.com", "www.soundcloud.com"] {
+            let link = format!("https://{host}/user-42/sets/mix_1/?utm_source=share#fragment");
+            assert_eq!(public_set_permalink(&link).unwrap(), "https://soundcloud.com/user-42/sets/mix_1");
+        }
+        for link in [
+            "http://soundcloud.com/a/sets/b",
+            "https://soundcloud.com.evil.test/a/sets/b",
+            "https://evil.test@soundcloud.com/a/sets/b",
+            "https://soundcloud.com:123/a/sets/b",
+            "https://on.soundcloud.com/short",
+            "https://soundcloud.com/a/track",
+            "https://soundcloud.com/a/sets/b/s-private",
+            "https://soundcloud.com/a/sets/b%2Fs-private",
+        ] {
+            assert!(public_set_permalink(link).is_err(), "{link}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn public_playlist_fetches_guest_metadata_in_batches_including_repeats() {
+        let card = json!({"id": 42, "kind": "playlist", "sharing": "public", "title": " Микс ", "track_count": 53});
+        let mut rows = vec![json!({"id": 9, "title": "First", "duration": 75000, "user": {"username": "Artist"}})];
+        rows.extend((1..=51).map(|id| json!({"id": id})));
+        rows.push(json!({"id": 2}));
+        let first = json!([{"id": 2, "title": "B"}, {"id": 1, "title": "A"}, {"id": 4, "title": "Hidden", "sharing": "private"}]);
+        let last = json!([{"id": 51, "title": "Last"}]);
+        let (base, seen) = serve(vec![card.to_string(), json!({"tracks": rows}).to_string(), first.to_string(), last.to_string()]);
+        let p = provider_at(&base);
+        p.set_token(Some("test-token"));
+        assert!(p.has_token());
+        let (name, tracks) = p.public_playlist("https://m.soundcloud.com/artist/sets/mix?utm_source=share").await.unwrap();
+        assert_eq!(name, "Микс");
+        assert_eq!(ids(&tracks), ["9", "1", "2", "51", "2"]);
+        assert_eq!(tracks[0].duration_secs, 75);
+        assert_eq!(tracks[0].artists, ["Artist"]);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[0].starts_with("GET /resolve?url=https%3A%2F%2Fsoundcloud.com%2Fartist%2Fsets%2Fmix&"));
+        assert!(requests[1].starts_with("GET /playlists/42?"));
+        assert!(requests[2].starts_with("GET /tracks?ids=1%2C2%2C"));
+        assert!(requests[3].starts_with("GET /tracks?ids=51%2C2&"));
+        assert!(requests.iter().all(|r| header(r, "authorization").is_none() && header(r, "cookie").is_none()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn public_playlist_rejects_private_responses_and_does_not_fetch_their_tracks() {
+        let card = json!({"id": 1, "kind": "playlist", "sharing": "private", "title": "Private", "tracks": [{"id": 2}]});
+        let (base, seen) = serve(vec![card.to_string()]);
+        assert!(matches!(provider_at(&base).public_playlist("https://soundcloud.com/a/sets/b").await, Err(ProviderError::Unsupported)));
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

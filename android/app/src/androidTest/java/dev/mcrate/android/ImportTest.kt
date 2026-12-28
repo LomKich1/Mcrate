@@ -61,6 +61,19 @@ class ImportTest {
     }
 
     @Test
+    fun exportCardsAndGuestLinksStaySeparate() = with(compose) {
+        val source = mutableStateOf<Destination?>(null)
+        runOnUiThread { activity.setContent { ImportSources(PaddingValues(0.dp)) { source.value = it } } }
+        check(ImportSource.Spotify.exportUrl() == "https://exportify.net/")
+        check(ImportSource.File.exportUrl() == null && ImportSource.Mcrate.exportUrl() == null)
+        check(ImportSource.entries.count { it.exportUrl()?.startsWith("https://www.tunemymusic.com/transfer/") == true } == 7)
+        for (entry in listOf(ImportSource.SoundCloud, ImportSource.Youtube)) {
+            onNode(hasText("По ссылке") and hasAnyAncestor(hasText(entry.title))).performScrollTo().performClick()
+            runOnIdle { check(source.value == LinkImport(entry)) }
+        }
+    }
+
+    @Test
     fun documentToRustPreviewAndLocalPlaylist() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val dir = File(activity.cacheDir, "fixtures/import-${System.nanoTime()}").apply { mkdirs() }

@@ -233,8 +233,10 @@ struct Columns {
 /// Названия столбцов в порядке предпочтения: «name» последний, потому что бывает и названием плейлиста.
 const TITLE_HEADERS: [&str; 11] =
     ["track name", "track title", "title", "track", "song name", "song", "название трека", "название", "трек", "песня", "name"];
-const ARTIST_HEADERS: [&str; 10] =
-    ["artist name(s)", "artist names", "artist name", "artists", "artist(s)", "artist", "performer", "исполнитель", "исполнители", "артист"];
+const ARTIST_HEADERS: [&str; 12] = [
+    "artist name(s)", "artist names", "artist name", "track artist", "track artists", "artists", "artist(s)", "artist", "performer",
+    "исполнитель", "исполнители", "артист",
+];
 const DURATION_HEADERS: [&str; 8] =
     ["duration (ms)", "duration_ms", "duration ms", "duration", "length", "длительность", "продолжительность", "время"];
 
@@ -382,6 +384,14 @@ mod tests {
                     spotify:track:2,Plain,C,Alb,60500\n";
         let list = parse_csv(text);
         assert_eq!(list.entries, [entry("Hello, World", Some("A;B"), Some(215)), entry("Plain", Some("C"), Some(61))]);
+    }
+
+    #[test]
+    fn csv_export_with_playlist_columns_uses_track_and_artist() {
+        for artist in ["Artist name", "Track Artist"] {
+            let text = format!("Track name,{artist},Album,Playlist name,Type,ISRC\nFirst,Example,Demo,Set,track,\n");
+            assert_eq!(parse_csv(&text).entries, [entry("First", Some("Example"), None)]);
+        }
     }
 
     #[test]

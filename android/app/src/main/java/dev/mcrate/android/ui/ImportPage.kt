@@ -24,7 +24,7 @@ private const val NAME_LIMIT = 120
 private const val LINK_LIMIT = 4096
 
 @Composable
-internal fun ImportPage(music: Music, padding: PaddingValues, source: ImportSource, close: () -> Unit) {
+internal fun ImportPage(music: Music, padding: PaddingValues, source: ImportSource, linkMode: Boolean, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val session = remember(music.app) { ImportSession(music.app, scope) }
     DisposableEffect(session) { onDispose { session.cancel() } }
@@ -35,24 +35,35 @@ internal fun ImportPage(music: Music, padding: PaddingValues, source: ImportSour
         when {
             progress != null -> Column(Modifier.padding(padding).padding(inset)) { ImportProgress(progress, session::cancel) }
             report != null -> ImportReview(session, report, music.library.playlists, padding, close)
-            else -> ImportForm(session, source, padding, music.app.routes.vpnActive.collectAsState().value)
+            else -> ImportForm(session, source, linkMode, padding, music.app.routes.vpnActive.collectAsState().value)
         }
     }
 }
 
 @Composable
-private fun ImportForm(session: ImportSession, source: ImportSource, padding: PaddingValues, vpnActive: Boolean) {
+private fun ImportForm(session: ImportSession, source: ImportSource, linkMode: Boolean, padding: PaddingValues, vpnActive: Boolean) {
     val input = session.input
+    val direct = linkMode && (source == ImportSource.SoundCloud || source == ImportSource.Youtube)
+    val context = androidx.compose.ui.platform.LocalContext.current
     val picker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(session::chooseFile) }
     var request by remember { mutableStateOf<String?>(null) }
     request?.let { TokenDialog({ request = null }, it, session::start) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = Metrics.gutter), contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-        item { SectionTitle(if (source.service != null) "Ссылка · ${source.title}" else if (source == ImportSource.Spotify) "Выгрузка Spotify · JSON или CSV" else "CSV · TSV · TXT · M3U · M3U8") }
-        if (source.service != null || input.file != null) item {
-            if (source.service != null) {
+        item { SectionTitle(when {
+            direct -> "Открытый плейлист без входа"
+            linkMode -> "Ссылка · ${source.title}"
+            source == ImportSource.Spotify -> "Выгрузка Spotify · JSON или CSV"
+            source == ImportSource.File -> "CSV · TSV · TXT · M3U · M3U8"
+            else -> "Выгрузка ${source.title} · CSV"
+        }) }
+        if (!linkMode) source.exportUrl()?.let { url -> item {
+            TextButton(onClick = { context.launchExport(url) }) { Text("Открыть ${source.hint.substringBefore(" · ")}") }
+        } }
+        if (linkMode || input.file != null) item {
+            if (linkMode) {
                 OutlinedTextField(input.link, { session.input = input.copy(link = it.take(LINK_LIMIT)); session.error = null },
-                    Modifier.fillMaxWidth().testTag("importLink"), label = { Text("Ссылка на трек или плейлист") }, singleLine = true)
+                    Modifier.fillMaxWidth().testTag("importLink"), label = { Text(if (direct) "Полная ссылка на плейлист" else "Ссылка на трек или плейлист") }, singleLine = true)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(input.fileName, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -62,21 +73,22 @@ private fun ImportForm(session: ImportSession, source: ImportSource, padding: Pa
                 }
             }
         }
-        if (source.service == null) item {
+        if (!linkMode) item {
             FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.UploadFile, null)
                 Spacer(Modifier.width(Metrics.inset))
                 Text(if (input.file == null) "Выбрать файл со списком" else "Выбрать другой файл")
             }
         }
-        item { TargetOptions(session) }
+        if (!direct) item { TargetOptions(session) }
         if (vpnActive && input.target != ImportTarget.Local) {
             item { ImportHint("С VPN сервис может найти не все треки. Если совпадений мало, смените сервер VPN и повторите поиск.") }
         }
         item {
             session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(onClick = {
-                if (input.file != null) session.start(null)
+                if (direct) session.loadPublic(checkNotNull(source.service))
+                else if (input.file != null) session.start(null)
                 else if (importSource(input.link) != source.service) session.error = "Нужна полная ссылка на трек или плейлист ${source.title}."
                 else when (source.service) {
                     "deezer" -> session.start(null)
@@ -84,7 +96,7 @@ private fun ImportForm(session: ImportSession, source: ImportSource, padding: Pa
                     "yandex" -> request = "Яндекс Музыка"
                     else -> session.error = "Выберите файл со списком"
                 }
-            }, enabled = input.link.isNotBlank() || input.file != null, modifier = Modifier.fillMaxWidth()) { Text("Найти совпадения") }
+            }, enabled = input.link.isNotBlank() || input.file != null, modifier = Modifier.fillMaxWidth()) { Text(if (direct) "Открыть плейлист" else "Найти совпадения") }
         }
     }
 }
@@ -124,7 +136,7 @@ internal fun ImportReview(session: ImportSession, result: TransferReport, lists:
         matches.forEachIndexed { i, row -> if (row.confident) put(i, Unit) }
     } }
     var id by remember { mutableStateOf<ULong?>(null) }
-    var name by remember { mutableStateOf(session.input.fileName.substringBeforeLast('.').take(NAME_LIMIT).ifBlank { "Импорт" }) }
+    var name by remember { mutableStateOf((session.publicName ?: session.input.fileName.substringBeforeLast('.')).take(NAME_LIMIT).ifBlank { "Импорт" }) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = Metrics.gutter), contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(Metrics.inset)) {
         item {

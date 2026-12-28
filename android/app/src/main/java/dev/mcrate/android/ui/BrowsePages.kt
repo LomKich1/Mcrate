@@ -53,7 +53,7 @@ internal fun CollectionPage(
                 val sections = CollectionKind.entries.filterNot { it == CollectionKind.Albums }
                 val rows = sections.map { kind ->
                     val amount = if (kind == CollectionKind.Lists) data.playlists.size + data.cloud.lists.size
-                        else kind.songs(data).size
+                        else kind.songs(data).size + if (kind == CollectionKind.Likes) data.favoritePlaylists.size else 0
                     Setting(kind.icon, kind.title, amount.toString()) { actions.open(Destination.Category(kind)) }
                 }
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -115,6 +115,12 @@ internal fun CollectionPage(
                     if (songs.isNotEmpty()) item {
                         if (category == CollectionKind.Likes) PlaylistControls(music.app, category.title, "likes:${data.cloud.owner}", songs)
                         else SharePlaylist(music.app, category.title, songs)
+                    }
+                    if (category == CollectionKind.Likes && data.favoritePlaylists.isNotEmpty()) {
+                        val favorites = data.playlists.filter { it.id in data.favoritePlaylists }
+                        itemsIndexed(favorites, key = { _, mix -> "favorite-list:${mix.id}" }) { index, mix ->
+                            GroupCard(mix, index, favorites.size) { open(Detail(CollectionKind.Lists, mix)) }
+                        }
                     }
                     trackList(music, queue, category.name, likes = likes)
                 }
@@ -196,7 +202,10 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
         if (detail.kind == CollectionKind.Lists) item {
             PlaylistControls(music.app, mix.title, "playlist:$id", tracks) {
                 if (order?.editing == true) TextButton(onClick = { order.editing = false }) { Text("Готово") }
-                else if (id != null) PlaylistMenu({ editing = true }, { deleting = true })
+                else if (id != null) {
+                    PlaylistHeart(music, mix)
+                    PlaylistMenu({ editing = true }, { deleting = true })
+                }
             }
         } else if (tracks.isNotEmpty()) item { SharePlaylist(music.app, mix.title, tracks) }
         trackList(music, tracks, detail.kind.name, id, order = order)

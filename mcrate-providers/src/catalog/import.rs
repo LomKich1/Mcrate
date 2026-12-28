@@ -33,6 +33,19 @@ impl ImportService for CatalogSearch<'_> {
     }
 }
 
+/// Проверяем полную ссылку до сети. Провайдер возьмёт из неё только путь или идентификатор списка.
+pub(crate) fn playlist_url(link: &str, hosts: &[&str]) -> ProviderResult<reqwest::Url> {
+    let link = link.trim();
+    https(link)
+        .filter(|url| {
+            link.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+                && !link.contains(['\\', '\r', '\n', '\t'])
+                && url.port().is_none()
+                && url.host_str().is_some_and(|host| hosts.contains(&host))
+        })
+        .ok_or(ProviderError::Unsupported)
+}
+
 /// Поддерживаемые ссылки на треки и публичные плейлисты.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogLink(Source);

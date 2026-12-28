@@ -182,6 +182,41 @@ impl MusicLibrary {
         self.lock().playlists.create_with(&name, &tracks).is_some()
     }
 
+    /// Сохраняет облачный плейлист в избранное по локальному id, не создавая повторную копию.
+    pub fn favorite_playlist_copy(&self, name: String, songs: Vec<SongInfo>) -> Option<u64> {
+        let name = name.trim();
+        if name.is_empty() || songs.is_empty() {
+            return None;
+        }
+        let mut tracks = songs.into_iter().map(track).collect::<Option<Vec<_>>>()?;
+        let mut seen = std::collections::HashSet::new();
+        tracks.retain(|t| seen.insert((t.provider, t.id.clone())));
+
+        let mut state = self.lock();
+        let lists = &mut state.playlists;
+        let existing = lists
+            .list()
+            .iter()
+            .find(|p| p.name == name && p.tracks.iter().map(|t| (t.provider, &t.id)).eq(tracks.iter().map(|t| (t.provider, &t.id))));
+        let id = match existing {
+            Some(p) => p.id,
+            None => lists.create_with(name, &tracks)?,
+        };
+        if !lists.is_favorite(id) {
+            lists.toggle_favorite(id);
+        }
+        Some(id)
+    }
+
+    pub fn toggle_favorite_playlist(&self, id: u64) {
+        self.lock().playlists.toggle_favorite(id);
+    }
+
+    pub fn favorite_playlist_ids(&self) -> Vec<u64> {
+        let state = self.lock();
+        state.playlists.list().iter().filter(|p| state.playlists.is_favorite(p.id)).map(|p| p.id).collect()
+    }
+
     pub fn change_playlist(&self, id: u64, song: SongInfo, add: bool) -> bool {
         let Some(item) = track(song) else { return false };
         let mut state = self.lock();
@@ -251,6 +286,10 @@ impl MusicLibrary {
         }
     }
 
+    pub fn like_tracks(&self, songs: Vec<SongInfo>) -> u32 {
+        self.lock().likes.add_tracks(songs.into_iter().filter_map(track)) as u32
+    }
+
     pub fn toggle_like(&self, song: SongInfo) {
         if let Some(track) = track(song) {
             self.lock().likes.toggle(&track);
@@ -282,6 +321,83 @@ mod tests {
             artist_id: None,
             genres: vec!["House".into()],
         }
+    }
+
+    #[test]
+    fn like_tracks_skips_invalid_and_existing_songs_and_persists_order() {
+        let dir = std::env::temp_dir().join(format!("mcrate-bulk-likes-{}", std::process::id()));
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let library = open();
+        let old = song("soundcloud:1");
+        let a = song("soundcloud:2");
+        let b = song("youtube-music:2");
+        library.toggle_like(old.clone());
+        let batch = vec![a.clone(), old.clone(), song("local:file:///invalid"), b.clone(), a.clone()];
+        assert_eq!(library.like_tracks(batch.clone()), 2);
+        let fresh = open();
+        assert_eq!(fresh.like_tracks(batch), 0);
+        assert_eq!(fresh.like_tracks(vec![]), 0);
+        assert_eq!(fresh.collection().likes, [a, b, old]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn favorite_playlist_copy_reuses_only_matching_name_and_ordered_song_ids() {
+        let dir = std::env::temp_dir().join(format!("mcrate-favorite-copy-{}", std::process::id()));
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let library = open();
+        let a = song("soundcloud:1");
+        let b = song("youtube-music:1");
+        assert!(library.create_playlist("Микс".into(), Some(a.clone())));
+        let id = library.collection().playlists[0].id;
+        assert!(library.change_playlist(id, b.clone(), true));
+        let mut renamed = a.clone();
+        renamed.title = "Новое название".into();
+        let batch = vec![renamed, b.clone(), a.clone()];
+        assert_eq!(library.favorite_playlist_copy(" Микс ".into(), batch.clone()), Some(id));
+        assert_eq!(library.favorite_playlist_copy("Микс".into(), batch.clone()), Some(id));
+        let reversed = library.favorite_playlist_copy("Микс".into(), vec![b.clone(), a.clone()]).unwrap();
+        let other = library.favorite_playlist_copy("Другой".into(), batch).unwrap();
+        let fresh = open();
+        assert_eq!(fresh.favorite_playlist_ids(), [id, reversed, other]);
+        let lists = fresh.collection().playlists;
+        assert_eq!(lists.len(), 3);
+        assert_eq!(lists[0].songs, [a, b]);
+        assert_eq!(lists[2].songs.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn favorite_playlist_copy_rejects_empty_or_invalid_input_without_partial_writes() {
+        let dir = std::env::temp_dir().join(format!("mcrate-invalid-copy-{}", std::process::id()));
+        let library = MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let a = song("soundcloud:1");
+        assert_eq!(library.favorite_playlist_copy("  ".into(), vec![a.clone()]), None);
+        assert_eq!(library.favorite_playlist_copy("Микс".into(), vec![]), None);
+        assert_eq!(library.favorite_playlist_copy("Микс".into(), vec![a, song("invalid")]), None);
+        assert!(library.collection().playlists.is_empty());
+        assert!(!dir.join("playlists.txt").exists());
+    }
+
+    #[test]
+    fn favorite_playlist_ids_follow_local_playlist_order_and_survive_restart() {
+        let dir = std::env::temp_dir().join(format!("mcrate-favorite-playlists-{}", std::process::id()));
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let library = open();
+        assert!(library.create_playlist("Первый".into(), None));
+        assert!(library.create_playlist("Второй".into(), None));
+        let lists = library.collection().playlists;
+        let (first, second) = (lists[0].id, lists[1].id);
+        library.toggle_favorite_playlist(second);
+        library.toggle_favorite_playlist(first);
+        library.toggle_favorite_playlist(u64::MAX);
+        let fresh = open();
+        assert_eq!(fresh.favorite_playlist_ids(), [first, second]);
+        fresh.toggle_favorite_playlist(first);
+        assert_eq!(fresh.favorite_playlist_ids(), [second]);
+        assert!(fresh.delete_playlist(second));
+        assert!(open().favorite_playlist_ids().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

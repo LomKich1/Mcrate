@@ -29,10 +29,15 @@ internal fun PlaylistActions(import: () -> Unit, create: () -> Unit) {
 }
 
 internal enum class ImportSource(override val title: String, val hint: String, val color: Color, val service: String? = null) : Destination {
-    Spotify("Spotify", "JSON · CSV", Color(0xff12683c)),
+    Spotify("Spotify", "Exportify · CSV", Color(0xff12683c)),
+    SoundCloud("SoundCloud", "TuneMyMusic · CSV", Color(0xffad420a), "soundcloud"),
+    Youtube("YouTube Music", "TuneMyMusic · CSV", Color(0xffb32135), "youtube-music"),
     Vk("VK Музыка", "Ссылка", Color(0xff145ab9), "vk"),
-    Yandex("Яндекс Музыка", "Ссылка", Color(0xffa23b12), "yandex"),
-    Deezer("Deezer", "Ссылка", Color(0xff7525be), "deezer"),
+    Yandex("Яндекс Музыка", "TuneMyMusic · CSV", Color(0xffa23b12), "yandex"),
+    Deezer("Deezer", "TuneMyMusic · CSV", Color(0xff7525be), "deezer"),
+    Apple("Apple Music", "TuneMyMusic · CSV", Color(0xffb12658)),
+    Tidal("TIDAL", "TuneMyMusic · CSV", Color(0xff34353b)),
+    Amazon("Amazon Music", "TuneMyMusic · CSV", Color(0xff164c73)),
     File("CSV и другие файлы", "TSV · TXT · M3U · M3U8", Color(0xff40506c)),
     Mcrate("Mcrate", "Плейлист JSON", Color(0xff006963)),
 }
@@ -40,12 +45,22 @@ internal enum class ImportSource(override val title: String, val hint: String, v
 @Composable
 internal fun ImportSources(padding: PaddingValues, open: (Destination) -> Unit) {
     val pick = rememberPlaylistPicker()
+    val context = androidx.compose.ui.platform.LocalContext.current
     LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize().padding(horizontal = Metrics.gutter),
         contentPadding = padding, horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
         verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Выберите источник") }
-        items(ImportSource.entries) { source ->
-            Surface(onClick = { if (source == ImportSource.Mcrate) pick() else open(source) },
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Text("Карточки Exportify и TuneMyMusic открывают сторонний сайт. После экспорта вернитесь и выберите CSV.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(listOf(ImportSource.File, ImportSource.Mcrate) + ImportSource.entries.filter { it != ImportSource.File && it != ImportSource.Mcrate }) { source ->
+            Surface(onClick = {
+                if (source == ImportSource.Mcrate) pick() else {
+                    open(source)
+                    source.exportUrl()?.let { context.launchExport(it) }
+                }
+            },
                 color = source.color, contentColor = Color.White, shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.heightIn(min = 126.dp).padding(14.dp), verticalArrangement = Arrangement.Center) {
                     val icon = when (source) {
@@ -58,6 +73,11 @@ internal fun ImportSources(padding: PaddingValues, open: (Destination) -> Unit) 
                     Spacer(Modifier.height(12.dp))
                     Text(source.title, style = MaterialTheme.typography.titleMedium)
                     Text(source.hint, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = .9f))
+                    if (source.service != null && source != ImportSource.Vk) {
+                        TextButton(onClick = { open(LinkImport(source)) }, contentPadding = PaddingValues(0.dp)) {
+                            Text("По ссылке", color = Color.White)
+                        }
+                    }
                 }
             }
         }
@@ -98,6 +118,32 @@ internal fun PlaylistControls(app: McrateApplication, title: String, key: String
             else -> "Обработано: ${active.done} из ${active.total}"
         }, style = MaterialTheme.typography.labelLarge)
     }
+}
+
+@Composable
+internal fun PlaylistHeart(music: Music, mix: Mix) {
+    val favorite = mix.id in music.library.favoritePlaylists
+    var show by remember { mutableStateOf(false) }
+    IconButton(onClick = { show = true }) {
+        Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Плейлист в Любимых",
+            tint = if (favorite) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+    }
+    if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("В «Любимые»") }, text = {
+        Column {
+            TextButton(onClick = { show = false; music.app.likeTracks(mix.songs) }, enabled = mix.songs.isNotEmpty()) {
+                Icon(Icons.Rounded.MusicNote, null)
+                Text("Добавить все треки отдельно")
+            }
+            TextButton(onClick = { show = false; music.app.favoritePlaylist(mix) }) {
+                Icon(Icons.Rounded.LibraryMusic, null)
+                Text(when {
+                    favorite -> "Убрать карточку плейлиста"
+                    mix.id == null -> "Сохранить копию одной карточкой"
+                    else -> "Добавить плейлист одной карточкой"
+                })
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { show = false }) { Text("Отмена") } })
 }
 
 @Composable

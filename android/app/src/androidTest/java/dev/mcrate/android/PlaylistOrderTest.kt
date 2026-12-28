@@ -15,6 +15,44 @@ import java.util.UUID
 class PlaylistOrderTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun favoriteCardDoesNotChangeIndividualLikes() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val app = activity.application as McrateApplication
+        val title = UUID.randomUUID().toString()
+        val songs = (71..73).map { Song("soundcloud:$it", "Песня $it", "Автор", null, 60000) }
+        runBlocking { app.saveImport(null, title, songs.map { it.info() }) }
+        waitUntil(5000) { app.library.value.playlists.any { it.title == title } }
+        val mix = app.library.value.playlists.first { it.title == title }
+        val showLikes = mutableStateOf(false)
+        try {
+            runOnUiThread { activity.setContent {
+                val data by app.library.collectAsState()
+                val music = Music(app, data, Playback(), null, emptySet())
+                if (showLikes.value) CollectionPage(music, androidx.compose.foundation.lazy.rememberLazyListState(),
+                    PaddingValues(0.dp), PageActions({}, {}, {}), CollectionKind.Likes)
+                else DetailPage(music, Detail(CollectionKind.Lists, mix), PaddingValues(0.dp))
+            } }
+            fun choose(label: String) {
+                onNodeWithContentDescription("Плейлист в Любимых").performClick()
+                onNodeWithText(label).performClick()
+            }
+            choose("Добавить плейлист одной карточкой")
+            waitUntil(5000) { mix.id in app.library.value.favoritePlaylists }
+            runOnIdle { showLikes.value = true }
+            onNodeWithText(title).assertIsDisplayed()
+            onNodeWithText("Песня 71").assertDoesNotExist()
+            runOnIdle { showLikes.value = false }
+            choose("Добавить все треки отдельно")
+            waitUntil(5000) { app.library.value.likes.take(3).map { it.id } == songs.map { it.id } }
+            choose("Убрать карточку плейлиста")
+            waitUntil(5000) { mix.id !in app.library.value.favoritePlaylists }
+            check(app.library.value.likes.take(3).map { it.id } == songs.map { it.id })
+        } finally {
+            app.deletePlaylist(mix.id!!)
+            songs.filter { song -> app.library.value.likes.any { it.id == song.id } }.forEach(app::toggleLike)
+        }
+    }
+
     @Test fun holdDragAndSave() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val app = activity.application as McrateApplication

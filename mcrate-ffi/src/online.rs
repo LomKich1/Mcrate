@@ -44,6 +44,12 @@ pub struct SongInfo {
 }
 
 #[derive(uniffi::Record)]
+pub struct PublicPlaylist {
+    pub name: String,
+    pub songs: Vec<SongInfo>,
+}
+
+#[derive(uniffi::Record)]
 pub struct SearchPageResult {
     pub tracks: Vec<SongInfo>,
     pub next: Option<String>,
@@ -191,6 +197,16 @@ impl OnlineCatalog {
         })
     }
 
+    /// Только метаданные публичного списка, в исходном порядке и без обращения к аккаунту.
+    pub fn public_playlist(&self, service: String, link: String) -> Result<PublicPlaylist, CatalogError> {
+        let (name, tracks) = match service.as_str() {
+            "soundcloud" => self.runtime.block_on(self.soundcloud.public_playlist(&link))?,
+            "youtube-music" => self.runtime.block_on(self.youtube.public_playlist(&link))?,
+            _ => return Err(CatalogError::Unavailable),
+        };
+        Ok(PublicPlaylist { name, songs: tracks.iter().map(SongInfo::from).collect() })
+    }
+
     pub fn search(&self, source: String, query: String) -> Result<Vec<SongInfo>, CatalogError> {
         let provider = self.provider(ProviderKind::from_key(&source).ok_or(CatalogError::Unavailable)?)?;
         if query.trim().is_empty() {
@@ -277,6 +293,18 @@ impl OnlineCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_playlist_rejects_unknown_and_mismatched_services() {
+        let catalog = OnlineCatalog::open(std::env::temp_dir().to_string_lossy().into_owned()).unwrap();
+        for (service, link) in [
+            ("soundcloud", "https://music.youtube.com/playlist?list=PLabc"),
+            ("youtube-music", "https://soundcloud.com/example/sets/public"),
+            ("youtube", "https://music.youtube.com/playlist?list=PLabc"),
+        ] {
+            assert!(matches!(catalog.public_playlist(service.into(), link.into()), Err(CatalogError::Unavailable)));
+        }
+    }
 
     #[test]
     fn cancelled_download_does_not_start_a_request_or_create_a_file() {

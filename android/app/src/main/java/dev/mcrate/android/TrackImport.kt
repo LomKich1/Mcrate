@@ -48,6 +48,8 @@ internal class ImportSession(private val app: McrateApplication, private val sco
     var report by mutableStateOf<TransferReport?>(null)
     var error by mutableStateOf<String?>(null)
     var saving by mutableStateOf(false)
+    var publicName by mutableStateOf<String?>(null)
+        private set
     private var running: TransferJob? = null
     private var work: Job? = null
 
@@ -64,6 +66,30 @@ internal class ImportSession(private val app: McrateApplication, private val sco
                 }.getOrNull()
             }
             if (input.file == uri && !name.isNullOrBlank()) input = input.copy(fileName = name)
+        }
+    }
+
+    // Публичная ссылка уже содержит идентификаторы сервиса. Не ищем треки заново по названию.
+    fun loadPublic(service: String) {
+        if (progress != null) return
+        val link = input.link
+        error = null
+        progress = TransferProgress(0u, 0u, 0u)
+        work = scope.launch {
+            try {
+                val list = app.publicPlaylist(service, link)
+                if (list.songs.isEmpty()) { error = "Нет доступных треков"; return@launch }
+                publicName = list.name
+                report = withContext(Dispatchers.Default) {
+                    val rows = list.songs.distinctBy { it.id }.map {
+                        uniffi.mcrate_ffi.TransferMatch(it.title, it, true)
+                    }
+                    TransferReport(rows, emptyList(), 0u, 0u, (list.songs.size - rows.size).toUInt(), 0u, false, null)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: uniffi.mcrate_ffi.CatalogException.Network) { error = "Не удалось подключиться к сервису" }
+            catch (_: Exception) { error = "Проверьте полную ссылку и доступность плейлиста без входа" }
+            finally { if (isActive) progress = null }
         }
     }
 

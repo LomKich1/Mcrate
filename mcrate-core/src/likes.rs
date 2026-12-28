@@ -102,6 +102,25 @@ impl Likes {
         true
     }
 
+    /// Добавляет новые лайки наверх в порядке входного списка. Прежние лайки не перемещает и не меняет их даты.
+    pub fn add_tracks(&mut self, tracks: impl IntoIterator<Item = Track>) -> usize {
+        let mut seen: HashSet<_> = self.items.iter().map(|t| (t.provider, t.id.clone())).collect();
+        let mut fresh = Vec::new();
+        let now = now_secs();
+        for track in tracks {
+            if seen.insert((track.provider, track.id.clone())) {
+                self.added.mark(track.provider, &track.id, now);
+                fresh.push(track);
+            }
+        }
+        let added = fresh.len();
+        if added > 0 {
+            self.items.splice(0..0, fresh);
+            self.save();
+        }
+        added
+    }
+
     /// Убирает трек из понравившихся и сохраняет список. Возвращает `true`, если запись была найдена.
     pub fn remove(&mut self, provider: ProviderKind, id: &str) -> bool {
         let before = self.items.len();
@@ -385,6 +404,21 @@ mod tests {
             likes.add(&track(id, SC)); // add кладёт наверх, поэтому с конца: порядок как в `ids`
         }
         likes
+    }
+
+    #[test]
+    fn add_tracks_preserves_order_and_dates_and_deduplicates_by_provider_and_id() {
+        let mut likes = likes_with(&["old", "older"]);
+        likes.added.mark(SC, "older", 42);
+        let batch = [track("a", SC), track("older", SC), track("b", SC), track("a", Vk), track("a", SC)];
+        assert_eq!(likes.add_tracks(batch.clone()), 3);
+        assert_eq!(likes.add_tracks(batch), 0);
+        assert_eq!(ids(likes.items()), ["a", "b", "a", "old", "older"]);
+        assert_eq!(likes.items()[0].provider, SC);
+        assert_eq!(likes.items()[2].provider, Vk);
+        assert_eq!(likes.added_at(SC, "older"), Some(42));
+        assert!(likes.added_at(SC, "a").is_some());
+        assert_eq!(likes.added_at(SC, "a"), likes.added_at(Vk, "a"));
     }
 
     #[test]

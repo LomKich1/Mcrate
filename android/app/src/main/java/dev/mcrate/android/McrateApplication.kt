@@ -23,6 +23,7 @@ internal data class LibraryState(
     val picks: List<Mix> = emptyList(), val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
     val downloaded: List<Song> = emptyList(),
     val cloud: CloudCollection = CloudCollection(), val cloudIds: Set<String> = emptySet(), val localIds: Set<String> = emptySet(),
+    val favoritePlaylists: Set<ULong> = emptySet(),
 )
 
 internal data class QueueUpdate(val songs: List<Song>, val index: Int, val request: Long)
@@ -96,6 +97,11 @@ class McrateApplication : Application() {
         } else (if (token == null) catalog else accounts).importLink(store, job, input.target.key, input.link, token)
     }
 
+    // Отдельный гостевой каталог даже при прямом подключении и активном аккаунте.
+    internal suspend fun publicPlaylist(service: String, link: String) = withContext(Dispatchers.IO) {
+        routes.catalog().publicPlaylist(service, link.trim())
+    }
+
     internal fun localPlaylistSongs() = store.collection().local.map { it.song() }
 
     internal fun matchSharedSong(song: Song, target: String, job: uniffi.mcrate_ffi.TransferJob): Song? {
@@ -132,7 +138,8 @@ class McrateApplication : Application() {
             data.mixes.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
             data.playlists.map { p -> Mix(p.name, p.songs.map { it.song() }, p.id) },
             data.albums.map { mix -> Mix(mix.title, mix.tracks.map { it.song() }) },
-            data.downloads.map { it.song() }.filter { offlineFile(it.id) != null })
+            data.downloads.map { it.song() }.filter { offlineFile(it.id) != null },
+            favoritePlaylists = store.favoritePlaylistIds().toSet())
     }
 
     private fun publish(play: Boolean = false) {
@@ -152,6 +159,26 @@ class McrateApplication : Application() {
     internal fun playList(songs: List<Song>, index: Int) {
         scope.launch(io) {
             if (store.playList(songs.map { it.info() }, index.toUInt())) publish(play = true)
+        }
+    }
+
+    internal fun likeTracks(songs: List<Song>) {
+        scope.launch(io) {
+            val count = store.likeTracks(songs.map { it.info() })
+            refreshCollection()
+            report(if (count == 0u) "Треки уже в «Любимых»" else "Добавлено в «Любимые»: $count")
+        }
+    }
+
+    internal fun favoritePlaylist(mix: Mix) {
+        scope.launch(io) {
+            if (mix.id != null) store.toggleFavoritePlaylist(mix.id)
+            else if (store.favoritePlaylistCopy(mix.title, mix.songs.map { it.info() }) == null) {
+                report("Не удалось сохранить плейлист")
+                return@launch
+            }
+            refreshCollection()
+            if (mix.id == null) report("Копия плейлиста в «Любимых»")
         }
     }
 

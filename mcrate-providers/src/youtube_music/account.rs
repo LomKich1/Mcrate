@@ -6,6 +6,7 @@
 //! жизни cookie Google меняет без предупреждения. Cookie это полный доступ к аккаунту Google: он хранится только в
 //! хранилище паролей (`TokenStore`), уходит только на `music.youtube.com` и ни в логи, ни в тексты ошибок не попадает.
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mcrate_core::{AlbumKind, ArtistInfo, PlaylistInfo, ProviderError, ProviderKind, ProviderResult, Track};
@@ -67,6 +68,23 @@ fn now_secs() -> u64 {
 /// Токен продолжения кладём в адрес как есть, поэтому пропускаем только символы, которые в нём бывают.
 fn is_safe_token(token: &str) -> bool {
     !token.is_empty() && token.len() < 4096 && token.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_%.~=".contains(&b))
+}
+
+fn valid_playlist_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn public_playlist_id(link: &str) -> ProviderResult<String> {
+    let url = crate::import::playlist_url(link, &["music.youtube.com", "youtube.com", "www.youtube.com", "m.youtube.com"])?;
+    if !matches!(url.path().trim_end_matches('/'), "/playlist" | "/watch") {
+        return Err(ProviderError::Unsupported);
+    }
+    let mut ids = url.query_pairs().filter(|(key, _)| key == "list");
+    let (_, id) = ids.next().ok_or(ProviderError::Unsupported)?;
+    if ids.next().is_some() || !valid_playlist_id(&id) {
+        return Err(ProviderError::Unsupported);
+    }
+    Ok(id.into_owned())
 }
 
 impl YoutubeMusicProvider {
@@ -172,12 +190,24 @@ impl YoutubeMusicProvider {
 
     /// Треки плейлиста. Публичный открывается и без входа, закрытый (свой) только со входом.
     pub(super) async fn account_playlist_tracks(&self, playlist_id: &str) -> ProviderResult<Vec<Track>> {
-        let valid = !playlist_id.is_empty() && playlist_id.len() <= 64 && playlist_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if !valid {
+        if !valid_playlist_id(playlist_id) {
             return Err(ProviderError::Unsupported);
         }
         let auth = self.auth.lock().unwrap().clone();
         self.shelf_tracks(&format!("VL{playlist_id}"), auth.as_ref()).await
+    }
+
+    /// Запрашиваем только browse, без cookie и подписи даже при установленном токене аккаунта.
+    pub async fn public_playlist(&self, link: &str) -> ProviderResult<(String, Vec<Track>)> {
+        let id = public_playlist_id(link)?;
+        let first = self.first_shelf(&format!("VL{id}"), None).await?;
+        // Список «по ссылке» тоже может открываться без cookie, но это не публичный список.
+        if first["microformat"]["microformatDataRenderer"]["unlisted"] == true {
+            return Err(ProviderError::Unsupported);
+        }
+        let name = playlist_name(&first).ok_or(ProviderError::Unsupported)?;
+        let tracks = self.shelf_pages(first, None).await?;
+        Ok((name, tracks))
     }
 
     /// Плейлисты из «Библиотеки» аккаунта (свои и сохранённые), без «Понравившихся» и подкастов.
@@ -205,19 +235,28 @@ impl YoutubeMusicProvider {
 
     /// Все песни списка (`browse` по `browse_id`) со всеми страницами продолжения.
     async fn shelf_tracks(&self, browse_id: &str, auth: Option<&Auth>) -> ProviderResult<Vec<Track>> {
+        let first = self.first_shelf(browse_id, auth).await?;
+        let mut tracks = self.shelf_pages(first, auth).await?;
+        // Сверка аккаунта, в отличие от импорта, учитывает каждый id только один раз.
+        let mut seen = HashSet::new();
+        tracks.retain(|track| seen.insert(track.id.clone()));
+        Ok(tracks)
+    }
+
+    async fn first_shelf(&self, browse_id: &str, auth: Option<&Auth>) -> ProviderResult<Value> {
         let mut body = context_body();
         body["browseId"] = json!(browse_id);
-        let mut json = self.post_browse("", &body, auth).await?;
-        let mut tracks: Vec<Track> = Vec::new();
+        self.post_browse("", &body, auth).await
+    }
+
+    async fn shelf_pages(&self, mut json: Value, auth: Option<&Auth>) -> ProviderResult<Vec<Track>> {
+        let mut tracks = Vec::new();
+        let mut seen = HashSet::new();
         for page_no in 0..MAX_PAGES {
             let page = parse_shelf(&json, page_no == 0)?;
-            for track in page.tracks {
-                if !tracks.iter().any(|t| t.id == track.id) {
-                    tracks.push(track);
-                }
-            }
+            tracks.extend(page.tracks);
             let Some(token) = page.next else { return Ok(tracks) };
-            if page_no + 1 == MAX_PAGES || !is_safe_token(&token) {
+            if page_no + 1 == MAX_PAGES || !is_safe_token(&token) || !seen.insert(token.clone()) {
                 break;
             }
             json = self.post_browse(&format!("&ctoken={token}&continuation={token}"), &context_body(), auth).await?;
@@ -273,11 +312,27 @@ pub(super) fn continuation_in(items: &[Value]) -> Option<String> {
     items.iter().find_map(|item| item["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]["token"].as_str()).map(str::to_owned)
 }
 
-/// Есть ли на странице шапка плейлиста (название, число песен): значит страница та, просто список пуст.
+/// В двухколоночном варианте шапка лежит внутри contents, не обязательно на верхнем уровне.
+const PLAYLIST_HEADERS: [&str; 4] = [
+    "musicResponsiveHeaderRenderer",
+    "musicDetailHeaderRenderer",
+    "musicImmersiveHeaderRenderer",
+    "musicEditablePlaylistDetailHeaderRenderer",
+];
+
 fn has_playlist_header(json: &Value) -> bool {
-    ["musicEditablePlaylistDetailHeaderRenderer", "musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicImmersiveHeaderRenderer"]
-        .iter()
-        .any(|key| find_key(json, key).is_some())
+    PLAYLIST_HEADERS.iter().any(|key| find_key(json, key).is_some())
+}
+
+fn playlist_name(json: &Value) -> Option<String> {
+    PLAYLIST_HEADERS.iter().find_map(|key| {
+        let title = &find_key(json, key)?["title"];
+        let name = title["simpleText"].as_str().map(str::to_owned).or_else(|| {
+            Some(title["runs"].as_array()?.iter().filter_map(|run| run["text"].as_str()).collect::<String>())
+        })?;
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    })
 }
 
 /// Аккаунт из ответа `account/account_menu`: имя и аватар из шапки меню.
@@ -507,6 +562,72 @@ mod tests {
             assert!(body.get("contentCheckOk").is_none() && body.get("racyCheckOk").is_none());
         }
         assert!(requests[1].contains("\"videoId\":\"bbbbbbbbbbb\""));
+    }
+
+    #[test]
+    fn public_playlist_id_accepts_only_known_hosts_paths_and_one_safe_list() {
+        for host in ["music.youtube.com", "www.youtube.com", "youtube.com", "m.youtube.com"] {
+            for path in ["playlist?list=PLabc_-1&si=abc", "watch?v=aaaaaaaaaaa&list=PLabc_-1"] {
+                assert_eq!(public_playlist_id(&format!("https://{host}/{path}")).unwrap(), "PLabc_-1");
+            }
+        }
+        for link in [
+            "http://music.youtube.com/playlist?list=PLabc",
+            "https://music.youtube.com.evil.test/playlist?list=PLabc",
+            "https://user:pass@music.youtube.com/playlist?list=PLabc",
+            "https://music.youtube.com:8888/playlist?list=PLabc",
+            "https://music.youtube.com/redirect?list=PLabc",
+            "https://music.youtube.com/playlist?list=PLabc%26x%3Dy",
+            "https://music.youtube.com/playlist?list=one&list=two",
+            "https://music.youtube.com/playlist?list=",
+            "https://music.youtube.com/watch?v=aaaaaaaaaaa",
+        ] {
+            assert!(public_playlist_id(link).is_err(), "{link}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn public_playlist_reads_guest_browse_pages_and_keeps_repeats() {
+        let mut first = first_page(vec![song("aaaaaaaaaaa", "Раз")], Some("t1%3D"));
+        first["header"] = json!({"musicResponsiveHeaderRenderer": {"title": {"runs": [{"text": " Мой "}, {"text": "микс "}]}}});
+        let second = json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": [
+            song("bbbbbbbbbbb", "Два"), song("aaaaaaaaaaa", "Раз")
+        ]}}]});
+        let (base, seen) = serve(vec![first.to_string(), second.to_string()]);
+        let p = provider_at(&base);
+        p.set_token(Some(COOKIE));
+        let (name, tracks) = p.public_playlist("https://music.youtube.com/playlist?list=PLabc_-1&si=discard").await.unwrap();
+        assert_eq!(name, "Мой микс");
+        assert_eq!(tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Раз", "Два", "Раз"]);
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("\"browseId\":\"VLPLabc_-1\""));
+        assert!(requests[1].contains("ctoken=t1%3D&continuation=t1%3D"));
+        for request in requests.iter() {
+            assert!(request.starts_with("POST /browse?") && !request.contains("discard"));
+            assert_eq!((header(request, "cookie"), header(request, "authorization")), (None, None));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn public_playlist_rejects_unlisted_before_reading_more_pages() {
+        let mut first = first_page(vec![], Some("next"));
+        first["header"] = json!({"musicDetailHeaderRenderer": {"title": {"simpleText": "Mix"}}});
+        first["microformat"] = json!({"microformatDataRenderer": {"unlisted": true}});
+        let (base, seen) = serve(vec![first.to_string()]);
+        let result = provider_at(&base).public_playlist("https://music.youtube.com/playlist?list=PLabc").await;
+        assert!(matches!(result, Err(ProviderError::Unsupported)));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn public_playlist_rejects_a_continuation_loop_instead_of_returning_partial_tracks() {
+        let mut first = first_page(vec![], Some("again"));
+        first["header"] = json!({"musicDetailHeaderRenderer": {"title": {"simpleText": "Mix"}}});
+        let (base, seen) = serve(vec![first.to_string(), first.to_string()]);
+        let result = provider_at(&base).public_playlist("https://www.youtube.com/playlist?list=PLabc").await;
+        assert!(matches!(result, Err(ProviderError::UnexpectedResponse(_))));
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

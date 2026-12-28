@@ -53,7 +53,9 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
     }
     RefreshableList(padding, refreshing, { refresh++ }) {
         if (data.tracks.isNotEmpty() && page.kind == CloudKind.Playlist) item {
-            PlaylistControls(music.app, page.title, "cloud:${page.owner}:${page.id}", data.tracks)
+            PlaylistControls(music.app, page.title, "cloud:${page.owner}:${page.id}", data.tracks) {
+                PlaylistHeart(music, Mix(page.title, data.tracks))
+            }
         } else if (data.tracks.isNotEmpty()) {
             item { Button(onClick = { music.app.playList(data.tracks, 0) }, modifier = Modifier.padding(horizontal = Metrics.gutter)) { Text("Слушать") } }
             item { SharePlaylist(music.app, page.title, data.tracks) }
