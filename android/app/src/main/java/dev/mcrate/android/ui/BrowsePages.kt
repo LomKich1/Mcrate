@@ -175,8 +175,11 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
         text = { Text("Сами треки останутся в медиатеке.") },
         confirmButton = { TextButton(onClick = { music.app.deletePlaylist(id); back(null) }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } })
-    val tracks = remember(mix) { mix.songs.distinctBy { it.id } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+    val songs = remember(mix) { mix.songs.distinctBy { it.id } }
+    val list = rememberLazyListState()
+    val order = if (id != null) rememberOrder(list, detail.kind.name, songs, id, music.app) else null
+    val tracks = order?.rows ?: songs
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
         item {
             Row(Modifier.fillMaxWidth().padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
@@ -191,10 +194,14 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
         if (tracks.isNotEmpty()) item { SharePlaylist(music.app, mix.title, tracks) }
         if (id != null) item {
             Row(Modifier.padding(horizontal = 16.dp)) {
-                TextButton(onClick = { editing = true }) { Text("Переименовать") }
-                TextButton(onClick = { deleting = true }) { Text("Удалить") }
+                if (order?.editing == true) {
+                    TextButton(onClick = { order.editing = false }) { Text("Готово") }
+                } else {
+                    TextButton(onClick = { editing = true }) { Text("Переименовать") }
+                    TextButton(onClick = { deleting = true }) { Text("Удалить") }
+                }
             }
         }
-        trackList(music, tracks, detail.kind.name, id)
+        trackList(music, tracks, detail.kind.name, id, order = order)
     }
 }

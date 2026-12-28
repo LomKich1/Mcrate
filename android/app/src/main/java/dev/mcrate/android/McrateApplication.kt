@@ -112,6 +112,7 @@ class McrateApplication : Application() {
     }
 
     internal fun createPlaylist(name: String, song: Song?) = modify { createPlaylist(name, song?.info()) }
+    internal fun moveTrack(id: ULong, song: Song, to: Int) = modify { movePlaylistTrack(id, song.info(), to.toUInt()) }
     internal fun deletePlaylist(id: ULong) = modify { deletePlaylist(id) }
     internal fun renamePlaylist(id: ULong, name: String) = modify { renamePlaylist(id, name) }
     internal fun editPlaylist(id: ULong, song: Song, add: Boolean) = modify { changePlaylist(id, song.info(), add) }

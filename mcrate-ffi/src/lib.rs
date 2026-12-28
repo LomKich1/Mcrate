@@ -188,6 +188,11 @@ impl MusicLibrary {
         if add { state.playlists.add_track(id, &item) } else { state.playlists.remove_track(id, item.provider, &item.id) }
     }
 
+    pub fn move_playlist_track(&self, id: u64, song: SongInfo, to: u32) -> bool {
+        let Some(item) = track(song) else { return false };
+        self.lock().playlists.move_track(id, item.provider, &item.id, to as usize)
+    }
+
     pub fn rename_playlist(&self, id: u64, name: String) -> bool {
         self.lock().playlists.rename(id, &name)
     }

@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.testTag
 import kotlin.math.abs
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
@@ -80,10 +82,10 @@ internal fun timestamp(ms: Long): String {
 
 /// Единый список для поиска, главной и всех видов коллекции. История может повторять mediaId.
 internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: String, playlist: ULong? = null, limit: Int = tracks.size,
-    onSelect: ((Song) -> Unit)? = null, likes: LikeMotion? = null) {
+    onSelect: ((Song) -> Unit)? = null, likes: LikeMotion? = null, order: PlaylistOrder? = null) {
     // Превью ограничивает только строки, при запуске в очередь попадает вся секция.
     val rows = likes?.rows ?: if (limit < tracks.size) tracks.take(limit) else tracks
-    itemsIndexed(rows, key = { index, song -> if (likes != null) "$section:${song.id}" else "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
+    itemsIndexed(rows, key = { index, song -> if (likes != null || order != null) "$section:${song.id}" else "$section:$index:${song.id}" }, contentType = { _, _ -> "song" }) { index, song ->
         val colors = MaterialTheme.colorScheme
         val current = song.id == music.playback.item?.mediaId
         val source = remember { MutableInteractionSource() }
@@ -98,13 +100,22 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
         }
         val top = corner(if (likes == null) index == 0 else song.id == edges.firstOrNull()?.id)
         val bottom = corner(if (likes == null) index == rows.lastIndex else song.id == edges.lastOrNull()?.id)
-        val motion = likes?.rowModifier(song.id) ?: Modifier
-        Card(onClick = {
-            val target = if (likes == null) index else tracks.indexOfFirst { it.id == song.id }
-            if (target >= 0) { onSelect?.invoke(song); music.app.playList(tracks, target) }
-        }, interactionSource = source,
-            modifier = motion.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp).squish(progress),
-            shape = RoundedCornerShape(top, top, bottom, bottom),
+        val shape = RoundedCornerShape(top, top, bottom, bottom)
+        val moving = order?.dragged == song.id
+        val motion = when {
+            moving -> Modifier.zIndex(1f).graphicsLayer { translationY = order!!.offset(song.id) }
+            order?.editing == true && !LocalReduceMotion.current -> Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+            else -> likes?.rowModifier(song.id) ?: Modifier
+        }
+        val hold: (() -> Unit)? = if (order != null && rows.size > 1) ({ order.editing = true }) else null
+        Card(modifier = motion.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp).squish(progress)
+            .clip(shape).combinedClickable(interactionSource = source, indication = pressRipple(),
+                onLongClickLabel = if (hold != null) "Изменить порядок" else null, onLongClick = hold) {
+                if (order?.editing == true) order.editing = false else {
+                    val target = if (likes == null) index else tracks.indexOfFirst { it.id == song.id }
+                    if (target >= 0) { onSelect?.invoke(song); music.app.playList(tracks, target) }
+                }
+            }, shape = shape,
             colors = CardDefaults.cardColors(containerColor = if (current) colors.primaryContainer else colors.surfaceContainer)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = Metrics.gap, top = Metrics.inset, bottom = Metrics.inset),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -116,7 +127,7 @@ internal fun LazyListScope.trackList(music: Music, tracks: List<Song>, section: 
             if (current && music.playback.active) PlayingBars(colors.primary)
             else if (song.duration > 0) Text(timestamp(song.duration), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant, maxLines = 1)
-            TrackMenu(music, song, playlist)
+            if (order?.editing == true) OrderHandle(order, song) else TrackMenu(music, song, playlist)
             }
         }
     }

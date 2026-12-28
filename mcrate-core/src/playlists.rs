@@ -203,6 +203,19 @@ impl Playlists {
         true
     }
 
+    /// Индекс назначения относится к итоговому списку. Сохраняем только завершённый перенос.
+    pub fn move_track(&mut self, id: u64, provider: ProviderKind, track_id: &str, to: usize) -> bool {
+        let Some(p) = self.items.iter_mut().find(|p| p.id == id) else { return false };
+        let Some(from) = p.tracks.iter().position(|t| t.provider == provider && t.id == track_id) else { return false };
+        if to >= p.tracks.len() || from == to {
+            return false;
+        }
+        let item = p.tracks.remove(from);
+        p.tracks.insert(to, item);
+        self.save();
+        true
+    }
+
     /// Убрать трек. `false`, если плейлиста или трека нет.
     pub fn remove_track(&mut self, id: u64, provider: ProviderKind, track_id: &str) -> bool {
         let Some(p) = self.items.iter_mut().find(|p| p.id == id) else { return false };
@@ -481,6 +494,23 @@ mod tests {
         let mut reopened = Playlists::open(Some(path.clone()));
         let c = reopened.create("В").unwrap();
         assert!(c > b && c != a, "новый id {c} не должен совпасть с удалённым {b}");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn moves_survive_restart_and_distinguish_equal_ids() {
+        let path = temp_file("playlists", "move");
+        let mut pl = Playlists::open(Some(path.clone()));
+        let id = pl.create_with("Mix", &[local("1"), track("1", ProviderKind::SoundCloud), local("2")]).unwrap();
+        assert!(!pl.move_track(id, ProviderKind::Local, "1", 3));
+        assert!(pl.move_track(id, ProviderKind::Local, "1", 2));
+        assert_eq!(pl.get(id).unwrap().tracks[0].provider, ProviderKind::SoundCloud);
+        assert!(pl.move_track(id, ProviderKind::Local, "2", 0));
+        let restored = Playlists::open(Some(path.clone()));
+        let rows = &restored.get(id).unwrap().tracks;
+        assert_eq!(rows[0].id, "2");
+        assert_eq!(rows[1].provider, ProviderKind::SoundCloud);
+        assert_eq!(rows[2].provider, ProviderKind::Local);
         cleanup(&path);
     }
 
