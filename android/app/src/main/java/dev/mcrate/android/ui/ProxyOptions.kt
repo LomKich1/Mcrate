@@ -86,7 +86,10 @@ internal fun ProxyOptions() {
             if (state.busy) {
                 LoadingMark()
                 TextButton(onClick = routes::cancel) { Text("Отмена") }
-            } else Spacer(Modifier.height(48.dp))
+            } else TextButton(onClick = routes::recheck,
+                enabled = !paused && state.results.any { it.address.isNotEmpty() }) {
+                Text("Обновить")
+            }
         }
         Surface(shape = group, color = colors.surfaceContainer) {
             Column {
@@ -94,7 +97,7 @@ internal fun ProxyOptions() {
                     val active = enabled && !paused && (row.address == state.sc.orEmpty() || row.address == state.yt.orEmpty())
                     val available = row.sc != null || row.yt != null
                     val status = when {
-                        state.busy && !active -> "Проверка…"
+                        state.busy && row.address.isNotEmpty() -> "Проверка…"
                         !available -> "Недоступен"
                         active -> "Выбран"
                         else -> "Доступен"
@@ -107,7 +110,7 @@ internal fun ProxyOptions() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (active) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = tint)
                                 val time = listOfNotNull(row.sc, row.yt).minOrNull()
-                                Text(if (time != null && (!state.busy || active)) "$status · поиск $time мс" else status,
+                                Text(if (time != null && (!state.busy || row.address.isEmpty())) "$status · поиск $time мс" else status,
                                     color = tint, style = MaterialTheme.typography.bodyMedium)
                             }
                         }

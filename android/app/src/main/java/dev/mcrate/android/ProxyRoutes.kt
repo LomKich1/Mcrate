@@ -28,6 +28,17 @@ internal fun List<RouteResult>.bestProxy(cloud: Boolean) = asSequence()
     .filter { it.address.isNotEmpty() && it.delay(cloud) != null }
     .minByOrNull { it.delay(cloud)!! }?.address
 
+internal suspend fun NetworkState.recheckSaved(check: suspend (RouteResult) -> RouteResult): NetworkState {
+    val rows = results.chunked(4).flatMap { batch ->
+        coroutineScope {
+            batch.map { row -> async {
+                if (row.address.isEmpty()) row else check(row)
+            } }.awaitAll()
+        }
+    }
+    return copy(results = rows, busy = false, message = null)
+}
+
 // Не резолвим имена из чужих списков. Запрещены локальные, служебные и неоднозначные IPv4.
 internal fun publicEndpoint(raw: String): String? {
     val text = raw.trim()
@@ -266,6 +277,23 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
         }
         return try { RouteResult(address, country, if (sc) time(true) else null, if (yt) time(false) else null) }
         finally { catalog.close() }
+    }
+
+    @Synchronized fun recheck() {
+        val old = state.value
+        if (paused.value || old.busy || old.results.none { it.address.isNotEmpty() }) return
+        current.value = old.copy(busy = true, message = null)
+        work = scope.launch {
+            val updated = old.recheckSaved { row ->
+                withContext(Dispatchers.IO) {
+                    try { probe(row.address, row.country, true, true) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { row.copy(sc = null, yt = null) }
+                }
+            }
+            ensureActive()
+            publish(updated)
+        }
     }
 
     @Synchronized fun refresh(manual: String? = null) {

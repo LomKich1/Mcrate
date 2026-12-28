@@ -17,6 +17,21 @@ class ProxyLayoutTest {
         check(pool.take(2).bestProxy(false) == null)
     }
 
+    @Test fun recheckOnlySavedProxies() = kotlinx.coroutines.runBlocking {
+        val direct = RouteResult("", "Напрямую", 3, 5)
+        val rows = listOf(direct, RouteResult("a", "Свой", 50, null), RouteResult("b", "PL", null, 20))
+        for (mode in RouteMode.entries) {
+            val old = NetworkState(mode, if (mode == RouteMode.Off) null else "a", results = rows)
+            val checked = mutableListOf<String>()
+            val next = old.recheckSaved { row ->
+                checked += row.address
+                row.copy(sc = null, yt = if (row.address == "b") 10 else null)
+            }
+            check(checked.sorted() == listOf("a", "b"))
+            check(next == old.copy(results = listOf(direct, rows[1].copy(sc = null), rows[2].copy(yt = 10))))
+        }
+    }
+
     @Test fun controlsAndConsent() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         runOnUiThread { activity.setContent { Column { ProxyOptions() } } }
@@ -30,7 +45,7 @@ class ProxyLayoutTest {
         onNodeWithText("VPN").performClick()
         onNodeWithText("Мобильная сеть").performClick()
         onNodeWithText("ОК").performClick()
-        onNodeWithText("Обновить").assertDoesNotExist()
+        onNodeWithText("Обновить").assertIsDisplayed().assertIsNotEnabled()
         onNodeWithText("Добавить прокси").performClick()
         onNodeWithText("Автоподбор").performClick()
         onNodeWithText("Выбрать лучший прокси").assertIsDisplayed()
