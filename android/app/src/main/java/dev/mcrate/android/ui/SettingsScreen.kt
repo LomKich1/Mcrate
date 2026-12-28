@@ -81,7 +81,7 @@ private fun SettingsPage(section: Section, close: () -> Unit, content: @Composab
                     content()
                 }
             }
-            if (section == Section.Proxy) ProxyRefresh(body) else body()
+            body()
         }
     }
 }

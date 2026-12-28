@@ -16,24 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-internal fun ProxyRefresh(content: @Composable () -> Unit) {
-    val routes = (LocalContext.current.applicationContext as McrateApplication).routes
-    val network by routes.state.collectAsState()
-    val pull = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
-    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-        isRefreshing = network.busy, state = pull, enabled = network.mode == RouteMode.Auto && !network.busy,
-        onRefresh = { if (network.mode == RouteMode.Auto && !network.busy) routes.refresh() },
-        indicator = {
-            Box(Modifier.align(androidx.compose.ui.Alignment.TopCenter)) {
-                if (LocalReduceMotion.current) {
-                    if (network.busy || pull.distanceFraction > 0f) LoadingMark()
-                } else androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.LoadingIndicator(pull, network.busy)
-            }
-        }) { content() }
-}
-
 @Composable
 internal fun ProxyOptions() {
     val routes = (LocalContext.current.applicationContext as McrateApplication).routes
@@ -46,7 +28,6 @@ internal fun ProxyOptions() {
     var draft by remember { mutableStateOf<Set<Int>?>(null) }
     var edit by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<RouteResult?>(null) }
-    fun start() { if (state.mode == RouteMode.Auto) routes.refresh() else consent = true }
     fun label(value: String?): String = when {
         value == null -> "Напрямую"
         value.startsWith("socks5h://") -> "SOCKS5 · ${value.substringAfter("://")}"
@@ -60,7 +41,7 @@ internal fun ProxyOptions() {
     var timer by remember { mutableStateOf(false) }
     Surface(shape = RoundedCornerShape(50), color = if (enabled) colors.primary else colors.surfaceContainerHighest) {
         Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, enabled = enabled || !state.busy && !paused) {
-            if (enabled) routes.disable() else start()
+            if (enabled) routes.disable() else if (!routes.enableSaved()) edit = true
         }.heightIn(min = 60.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Использовать прокси", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Switch(enabled, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = colors.onPrimary, checkedThumbColor = colors.primary))
@@ -102,9 +83,10 @@ internal fun ProxyOptions() {
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Подключения", Modifier.weight(1f), color = colors.primary, style = MaterialTheme.typography.titleSmall)
-            TextButton(enabled = !paused, onClick = { if (state.busy) routes.cancel() else start() }) {
-                Text(if (state.busy) "Отмена" else "Обновить")
-            }
+            if (state.busy) {
+                LoadingMark()
+                TextButton(onClick = routes::cancel) { Text("Отмена") }
+            } else Spacer(Modifier.height(48.dp))
         }
         Surface(shape = group, color = colors.surfaceContainer) {
             Column {
@@ -164,7 +146,7 @@ internal fun ProxyOptions() {
             }
         } } }, confirmButton = { TextButton({ timer = false }) { Text("Отмена") } })
     if (consent) AlertDialog(onDismissRequest = { consent = false }, title = { Text("Проверить публичные прокси?") },
-        text = { Text("Сначала Mcrate проверит прямое подключение. Если поиск недоступен, приложение проверит адреса из Monosans и Proxifly. Они принадлежат третьим лицам и увидят ваш IP и домены. Проверка TLS останется включённой. Вход и синхронизация идут напрямую. Проверяем поиск, а не воспроизведение. В режиме «Авто» список обновляется при запуске.") },
+        text = { Text("Mcrate проверит прямое подключение и адреса из Monosans и Proxifly. Они принадлежат третьим лицам и увидят ваш IP и домены. Проверка TLS останется включённой. Вход и синхронизация идут напрямую. Проверяем поиск, а не воспроизведение. Найденные прокси будут включены.") },
         confirmButton = { Button({ consent = false; routes.refresh() }) { Text("Выбрать лучший прокси") } },
         dismissButton = { TextButton({ consent = false }) { Text("Отмена") } })
     if (edit) {
@@ -174,6 +156,9 @@ internal fun ProxyOptions() {
         val endpoint = publicEndpoint((if (socks) "socks5://" else "http://") + "$host:$port")
         AlertDialog(onDismissRequest = { edit = false }, title = { Text("Прокси-сервер") },
             text = { Column {
+                FilledTonalButton({ edit = false; consent = true }, Modifier.fillMaxWidth(), enabled = !paused && !state.busy) {
+                    Text("Автоподбор")
+                }
                 for (type in listOf(true, false)) Row(Modifier.fillMaxWidth().pressAction { socks = type }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (type) "Прокси SOCKS5" else "HTTP CONNECT", Modifier.weight(1f))
                     RadioButton(socks == type, onClick = null)

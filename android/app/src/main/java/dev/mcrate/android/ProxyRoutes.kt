@@ -24,6 +24,10 @@ internal data class NetworkState(
     val results: List<RouteResult> = emptyList(), val busy: Boolean = false, val message: String? = null,
 )
 
+internal fun List<RouteResult>.bestProxy(cloud: Boolean) = asSequence()
+    .filter { it.address.isNotEmpty() && it.delay(cloud) != null }
+    .minByOrNull { it.delay(cloud)!! }?.address
+
 // Не резолвим имена из чужих списков. Запрещены локальные, служебные и неоднозначные IPv4.
 internal fun publicEndpoint(raw: String): String? {
     val text = raw.trim()
@@ -192,7 +196,7 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
             }
         })
         schedule(mode != RouteMode.Off, prefs.getLong("until", 0))
-        if (state.value.mode == RouteMode.Auto && System.currentTimeMillis() - prefs.getLong("checked", 0) > 6 * 3600000L) refresh()
+
     }
 
     private fun readResults(): List<RouteResult> = runCatching {
@@ -218,6 +222,15 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     fun cancel() {
         work?.cancel()
         current.value = state.value.copy(busy = false, message = null)
+    }
+
+    @Synchronized fun enableSaved(): Boolean {
+        val saved = state.value.results
+        val sc = saved.bestProxy(true)
+        val yt = saved.bestProxy(false)
+        if (sc == null && yt == null || paused.value || state.value.busy) return false
+        publish(NetworkState(RouteMode.Auto, sc, yt, saved))
+        return true
     }
 
     @Synchronized fun disable() {
@@ -272,14 +285,14 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
                 val ytCheck = async(Dispatchers.IO) { probe("", "Напрямую", false, true) }
                 val direct = scCheck.await().copy(yt = ytCheck.await().yt)
                 val pool = mutableListOf(direct)
-                fun best(cloud: Boolean) = pool.filter { it.delay(cloud) != null }.minByOrNull { it.delay(cloud)!! }?.address?.ifEmpty { null }
-                val own = old.results.filter { it.country == "Свой" }
-                if (direct.sc == null || direct.yt == null) {
+                val ownRoutes = old.results.filter { it.country == "Свой" }
+                fun best(cloud: Boolean) = (pool + ownRoutes).bestProxy(cloud)
+                coroutineScope {
                     val cached = old.results.filter { it.address.isNotEmpty() && it.country != "Свой" }.take(4)
                     val fresh = async(Dispatchers.IO) { candidates() }
                     suspend fun checkBatch(batch: Map<String, String>): Boolean {
-                        val sc = direct.sc == null && pool.count { it.sc != null } < 2
-                        val yt = direct.yt == null && pool.count { it.yt != null } < 2
+                        val sc = pool.count { it.address.isNotEmpty() && it.sc != null } < 2
+                        val yt = pool.count { it.address.isNotEmpty() && it.yt != null } < 2
                         if (!sc && !yt) return false
                         val replies = Channel<RouteResult>(batch.size)
                         batch.forEach { (ip, country) -> launch(Dispatchers.IO) { replies.send(probe(ip, country, sc, yt)) } }
@@ -289,25 +302,24 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
                             val message = "Проверено прокси: ${pool.size - 1}"
                             if (row.sc != null || row.yt != null) {
                                 val good = pool.filter { it.sc != null || it.yt != null }
-                                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + own, busy = true, message = message))
+                                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + ownRoutes, busy = true, message = message))
                             } else current.value = current.value.copy(message = message)
                         }
                         return true
                     }
                     if (cached.isNotEmpty()) checkBatch(cached.associate { it.address to it.country })
-                    val known = cached.map { it.address }.toSet()
+                    val known = (cached + ownRoutes).map { it.address }.toSet()
                     val remaining = fresh.await().filterKeys { it !in known }.entries.take(18 - cached.size)
                     for (batch in remaining.chunked(4)) if (!checkBatch(batch.associate { it.toPair() })) break
                 }
                 val good = pool.filter { it.sc != null || it.yt != null }.sortedBy { minOf(it.sc ?: Long.MAX_VALUE, it.yt ?: Long.MAX_VALUE) }
                 val missing = listOfNotNull("SoundCloud".takeIf { good.none { it.sc != null } }, "YouTube Music".takeIf { good.none { it.yt != null } })
                 val message = if (missing.isEmpty()) "Поиск доступен в обоих сервисах" else "Нет ответа: ${missing.joinToString()}"
-                if (good.isEmpty()) {
-                    current.value = old.copy(message = "$message. Маршруты не изменены.")
+                if (good.none { it.address.isNotEmpty() }) {
+                    current.value = old.copy(message = "Рабочие прокси не найдены. Маршруты не изменены.")
                     return@launch
                 }
-                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + own, message = message))
-                prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
+                publish(NetworkState(RouteMode.Auto, best(true), best(false), good + ownRoutes, message = message))
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { current.value = current.value.copy(busy = false, message = "Не удалось проверить прокси") }
         }

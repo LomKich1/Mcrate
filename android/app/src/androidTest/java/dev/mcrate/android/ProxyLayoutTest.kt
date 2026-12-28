@@ -10,6 +10,13 @@ import org.junit.Test
 class ProxyLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @Test fun bestSavedPerService() {
+        val pool = listOf(RouteResult("", "", 1, 1), RouteResult("a", "", 35, null),
+            RouteResult("b", "", 50, 15), RouteResult("c", "", null, 60))
+        check(pool.bestProxy(true) == "a" && pool.bestProxy(false) == "b")
+        check(pool.take(2).bestProxy(false) == null)
+    }
+
     @Test fun controlsAndConsent() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         runOnUiThread { activity.setContent { Column { ProxyOptions() } } }
@@ -23,7 +30,9 @@ class ProxyLayoutTest {
         onNodeWithText("VPN").performClick()
         onNodeWithText("Мобильная сеть").performClick()
         onNodeWithText("ОК").performClick()
-        onNodeWithText("Обновить").performClick()
+        onNodeWithText("Обновить").assertDoesNotExist()
+        onNodeWithText("Добавить прокси").performClick()
+        onNodeWithText("Автоподбор").performClick()
         onNodeWithText("Выбрать лучший прокси").assertIsDisplayed()
         onNodeWithText("Отмена").performClick()
         onNodeWithText("Добавить прокси").performClick()
