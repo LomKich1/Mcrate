@@ -36,6 +36,32 @@ class ProxyLayoutTest {
         }
     }
 
+    @Test fun tapAndRestoreLastProxy() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val prefs = activity.getSharedPreferences("proxy-selection-test", 0)
+        val slow = "8.8.8.8:8080"
+        val fast = "1.1.1.1:8080"
+        val pool = """[["$fast","A",10,15],["$slow","B",70,85]]"""
+        prefs.edit().clear().putString("pool", pool).apply()
+        fun load() = ProxyRoutes(activity, kotlinx.coroutines.MainScope(), prefs)
+        try {
+            val routes = load()
+            runOnUiThread { activity.setContent { Column { ProxyOptions(routes) } } }
+            onNodeWithText(slow).performClick()
+            onNodeWithText("Подключение").assertDoesNotExist()
+            onNodeWithText("Использовать прокси").assertIsOn().performClick()
+            onNodeWithText("Использовать прокси").assertIsOff()
+            val restored = load()
+            runOnUiThread { activity.setContent { Column { ProxyOptions(restored) } } }
+            onNodeWithText("Использовать прокси").performClick()
+            with(restored.state.value) { check(sc == slow && yt == slow && !busy) }
+            onNodeWithContentDescription("Подробнее: $fast").performClick()
+            onNodeWithText("Подключение").assertIsDisplayed()
+            check(restored.state.value.sc == slow)
+        } finally { prefs.edit().clear().apply() }
+        Unit
+    }
+
     @Test fun controlsAndConsent() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         runOnUiThread { activity.setContent { Column { ProxyOptions() } } }

@@ -122,8 +122,10 @@ private fun candidates(): Map<String, String> {
     return sample.associate { it.toPair() } + fallback.associateWith { "HTTP" }
 }
 
-internal class ProxyRoutes(private val context: Context, private val scope: CoroutineScope) {
-    private val prefs = context.getSharedPreferences("proxy-routes", Context.MODE_PRIVATE)
+internal class ProxyRoutes(
+    private val context: Context, private val scope: CoroutineScope,
+    private val prefs: android.content.SharedPreferences = context.getSharedPreferences("proxy-routes", Context.MODE_PRIVATE),
+) {
     private val mode = RouteMode.entries.find { it.name == prefs.getString("mode", null) } ?: RouteMode.Off
     private fun saved(key: String) = prefs.getString(key, null)?.let(::publicEndpoint)
     private val current = MutableStateFlow(NetworkState(mode, saved("sc"), saved("yt"), readResults()))
@@ -197,11 +199,6 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     }
 
     fun install() {
-        if (!prefs.contains("pinsMigrated")) {
-            val edit = prefs.edit().putBoolean("pinsMigrated", true)
-            if (mode == RouteMode.Manual) edit.putString("manualSc", state.value.sc).putString("manualYt", state.value.yt)
-            edit.apply()
-        }
         updateNetwork()
         connectivity?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -236,13 +233,17 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     }.getOrDefault(emptyList())
 
     @Synchronized private fun publish(next: NetworkState) {
-        val wasOff = current.value.mode == RouteMode.Off
+        val previous = current.value
+        val wasOff = previous.mode == RouteMode.Off
         current.value = next
         if (wasOff != (next.mode == RouteMode.Off)) schedule(wasOff)
         val pool = JSONArray()
         next.results.forEach { pool.put(JSONArray().put(it.address).put(it.country).put(it.sc ?: 0L).put(it.yt ?: 0L)) }
         val edit = prefs.edit()
-        if (next.mode == RouteMode.Auto) edit.remove("manualSc").remove("manualYt")
+        if (!wasOff && next.mode == RouteMode.Off) {
+            edit.putString("lastMode", previous.mode.name)
+                .putString("lastSc", previous.sc).putString("lastYt", previous.yt)
+        }
         edit.putString("mode", next.mode.name).putString("sc", next.sc).putString("yt", next.yt)
             .putString("pool", pool.toString()).apply()
         if (next.mode == RouteMode.Off) { guest = null; pair = null }
@@ -256,7 +257,16 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     @Synchronized fun enableSaved() {
         val s = state.value
         if (paused.value || s.busy || s.mode != RouteMode.Off) return
-        s.results.savedRoutes(saved("manualSc"), saved("manualYt"))?.let(::publish)
+        val last = prefs.getString("lastMode", null)
+        val sc = saved(if (last == null) "manualSc" else "lastSc")
+        val yt = saved(if (last == null) "manualYt" else "lastYt")
+        val restored = s.results.savedRoutes(sc, yt) ?: return
+        publish(when (last) {
+            RouteMode.Auto.name -> restored.copy(mode = RouteMode.Auto)
+            RouteMode.Manual.name -> restored.copy(
+                sc = restored.sc.takeIf { sc != null }, yt = restored.yt.takeIf { yt != null })
+            else -> restored
+        })
     }
 
     @Synchronized fun disable() {
@@ -264,13 +274,15 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
         publish(NetworkState(results = state.value.results))
     }
 
-    @Synchronized fun pin(row: RouteResult, cloud: Boolean) {
-        if (row.delay(cloud) == null || row !in state.value.results) return
-        cancel()
+    @Synchronized fun pin(row: RouteResult, cloud: Boolean? = null) {
         val s = state.value
+        if (paused.value || s.busy || row !in s.results) return
+        val useSc = cloud != false && row.sc != null
+        val useYt = cloud != true && row.yt != null
+        if (!useSc && !useYt) return
         val address = row.address.ifEmpty { null }
-        prefs.edit().putString(if (cloud) "manualSc" else "manualYt", address).apply()
-        publish(s.copy(mode = RouteMode.Manual, sc = if (cloud) address else s.sc, yt = if (cloud) s.yt else address))
+        publish(s.copy(mode = RouteMode.Manual, message = null,
+            sc = if (useSc) address else s.sc, yt = if (useYt) address else s.yt))
     }
 
     @Synchronized fun rotate(cloud: Boolean, failed: String?): Boolean {

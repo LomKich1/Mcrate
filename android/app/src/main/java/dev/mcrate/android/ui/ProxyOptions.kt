@@ -1,6 +1,7 @@
 package dev.mcrate.android
 
 import android.net.NetworkCapabilities
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
@@ -17,8 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 
 @Composable
-internal fun ProxyOptions() {
-    val routes = (LocalContext.current.applicationContext as McrateApplication).routes
+internal fun ProxyOptions(routes: ProxyRoutes = (LocalContext.current.applicationContext as McrateApplication).routes) {
     val state by routes.state.collectAsState()
     var consent by remember { mutableStateOf(false) }
     val paused by routes.paused.collectAsState()
@@ -105,9 +105,11 @@ internal fun ProxyOptions() {
                         else -> "Доступен"
                     }
                     val tint = if (!available) colors.error else if (active) colors.primary else colors.onSurfaceVariant
-                    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = available && !paused && !state.busy) {
+                        if (row.address.isEmpty()) selection = row else routes.pin(row)
+                    }.heightIn(min = 68.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         val name = row.address.substringAfter("://").ifEmpty { "Напрямую" }
-                        Column(Modifier.weight(1f).pressAction { selection = row }.padding(vertical = 10.dp)) {
+                        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                             Text(name, style = MaterialTheme.typography.bodyLarge)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (active) Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = tint)
@@ -189,7 +191,7 @@ internal fun ProxyOptions() {
                     val time = row.delay(cloud)
                     val selected = enabled && row.address == (if (cloud) state.sc else state.yt).orEmpty()
                     Text("$service: ${time?.let { "$it мс" } ?: "—"}")
-                    if (time != null) FilledTonalButton({ routes.pin(row, cloud); selection = null }, Modifier.fillMaxWidth(), enabled = !state.busy) {
+                    if (time != null) FilledTonalButton({ routes.pin(row, cloud); selection = null }, Modifier.fillMaxWidth(), enabled = !state.busy && !paused) {
                         Text(if (selected) "✓ $service" else "Выбрать для $service")
                     }
                 }
