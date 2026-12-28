@@ -14,9 +14,11 @@ mod artist;
 mod imports;
 mod lyrics;
 mod online;
+mod pcm_normalizer;
 mod share;
 mod shelves;
 pub use online::OnlineCatalog;
+pub use pcm_normalizer::PcmNormalizer;
 
 uniffi::setup_scaffolding!();
 

@@ -146,7 +146,7 @@ private fun LocalImport(app: McrateApplication, files: () -> Unit) {
 
 @Composable
 private fun LibraryAction(label: String, action: () -> Unit) {
-    FilledTonalButton(onClick = action, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
+    PressTonalButton(onClick = action, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
         Text(label)
     }
 }
@@ -159,13 +159,15 @@ internal fun GroupCard(mix: Mix, index: Int, count: Int, open: () -> Unit) =
 private fun GroupRow(title: String, subtitle: String, cover: String?, index: Int, count: Int, open: () -> Unit) {
     val top = if (index == 0) 22.dp else 4.dp
     val bottom = if (index == count - 1) 22.dp else 4.dp
-    Card(onClick = open, shape = androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp)) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Cover(cover, Modifier.size(Metrics.artwork))
-            SongLabel(title, subtitle, Modifier.weight(1f))
-            Icon(Icons.Rounded.ChevronRight, null)
+    MaterialPress(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp)) { pressed, source ->
+        Card(onClick = open, modifier = pressed, interactionSource = source,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(top, top, bottom, bottom)) {
+            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Cover(cover, Modifier.size(Metrics.artwork))
+                SongLabel(title, subtitle, Modifier.weight(1f))
+                Icon(Icons.Rounded.ChevronRight, null)
+            }
         }
     }
 }
@@ -180,8 +182,8 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
     if (editing && id != null) PlaylistName(mix.title, { editing = false }) { music.app.renamePlaylist(id, it) }
     if (deleting && id != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Удалить «${mix.title}»?") },
         text = { Text("Сами треки останутся в медиатеке.") },
-        confirmButton = { TextButton(onClick = { music.app.deletePlaylist(id); back(null) }) { Text("Удалить") } },
-        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } })
+        confirmButton = { PressTextButton(onClick = { music.app.deletePlaylist(id); back(null) }) { Text("Удалить") } },
+        dismissButton = { PressTextButton(onClick = { deleting = false }) { Text("Отмена") } })
     val songs = remember(mix) { mix.songs.distinctBy { it.id } }
     val list = rememberLazyListState()
     val order = if (id != null) rememberOrder(list, detail.kind.name, songs, id, music.app) else null
@@ -201,7 +203,7 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
         }
         if (detail.kind == CollectionKind.Lists) item {
             PlaylistControls(music.app, mix.title, "playlist:$id", tracks) {
-                if (order?.editing == true) TextButton(onClick = { order.editing = false }) { Text("Готово") }
+                if (order?.editing == true) PressTextButton(onClick = { order.editing = false }) { Text("Готово") }
                 else if (id != null) {
                     PlaylistHeart(music, mix)
                     PlaylistMenu({ editing = true }, { deleting = true })

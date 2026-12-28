@@ -105,7 +105,13 @@ private fun MainOptions(a: Appearance, change: Change, open: (Section) -> Unit) 
     SettingsGroup("Воспроизведение",
         Setting(Icons.Rounded.PlayCircle, "Автовоспроизведение", "Переходить к следующему треку в очереди", a.autoplay) {
             change(a.copy(autoplay = !a.autoplay))
+        },
+        Setting(Icons.Rounded.GraphicEq, "Нормализация громкости", "Целевой уровень −14 LUFS", a.normalize) {
+            change(a.copy(normalize = !a.normalize))
         })
+    Choices("Кроссфейд", fadeOptions.map { if (it == 0) "Выкл" else "$it с" }, fadeOptions.indexOf(a.crossfade)) {
+        change(a.copy(crossfade = fadeOptions[it]))
+    }
     CacheOptions()
     val network by (LocalContext.current.applicationContext as McrateApplication).routes.state.collectAsState()
     SettingsGroup("Mcrate",

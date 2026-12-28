@@ -11,6 +11,16 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 
+private const val DOWNLOAD_LIMIT = 4
+
+// Работники берут следующую запись на главном потоке, не ожидая окончания всей четвёрки.
+internal suspend fun <T> downloadPool(items: List<T>, running: () -> Boolean, take: suspend (T) -> Unit) = coroutineScope {
+    val queue = items.iterator()
+    repeat(minOf(items.size, DOWNLOAD_LIMIT)) {
+        launch { while (running() && queue.hasNext()) take(queue.next()) }
+    }
+}
+
 internal data class DownloadBatch(val key: String, val total: Int, val done: Int = 0, val stopping: Boolean = false)
 
 /// Постоянные копии отделены от вытесняемого кэша Media3. Имя не зависит от заголовка и ссылки.
@@ -24,7 +34,7 @@ internal class OfflineTracks(
     private val folder = File(app.filesDir, "offline")
     private val jobs = MutableStateFlow<Set<String>>(emptySet())
     val busy = jobs.asStateFlow()
-    private val io = Dispatchers.IO.limitedParallelism(2)
+    private val io = Dispatchers.IO.limitedParallelism(DOWNLOAD_LIMIT)
     private fun target(id: String) = File(folder, UUID.nameUUIDFromBytes(id.toByteArray()).toString())
     private val present = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val scanned = scope.async(io) { folder.listFiles()?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") }
@@ -36,12 +46,12 @@ internal class OfflineTracks(
     private val cache = PlaybackCache(app)
     private val current = MutableStateFlow<DownloadBatch?>(null)
     val batch = current.asStateFlow()
-    private var transfer: OfflineDownload? = null
+    private val transfers = mutableSetOf<OfflineDownload>()
 
     fun cancelBatch() {
         val state = current.value ?: return
         current.value = state.copy(stopping = true)
-        transfer?.cancel()
+        transfers.forEach { it.cancel() }
     }
 
     fun saveAll(key: String, songs: List<Song>) {
@@ -53,13 +63,12 @@ internal class OfflineTracks(
             var saved = 0
             var failed = 0
             try {
-                for ((i, song) in pending.withIndex()) {
-                    if (current.value?.stopping != false) break
+                downloadPool(pending, { current.value?.stopping == false }) { song ->
                     if (song.id !in busy.value && existing(song.id) == null) {
                         val error = saveOne(song, grouped = true)
                         if (error == null) saved++ else if (current.value?.stopping == false) failed++
                     }
-                    current.value = current.value?.copy(done = i + 1)
+                    current.value = current.value?.let { it.copy(done = it.done + 1) }
                 }
                 val prefix = if (current.value?.stopping == true) "Остановлено. " else ""
                 app.report("${prefix}Скачано: $saved · Ошибок: $failed")
@@ -75,7 +84,7 @@ internal class OfflineTracks(
     private suspend fun saveOne(song: Song, grouped: Boolean): String? {
         jobs.value += song.id
         val job = OfflineDownload()
-        if (grouped) transfer = job
+        if (grouped) transfers.add(job)
         return try {
             withContext(io) { write(song, job, grouped) }
             index(song, true)
@@ -84,7 +93,7 @@ internal class OfflineTracks(
         catch (_: IOException) { "Не удалось сохранить файл. Проверьте свободное место." }
         catch (_: SecurityException) { "Нет доступа к исходному файлу" }
         finally {
-            if (grouped) transfer = null
+            if (grouped) transfers.remove(job)
             job.close()
             jobs.value -= song.id
         }

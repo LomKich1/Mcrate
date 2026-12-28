@@ -34,9 +34,9 @@ internal fun SharePlaylist(app: McrateApplication, title: String, songs: List<So
             finally { busy = false }
         }
     }
-    if (compact) IconButton(onClick = share, enabled = !busy) {
+    if (compact) PressIconButton(onClick = share, enabled = !busy) {
         if (busy) LoadingMark() else Icon(Icons.Rounded.Share, "Поделиться")
-    } else if (busy) LoadingRow() else FilledTonalButton(modifier = Modifier.padding(horizontal = Metrics.gutter), onClick = share) {
+    } else if (busy) LoadingRow() else PressTonalButton(modifier = Modifier.padding(horizontal = Metrics.gutter), onClick = share) {
         Icon(Icons.Rounded.Share, null)
         Spacer(Modifier.width(Metrics.inset))
         Text("Поделиться")
@@ -72,16 +72,22 @@ internal fun PlaylistPreview(app: McrateApplication, receiver: PlaylistReceiver)
                 }
                 if (missing > 0) {
                     Text("Без ссылки: $missing. Сначала ищем на устройстве. Куда отправить названия и исполнителей остальных?")
-                    FilterChip(target == null, { target = null }, label = { Text("Только на устройстве") })
+                    MaterialPress { pressed, input ->
+                        FilterChip(target == null, { target = null }, modifier = pressed, interactionSource = input,
+                            label = { Text("Только на устройстве") })
+                    }
                     services.forEach { source ->
-                        FilterChip(target == source, { target = source }, label = { Text(sourceName(source)) })
+                        MaterialPress { pressed, input ->
+                            FilterChip(target == source, { target = source }, modifier = pressed, interactionSource = input,
+                                label = { Text(sourceName(source)) })
+                        }
                     }
                 }
             }
         }
     }, confirmButton = {
-        if (!receiver.loading) Button({ receiver.confirm(name, target) }, enabled = name.isNotBlank()) { Text("Создать") }
+        if (!receiver.loading) PressButton({ receiver.confirm(name, target) }, enabled = name.isNotBlank()) { Text("Создать") }
     }, dismissButton = {
-        if (!receiver.saving) TextButton(receiver::cancel) { Text("Отмена") }
+        if (!receiver.saving) PressTextButton(receiver::cancel) { Text("Отмена") }
     })
 }

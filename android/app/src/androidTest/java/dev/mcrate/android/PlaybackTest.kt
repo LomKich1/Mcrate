@@ -31,12 +31,28 @@ class PlaybackTest {
     fun batchSkipsDuplicatesAndSurvivesCacheClear() {
         check(context.packageName == "dev.mcrate.android.smoke")
         val app = context.applicationContext as McrateApplication
-        val songs = listOf("batch-a", "batch-b").map { wave(context, it, 1).song() }
+        val songs = List(6) { wave(context, "batch-${java.util.UUID.randomUUID()}", 1).song() }
         runBlocking { app.offline.ready() }
         instrumentation.runOnMainSync { app.offline.saveAll("test", songs + songs) }
-        await { app.offline.batch.value == null && app.library.value.downloaded.count { it.id in songs.map(Song::id) } == 2 }
+        await { app.offline.batch.value == null && app.library.value.downloaded.count { it.id in songs.map(Song::id) } == songs.size }
         check(PlaybackCache(app).clear() != null)
         for (song in songs) check(app.offlineFile(song.id)?.length() == 32044L)
+    }
+
+    @Test
+    fun batchRefillsAndStopsWithoutStartingMore() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val started = mutableListOf<Int>()
+        var active = 0
+        var peak = 0
+        downloadPool((1..20).toList(), { started.size < 6 }) { item ->
+            started.add(item)
+            peak = maxOf(peak, ++active)
+            if (item == 6) gate.complete(Unit)
+            if (item == 1) kotlinx.coroutines.withTimeout(2000) { gate.await() } else kotlinx.coroutines.yield()
+            active--
+        }
+        check(peak == 4 && started == (1..6).toList() && active == 0)
     }
 
     @Test
@@ -61,7 +77,17 @@ class PlaybackTest {
                 await { player.isPlaying && player.mediaItemCount == selected.size && player.currentMediaItemIndex == start &&
                     player.currentMediaItem?.mediaId == tracks.first().id }
                 screen.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+                await { player.currentMediaItemIndex == start && player.volume in .1f.. .95f }
+                instrumentation.runOnMainSync { player.pause() }
+                await { !player.isPlaying }
+                SystemClock.sleep(1000)
+                instrumentation.runOnMainSync {
+                    check(player.currentMediaItemIndex == start && player.volume in .05f.. .95f)
+                    player.play()
+                }
                 await { player.isPlaying && player.currentMediaItemIndex == start + 1 }
+                // Вторая дека уже играла во время затухания первой, а не стартовала с нуля.
+                instrumentation.runOnMainSync { check(player.currentPosition >= 350L) { "Без перекрытия: ${player.currentPosition}" } }
                 runBlocking {
                     kotlinx.coroutines.withTimeout(3500) {
                         AudioLevels.levels.first { peaks -> peaks.size == 40 && peaks.any { it in .025f.. .04f } }

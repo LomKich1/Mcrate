@@ -19,7 +19,8 @@ internal class PlayerMotion(open: Boolean, private val travel: Float, private va
     val miniAlpha get() = 1f - playerSmooth(((progress - .06f) / .42f).coerceIn(0f, 1f))
     val sheetAlpha get() = playerSmooth((progress / .56f).coerceIn(0f, 1f))
     val contentAlpha get() = playerSmooth(((progress - .34f) / .38f).coerceIn(0f, 1f))
-    private val position = Animatable(if (open) 1f else 0f)
+    private val position = Animatable(if (open) 1f else 0f).apply { updateBounds(0f, 1f) }
+    private var releaseVelocity = 0f
     private var touch by mutableStateOf<Float?>(null)
     private var target by mutableStateOf(open)
     val progress get() = touch ?: position.value.coerceIn(0f, 1f)
@@ -37,6 +38,8 @@ internal class PlayerMotion(open: Boolean, private val travel: Float, private va
             target -> (1f - progress) * anchor < travel * .33f
             else -> progress * anchor >= travel * .33f
         }
+        // Жест измеряется в px/с вниз, а пружина — в долях полного хода вверх за секунду.
+        releaseVelocity = -velocity / anchor.coerceAtLeast(1f)
         target = next
         onOpen(next)
         // Отпускание запускает settle даже при возврате на исходную страницу.
@@ -49,10 +52,12 @@ internal class PlayerMotion(open: Boolean, private val travel: Float, private va
     suspend fun settle(open: Boolean, reduced: Boolean) {
         target = open
         val end = if (open) 1f else 0f
+        val velocity = releaseVelocity
+        releaseVelocity = 0f
         position.snapTo(progress)
         touch = null
-        if (reduced) position.snapTo(end)
-        else position.animateTo(end, spring(1f, 235f, .001f))
+        if (reduced || position.value == end) position.snapTo(end)
+        else position.animateTo(end, spring(1f, 235f, .001f), initialVelocity = velocity)
     }
 
     /// Когда длинный текст или страница уже у верхнего края, отдаём остаток жеста плееру.

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import uniffi.mcrate_ffi.PcmNormalizer
 import kotlin.math.abs
 
 /** Секунда звука разбита на равные интервалы по числу столбцов. */
@@ -45,13 +46,13 @@ internal object AudioLevels {
 /** После декодирования в формате PCM уже нет признаков DRM. Проверяем исходный формат
  * синхронно при смене выходного буфера, а не по запаздывающему событию интерфейса. */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class LevelRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+internal class LevelRenderersFactory(context: Context, private val normalize: () -> Boolean) : DefaultRenderersFactory(context) {
     override fun buildAudioRenderers(
         context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
         enableDecoderFallback: Boolean, audioSink: AudioSink, eventHandler: Handler,
         eventListener: AudioRendererEventListener, out: ArrayList<Renderer>,
     ) {
-        val sink = LevelSink(audioSink)
+        val sink = LevelSink(audioSink, normalize)
         out += object : MediaCodecAudioRenderer(
             context, getCodecAdapterFactory(), mediaCodecSelector, enableDecoderFallback,
             eventHandler, eventListener, sink,
@@ -66,7 +67,11 @@ internal class LevelRenderersFactory(context: Context) : DefaultRenderersFactory
 
 /** Всё состояние, кроме StateFlow, принадлежит потоку воспроизведения Media3. */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class LevelSink(delegate: AudioSink) : ForwardingAudioSink(delegate) {
+private class LevelSink(delegate: AudioSink, private val normalize: () -> Boolean) : ForwardingAudioSink(delegate) {
+    private var raw: Format? = null
+    private var meter: PcmNormalizer? = null
+    private var output = ByteBuffer.allocateDirect(0)
+    private var adjusted = false
     var unprotected = false
     private var pcm: PcmPeaks? = null
     private var retry = false
@@ -79,6 +84,8 @@ private class LevelSink(delegate: AudioSink) : ForwardingAudioSink(delegate) {
         pcm = if (unprotected && config.allowsLevels() && format.sampleMimeType == MimeTypes.AUDIO_RAW &&
             format.channelCount > 0 && format.sampleRate > 0
         ) PcmPeaks(format.pcmEncoding, format.channelCount, format.sampleRate) else null
+        clearMeter()
+        raw = format.takeIf { pcm != null && it.pcmEncoding == C.ENCODING_PCM_16BIT }
         retry = false
         AudioLevels.clear()
     }
@@ -94,12 +101,48 @@ private class LevelSink(delegate: AudioSink) : ForwardingAudioSink(delegate) {
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
-        // При неполной записи Media3 повторно передаёт тот же буфер. Читаем абсолютными
-        // индексами только один раз, не меняя позицию, порядок байтов и содержимое.
-        if (!retry && pcm != null && AudioLevels.observed) pcm?.read(buffer, presentationTimeUs)
-        val consumed = super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+        // При повторной записи отдаём тот же буфер, не измеряя его второй раз.
+        if (!retry) {
+            if (pcm != null && AudioLevels.observed) pcm?.read(buffer, presentationTimeUs)
+            adjusted = raw != null && unprotected && normalize() && buffer.hasRemaining()
+            if (adjusted) adjust(buffer, checkNotNull(raw)) else if (meter != null) clearMeter()
+        }
+        val consumed = super.handleBuffer(if (adjusted) output else buffer, presentationTimeUs, encodedAccessUnitCount)
+        if (adjusted) buffer.position(buffer.limit() - output.remaining())
         retry = !consumed
         return consumed
+    }
+
+    private fun adjust(buffer: ByteBuffer, format: Format) {
+        val processor = meter ?: PcmNormalizer(format.channelCount.toUShort(), format.sampleRate.toUInt()).also { meter = it }
+        val bytes = ByteArray(buffer.remaining())
+        buffer.duplicate().get(bytes)
+        if (output.capacity() < bytes.size) output = ByteBuffer.allocateDirect(bytes.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        output.clear()
+        output.put(processor.process(bytes))
+        output.flip()
+    }
+
+    private fun clearMeter() {
+        meter?.close()
+        meter = null
+    }
+
+    // При бесшовном переходе формат может не измениться, но замер относится только к одному треку.
+    override fun setOutputStreamOffsetUs(outputStreamOffsetUs: Long) {
+        clearMeter()
+        super.setOutputStreamOffsetUs(outputStreamOffsetUs)
+    }
+
+    override fun release() {
+        clearMeter()
+        super.release()
+    }
+
+    override fun reset() {
+        clearMeter()
+        raw = null
+        super.reset()
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
@@ -135,6 +178,7 @@ private class LevelSink(delegate: AudioSink) : ForwardingAudioSink(delegate) {
 
     override fun flush() {
         super.flush()
+        clearMeter()
         retry = false
         pcm?.clear()
         AudioLevels.clear()

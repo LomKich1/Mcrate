@@ -33,6 +33,8 @@ internal data class Appearance(
     val brightness: Float = 0f,
     val photoBlur: Float = 0f,
     val autoplay: Boolean = true,
+    val crossfade: Int = 3,
+    val normalize: Boolean = true,
 ) {
     operator fun get(key: Optic) = optics[key] ?: key.initial
     fun resetMaterial() = copy(quiet = false, optics = emptyMap())
@@ -41,6 +43,9 @@ internal data class Appearance(
 internal val LocalAppearance = compositionLocalOf { Appearance() }
 internal val LocalReduceMotion = compositionLocalOf { false }
 internal val LocalGlass = compositionLocalOf { false }
+internal const val CROSSFADE = "crossfadeSeconds"
+internal const val NORMALIZE = "normalizeVolume"
+internal val fadeOptions = listOf(0, 1, 3, 5, 10)
 internal const val AUTO_PLAY = "autoPlayQueue"
 internal fun Context.preferences(): SharedPreferences = getSharedPreferences("appearance", Context.MODE_PRIVATE)
 
@@ -56,6 +61,7 @@ internal fun SharedPreferences.appearance() = Appearance(
     optics = Optic.entries.associateWith { getFloat(it.name, it.initial).coerceIn(it.range) },
     photo = getString("photo", null), brightness = getFloat("brightness", 0f).coerceIn(-.5f, .5f),
     photoBlur = getFloat("photoBlur", 0f).coerceIn(0f, 20f), autoplay = getBoolean(AUTO_PLAY, true),
+    crossfade = getInt(CROSSFADE, 3).takeIf { it in fadeOptions } ?: 3, normalize = getBoolean(NORMALIZE, true),
 )
 
 internal fun SharedPreferences.save(value: Appearance) = with(value) {
@@ -63,6 +69,7 @@ internal fun SharedPreferences.save(value: Appearance) = with(value) {
         .putBoolean("animations", animations).putBoolean("coverMorph", coverMorph).putBoolean("wave", wave)
         .putBoolean("quiet", quiet).putString("quality", quality.name).putString("photo", photo)
         .putFloat("brightness", brightness).putFloat("photoBlur", photoBlur).putBoolean(AUTO_PLAY, autoplay)
+        .putInt(CROSSFADE, crossfade).putBoolean(NORMALIZE, normalize)
     for (key in Optic.entries) editor.putFloat(key.name, value[key])
     editor.apply()
 }

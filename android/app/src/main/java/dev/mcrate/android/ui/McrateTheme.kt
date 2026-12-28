@@ -121,7 +121,7 @@ private const val FlickVelocity = 800f
 /// Сохраняем только открытый раздел: после поворота не повторяем анимацию входа.
 @Composable
 internal fun <T : Any> SettingsPush(
-    parallax: Boolean = true, backEnabled: Boolean = true,
+    parallax: Boolean = true, backEnabled: Boolean = true, transition: SettingsMotion? = null,
     underlay: @Composable (open: (T) -> Unit) -> Unit,
     screen: @Composable (T, close: () -> Unit) -> Unit,
 ) {
@@ -130,7 +130,7 @@ internal fun <T : Any> SettingsPush(
         else remember { mutableStateOf<T?>(null) }
     var visible by remember { mutableStateOf(destination) }
     val reduced = LocalReduceMotion.current
-    val motion = remember { SettingsMotion(visible != null) }
+    val motion = transition ?: remember { SettingsMotion(visible != null) }
     val open = destination != null
     val close = { destination = null }
     LaunchedEffect(open, reduced, motion.dragging) {
@@ -172,7 +172,7 @@ internal fun <T : Any> SettingsPush(
 }
 
 /// Одно положение управляет обоими слоями, поэтому при отмене жеста затемнение не скачет.
-private class SettingsMotion(restored: Boolean) {
+internal class SettingsMotion(restored: Boolean) {
     private val progress = Animatable(if (restored) 1f else 0f)
     private var drag by mutableFloatStateOf(0f)
     var dragging by mutableStateOf(false)

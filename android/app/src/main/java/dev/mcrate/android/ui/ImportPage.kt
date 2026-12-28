@@ -58,7 +58,7 @@ private fun ImportForm(session: ImportSession, source: ImportSource, linkMode: B
             else -> "Выгрузка ${source.title} · CSV"
         }) }
         if (!linkMode) source.exportUrl()?.let { url -> item {
-            TextButton(onClick = { context.launchExport(url) }) { Text("Открыть ${source.hint.substringBefore(" · ")}") }
+            PressTextButton(onClick = { context.launchExport(url) }) { Text("Открыть ${source.hint.substringBefore(" · ")}") }
         } }
         if (linkMode || input.file != null) item {
             if (linkMode) {
@@ -74,7 +74,7 @@ private fun ImportForm(session: ImportSession, source: ImportSource, linkMode: B
             }
         }
         if (!linkMode) item {
-            FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+            PressTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.UploadFile, null)
                 Spacer(Modifier.width(Metrics.inset))
                 Text(if (input.file == null) "Выбрать файл со списком" else "Выбрать другой файл")
@@ -86,7 +86,7 @@ private fun ImportForm(session: ImportSession, source: ImportSource, linkMode: B
         }
         item {
             session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = {
+            PressButton(onClick = {
                 if (direct) session.loadPublic(checkNotNull(source.service))
                 else if (input.file != null) session.start(null)
                 else if (importSource(input.link) != source.service) session.error = "Нужна полная ссылка на трек или плейлист ${source.title}."
@@ -119,7 +119,9 @@ private fun TargetOptions(session: ImportSession) {
 private fun ImportProgress(progress: TransferProgress, cancel: () -> Unit) {
     LoadingRow()
     if (progress.total != 0u) Text("Обработано: ${progress.done} из ${progress.total} · найдено: ${progress.found}")
-    OutlinedButton(onClick = cancel) { Text("Отменить поиск") }
+    MaterialPress { pressed, source ->
+        OutlinedButton(onClick = cancel, modifier = pressed, interactionSource = source) { Text("Отменить поиск") }
+    }
 }
 
 @Composable
@@ -142,18 +144,18 @@ internal fun ImportReview(session: ImportSession, result: TransferReport, lists:
         item {
             SectionTitle("Найдено: ${matches.size}")
             ImportSummary(result)
-            TextButton(onClick = { session.report = null; session.error = null }, enabled = !session.saving) { Text("Изменить поиск") }
+            PressTextButton(onClick = { session.report = null; session.error = null }, enabled = !session.saving) { Text("Изменить поиск") }
         }
         if (matches.isNotEmpty()) {
             item { ImportDestination(lists, id, { id = it }, name) { name = it.take(NAME_LIMIT) } }
             item {
                 session.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(onClick = { session.save(id, name, chosen.keys.toSet(), close) }, modifier = Modifier.fillMaxWidth(),
+                PressButton(onClick = { session.save(id, name, chosen.keys.toSet(), close) }, modifier = Modifier.fillMaxWidth(),
                     enabled = !session.saving && chosen.isNotEmpty() && (id != null || name.isNotBlank())) {
                     Text("Добавить в плейлист · ${chosen.size}")
                 }
                 if (session.saving) LoadingRow()
-                TextButton(onClick = {
+                PressTextButton(onClick = {
                     if (chosen.size == matches.size) chosen.clear() else matches.indices.forEach { chosen[it] = Unit }
                 }) { Text(if (chosen.size == matches.size) "Снять выделение" else "Выбрать все") }
             }
@@ -181,13 +183,13 @@ private fun ImportSummary(result: TransferReport) {
 private fun ImportDestination(lists: List<Mix>, id: ULong?, change: (ULong?) -> Unit, name: String, rename: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     if (lists.isNotEmpty()) Box {
-        FilledTonalButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
+        PressTonalButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
             Text(lists.firstOrNull { it.id == id }?.title ?: "Новый плейлист", maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Rounded.ArrowDropDown, null)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Новый плейлист") }, onClick = { change(null); menu = false })
-            lists.forEach { list -> DropdownMenuItem(text = { Text(list.title) }, onClick = { change(list.id); menu = false }) }
+            PressMenuItem("Новый плейлист") { change(null); menu = false }
+            lists.forEach { list -> PressMenuItem(list.title) { change(list.id); menu = false } }
         }
     }
     if (id == null) OutlinedTextField(name, rename, Modifier.fillMaxWidth().testTag("importName"),
@@ -196,14 +198,16 @@ private fun ImportDestination(lists: List<Mix>, id: ULong?, change: (ULong?) -> 
 
 @Composable
 private fun MatchCard(row: TransferMatch, selected: Boolean, toggle: () -> Unit) {
-    Card(onClick = toggle, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(Metrics.gap), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-            Checkbox(selected, onCheckedChange = null)
-            Column(Modifier.weight(1f)) {
-                Text(if (row.confident) row.original else "? ${row.original}", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                SongLabel(row.song.title, row.song.artist, Modifier.fillMaxWidth())
+    MaterialPress(Modifier.fillMaxWidth()) { pressed, source ->
+        Card(onClick = toggle, modifier = pressed, interactionSource = source) {
+            Row(Modifier.padding(Metrics.gap), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+                Checkbox(selected, onCheckedChange = null)
+                Column(Modifier.weight(1f)) {
+                    Text(if (row.confident) row.original else "? ${row.original}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    SongLabel(row.song.title, row.song.artist, Modifier.fillMaxWidth())
+                }
             }
         }
     }

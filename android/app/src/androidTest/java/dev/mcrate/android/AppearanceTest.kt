@@ -73,7 +73,22 @@ class AppearanceTest {
         try {
             runOnUiThread { activity.setContent { LibraryScreen(player, false) {} } }
             onNodeWithTag("homeFeed").performScrollToKey("drops")
-            onNodeWithText("Дневной дроп").performClick()
+            val mini = onNodeWithTag("miniPlayer")
+            val before = mini.fetchSemanticsNode()
+            val y = before.boundsInRoot.top
+            mainClock.autoAdvance = false
+            try {
+                onNodeWithText("Дневной дроп").performClick()
+                mainClock.advanceTimeBy(96)
+                val mid = mini.assertIsDisplayed().fetchSemanticsNode()
+                check(mid.id == before.id)
+                val top = mid.boundsInRoot.top
+                mainClock.advanceTimeBy(400)
+                val after = mini.assertIsDisplayed().fetchSemanticsNode()
+                check(after.id == before.id && y < top && top < after.boundsInRoot.top) {
+                    "Положение мини-плеера: $y → $top → ${after.boundsInRoot.top}"
+                }
+            } finally { mainClock.autoAdvance = true }
             verify("Дневной дроп")
             onNodeWithContentDescription("Коллекция").performClick()
             onNodeWithText("Альбомы").assertDoesNotExist()

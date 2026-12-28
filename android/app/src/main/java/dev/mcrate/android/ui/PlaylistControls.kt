@@ -18,11 +18,13 @@ internal fun PlaylistActions(import: () -> Unit, create: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         for ((label, icon, action) in listOf(Triple("Импорт", Icons.Rounded.FileDownload, import),
             Triple("Создать новый", Icons.Rounded.Add, create))) {
-            FilledTonalButton(onClick = action, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
-                shape = RoundedCornerShape(15.dp), contentPadding = PaddingValues(6.dp)) {
-                Icon(icon, null)
-                Spacer(Modifier.width(6.dp))
-                Text(label)
+            MaterialPress(Modifier.weight(1f).heightIn(min = 52.dp)) { pressed, source ->
+                FilledTonalButton(onClick = action, modifier = pressed, interactionSource = source,
+                    shape = RoundedCornerShape(15.dp), contentPadding = PaddingValues(6.dp)) {
+                    Icon(icon, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(label)
+                }
             }
         }
     }
@@ -55,27 +57,32 @@ internal fun ImportSources(padding: PaddingValues, open: (Destination) -> Unit) 
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(listOf(ImportSource.File, ImportSource.Mcrate) + ImportSource.entries.filter { it != ImportSource.File && it != ImportSource.Mcrate }) { source ->
-            Surface(onClick = {
-                if (source == ImportSource.Mcrate) pick() else {
-                    open(source)
-                    source.exportUrl()?.let { context.launchExport(it) }
-                }
-            },
-                color = source.color, contentColor = Color.White, shape = RoundedCornerShape(20.dp)) {
-                Column(Modifier.heightIn(min = 126.dp).padding(14.dp), verticalArrangement = Arrangement.Center) {
-                    val icon = when (source) {
-                        ImportSource.Mcrate -> Icons.Rounded.LibraryMusic
-                        ImportSource.File -> Icons.Rounded.Description
-                        ImportSource.Spotify -> Icons.Rounded.GraphicEq
-                        else -> Icons.Rounded.Link
+            MaterialPress { pressed, input ->
+                Surface(modifier = pressed, interactionSource = input, onClick = {
+                    if (source == ImportSource.Mcrate) pick() else {
+                        open(source)
+                        source.exportUrl()?.let { context.launchExport(it) }
                     }
-                    Icon(icon, null)
-                    Spacer(Modifier.height(12.dp))
-                    Text(source.title, style = MaterialTheme.typography.titleMedium)
-                    Text(source.hint, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = .9f))
-                    if (source.service != null && source != ImportSource.Vk) {
-                        TextButton(onClick = { open(LinkImport(source)) }, contentPadding = PaddingValues(0.dp)) {
-                            Text("По ссылке", color = Color.White)
+                },
+                    color = source.color, contentColor = Color.White, shape = RoundedCornerShape(20.dp)) {
+                    Column(Modifier.heightIn(min = 126.dp).padding(14.dp), verticalArrangement = Arrangement.Center) {
+                        val icon = when (source) {
+                            ImportSource.Mcrate -> Icons.Rounded.LibraryMusic
+                            ImportSource.File -> Icons.Rounded.Description
+                            ImportSource.Spotify -> Icons.Rounded.GraphicEq
+                            else -> Icons.Rounded.Link
+                        }
+                        Icon(icon, null)
+                        Spacer(Modifier.height(12.dp))
+                        Text(source.title, style = MaterialTheme.typography.titleMedium)
+                        Text(source.hint, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = .9f))
+                        if (source.service != null && source != ImportSource.Vk) {
+                            MaterialPress { link, linkInput ->
+                                TextButton(onClick = { open(LinkImport(source)) }, modifier = link, interactionSource = linkInput,
+                                    contentPadding = PaddingValues(0.dp)) {
+                                    Text("По ссылке", color = Color.White)
+                                }
+                            }
                         }
                     }
                 }
@@ -92,7 +99,7 @@ internal fun PlaylistControls(app: McrateApplication, title: String, key: String
         val active = batch?.takeIf { it.key == key }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (songs.isNotEmpty()) {
-                IconButton(onClick = { if (active != null) app.offline.cancelBatch() else app.offline.saveAll(key, songs) },
+                PressIconButton(onClick = { if (active != null) app.offline.cancelBatch() else app.offline.saveAll(key, songs) },
                     enabled = batch == null || active?.stopping == false) {
                     if (active == null) Icon(Icons.Rounded.DownloadForOffline, "Скачать все")
                     else Box(contentAlignment = Alignment.Center) {
@@ -106,9 +113,11 @@ internal fun PlaylistControls(app: McrateApplication, title: String, key: String
             extra()
             Spacer(Modifier.weight(1f))
             if (songs.isNotEmpty()) {
-                IconButton(onClick = { app.playList(songs.shuffled(), 0) }) { Icon(Icons.Rounded.Shuffle, "Перемешать") }
-                FilledIconButton(onClick = { app.playList(songs, 0) }, modifier = Modifier.size(54.dp)) {
-                    Icon(Icons.Rounded.PlayArrow, "Слушать", Modifier.size(32.dp))
+                PressIconButton(onClick = { app.playList(songs.shuffled(), 0) }) { Icon(Icons.Rounded.Shuffle, "Перемешать") }
+                MaterialPress(Modifier.size(54.dp)) { pressed, source ->
+                    FilledIconButton(onClick = { app.playList(songs, 0) }, modifier = pressed, interactionSource = source) {
+                        Icon(Icons.Rounded.PlayArrow, "Слушать", Modifier.size(32.dp))
+                    }
                 }
             }
         }
@@ -124,17 +133,17 @@ internal fun PlaylistControls(app: McrateApplication, title: String, key: String
 internal fun PlaylistHeart(music: Music, mix: Mix) {
     val favorite = mix.id in music.library.favoritePlaylists
     var show by remember { mutableStateOf(false) }
-    IconButton(onClick = { show = true }) {
+    PressIconButton(onClick = { show = true }) {
         Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Плейлист в Любимых",
             tint = if (favorite) MaterialTheme.colorScheme.primary else LocalContentColor.current)
     }
     if (show) AlertDialog(onDismissRequest = { show = false }, title = { Text("В «Любимые»") }, text = {
         Column {
-            TextButton(onClick = { show = false; music.app.likeTracks(mix.songs) }, enabled = mix.songs.isNotEmpty()) {
+            PressTextButton(onClick = { show = false; music.app.likeTracks(mix.songs) }, enabled = mix.songs.isNotEmpty()) {
                 Icon(Icons.Rounded.MusicNote, null)
                 Text("Добавить все треки отдельно")
             }
-            TextButton(onClick = { show = false; music.app.favoritePlaylist(mix) }) {
+            PressTextButton(onClick = { show = false; music.app.favoritePlaylist(mix) }) {
                 Icon(Icons.Rounded.LibraryMusic, null)
                 Text(when {
                     favorite -> "Убрать карточку плейлиста"
@@ -143,17 +152,17 @@ internal fun PlaylistHeart(music: Music, mix: Mix) {
                 })
             }
         }
-    }, confirmButton = { TextButton(onClick = { show = false }) { Text("Отмена") } })
+    }, confirmButton = { PressTextButton(onClick = { show = false }) { Text("Отмена") } })
 }
 
 @Composable
 internal fun PlaylistMenu(rename: () -> Unit, delete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Меню плейлиста") }
+        PressIconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Меню плейлиста") }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Переименовать") }, onClick = { menu = false; rename() })
-            DropdownMenuItem(text = { Text("Удалить") }, onClick = { menu = false; delete() })
+            PressMenuItem("Переименовать") { menu = false; rename() }
+            PressMenuItem("Удалить") { menu = false; delete() }
         }
     }
 }

@@ -6,19 +6,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use mcrate_core::ProviderKind;
+pub use mcrate_core::loudness::DEFAULT_TARGET_LUFS;
+use mcrate_core::loudness::{Loudness, gain_for};
 
-use crate::loudness::Loudness;
-
-/// Целевая громкость по умолчанию: как у большинства стриминговых сервисов.
-pub const DEFAULT_TARGET_LUFS: f32 = -14.0;
 /// Допустимые границы целевой громкости, LUFS.
 const TARGET_RANGE: (f32, f32) = (-30.0, -6.0);
-/// Усиливать можно не больше чем в 4 раза (+12 дБ).
-const MAX_GAIN: f32 = 4.0;
 /// Самый длинный кроссфейд, секунд (в интерфейсе максимум 10; запас на будущее).
 pub const MAX_CROSSFADE_SECS: u8 = 12;
-/// Ослаблять можно не больше чем в 20 раз (-26 дБ): защита от странных замеров.
-const MIN_GAIN: f32 = 0.05;
 /// Как быстро усиление меняется на ходу, дБ в секунду. 6 дБ/с = плавный «подъезд», а не скачок.
 const RAMP_DB_PER_SEC: f32 = 6.0;
 /// Сколько треков помним в кэше замеров. При переполнении кэш просто очищается.
@@ -63,26 +57,6 @@ impl PlaybackSettings {
             if self.target_lufs.is_finite() { self.target_lufs.clamp(TARGET_RANGE.0, TARGET_RANGE.1) } else { DEFAULT_TARGET_LUFS };
         self
     }
-}
-
-/// Во сколько раз надо изменить громкость трека, чтобы он зазвучал на `target_lufs`.
-///
-/// Ослабляем всегда, когда трек громче цели. Усиливаем, только пока хватает запаса до
-/// 0 дБFS по пику: иначе тихий трек с резкими пиками начал бы хрипеть. Громкость трека,
-/// у которой нет конечного значения, не меняем.
-pub fn gain_for(loudness: Loudness, target_lufs: f32) -> f32 {
-    if !loudness.lufs.is_finite() {
-        return 1.0;
-    }
-    let wanted = 10f32.powf((target_lufs - loudness.lufs) / 20.0);
-    let gain = if wanted > 1.0 {
-        // Запас по пику; если пик выше единицы (декодер выдал «перегруз»), усиливать нельзя совсем
-        let headroom = if loudness.peak > 0.0 { (1.0 / loudness.peak).max(1.0) } else { MAX_GAIN };
-        wanted.min(headroom).min(MAX_GAIN)
-    } else {
-        wanted
-    };
-    gain.max(MIN_GAIN)
 }
 
 /// Какой трек: сервис и его id (так же трек опознаёт остальной проект).
@@ -222,41 +196,12 @@ mod tests {
         assert_close(n.gain_for_key(&key("next")), 1.0); // замера ещё нет
         n.record(key("next"), Some(loud(-8.0, 1.0)));
         assert!(!n.wants_measure(&key("next")));
-        assert_close(n.gain_for_key(&key("next")), 0.501); // как в тесте ниже: -8 LUFS при цели -14
+        assert_close(n.gain_for_key(&key("next")), 0.501); // -8 LUFS при цели -14
         assert_close(n.gain(), 1.0); // текущий трек замер соседа не задел
         // Нормализацию выключили: мерить не нужно, усиление 1.0
         n.set_settings(PlaybackSettings::default());
         assert!(!n.wants_measure(&key("other")));
         assert_close(n.gain_for_key(&key("next")), 1.0);
-    }
-
-    #[test]
-    fn loud_track_is_attenuated_to_target() {
-        // -8 LUFS при цели -14: надо тише на 6 дБ, то есть примерно вдвое
-        assert_close(gain_for(loud(-8.0, 1.0), -14.0), 0.501);
-    }
-
-    #[test]
-    fn quiet_track_is_boosted_only_within_peak_headroom() {
-        // -20 LUFS при цели -14: хотелось бы +6 дБ (x2). Пик 0,4 даёт запас x2,5: усиливаем полностью
-        assert_close(gain_for(loud(-20.0, 0.4), -14.0), 1.995);
-        // Пик 0,8 даёт запас только x1,25: выше нельзя, иначе искажения
-        assert_close(gain_for(loud(-20.0, 0.8), -14.0), 1.25);
-        // Пик 1,0: усиливать нельзя совсем
-        assert_close(gain_for(loud(-20.0, 1.0), -14.0), 1.0);
-    }
-
-    #[test]
-    fn overshooting_peak_never_attenuates_a_track_that_is_already_on_target() {
-        assert_close(gain_for(loud(-14.0, 1.3), -14.0), 1.0);
-    }
-
-    #[test]
-    fn gain_is_limited_both_ways() {
-        assert_close(gain_for(loud(-60.0, 0.01), -14.0), MAX_GAIN); // хотелось бы x200
-        assert_close(gain_for(loud(30.0, 1.0), -14.0), MIN_GAIN); // абсурдно громкий замер
-        assert_close(gain_for(loud(f32::NEG_INFINITY, 0.5), -14.0), 1.0);
-        assert_close(gain_for(loud(f32::NAN, 0.5), -14.0), 1.0);
     }
 
     #[test]

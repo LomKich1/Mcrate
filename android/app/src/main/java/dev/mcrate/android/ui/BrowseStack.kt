@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
+import dev.mcrate.glass.LiveBackdrop
 
 internal sealed interface Destination {
     val title: String
@@ -26,33 +27,51 @@ internal class BrowseNavigator {
     private val levels = mutableStateListOf<State<(Destination) -> Unit>>()
 
     @Composable
-    fun Register(open: (Destination) -> Unit): Boolean {
+    fun Register(open: (Destination) -> Unit) {
         val latest = rememberUpdatedState(open)
         DisposableEffect(this) {
             levels.add(latest)
             onDispose { levels.remove(latest) }
         }
-        return levels.lastOrNull() === latest
     }
 
     fun artist(song: Song) { levels.lastOrNull()?.value?.invoke(ArtistPage(song)) }
 }
 
-/// Каждый уровень оставляет на месте свою страницу и её позицию прокрутки.
+/// Стекло дока читает уже собранные страницы, но не сам док. Шапки остаются в своих подложках.
 @Composable
 internal fun BrowseStack(
     music: Music, add: () -> Unit, settings: () -> Unit, pager: PagerState, bottom: Dp,
-    backEnabled: Boolean, navigator: BrowseNavigator, route: Destination? = null, back: (() -> Unit)? = null,
-    dock: @Composable BoxScope.(Boolean) -> Unit,
+    backEnabled: Boolean, navigator: BrowseNavigator,
+    dock: @Composable BoxScope.(navVisibility: Float) -> Unit,
+    root: @Composable (PageActions, PaddingValues) -> Unit,
+) {
+    val glass = liveGlass()
+    val transition = remember(glass) { SettingsMotion(false) }
+    val pages: @Composable () -> Unit = {
+        BrowseLevel(music, add, settings, pager, bottom, backEnabled, navigator, transition, root = root)
+    }
+    val overlay: @Composable BoxScope.() -> Unit = { dock(1f - transition.shown) }
+    if (android.os.Build.VERSION.SDK_INT >= 33 && glass) {
+        LiveBackdrop(glassMaterial(playerRadius).blur, LocalAppearance.current.quality, content = pages, overlay = overlay)
+    } else Box(Modifier.fillMaxSize()) { pages(); overlay() }
+}
+
+/// Только первый переход с вкладок сдвигает док. Вложенные страницы сохраняют свою прокрутку.
+@Composable
+private fun BrowseLevel(
+    music: Music, add: () -> Unit, settings: () -> Unit, pager: PagerState, bottom: Dp,
+    backEnabled: Boolean, navigator: BrowseNavigator, transition: SettingsMotion? = null,
+    route: Destination? = null, back: (() -> Unit)? = null,
     root: @Composable (PageActions, PaddingValues) -> Unit,
 ) {
     val focus = LocalFocusManager.current
-    SettingsPush<Destination>(parallax = false, backEnabled = backEnabled, underlay = { push ->
+    SettingsPush<Destination>(parallax = false, backEnabled = backEnabled, transition = transition, underlay = { push ->
         val actions = PageActions(add, settings) { next ->
             focus.clearFocus()
             if (next != route && !(next is ArtistPage && route is ArtistPage && route.sameArtist(next))) push(next)
         }
-        val topPage = navigator.Register(actions.open)
+        navigator.Register(actions.open)
         val tab = Tab.entries[pager.currentPage]
         val brand = route == null && tab == Tab.Home
         val title = route?.title ?: if (brand) "Mcrate" else tab.title
@@ -92,7 +111,6 @@ internal fun BrowseStack(
                     PageHeader(title, actions, back)
                 }
             }
-            if (topPage) dock(route == null)
         }
-    }) { next, close -> BrowseStack(music, add, settings, pager, bottom, backEnabled, navigator, next, close, dock, root) }
+    }) { next, close -> BrowseLevel(music, add, settings, pager, bottom, backEnabled, navigator, route = next, back = close, root = root) }
 }

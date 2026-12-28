@@ -68,11 +68,11 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, receiver: PlaylistR
         Box(Modifier.fillMaxSize()) {
             BrowseStack(music, onAdd, openTheme, pager, if (keyboard) Metrics.gutter else dockClearance(connected),
                 backEnabled = !showPlayer, navigator = navigator,
-                dock = { root ->
+                dock = { navVisibility ->
                     if (connected && (motion.progress > 0f || showPlayer || motion.dragging)) {
                         PlayerOverlay(motion, music, player, navigator::artist) { expanded = false }
                     }
-                    if (dockVisible) Dock(pager, navigate, motion, root) {
+                    if (dockVisible) Dock(pager, navigate, motion, navVisibility) {
                         if (connected) MiniPlayer(motion, music, player) { expanded = true }
                     }
                 }) { actions, padding ->
@@ -162,18 +162,21 @@ private fun Browse(
 }
 
 @Composable
-private fun BoxScope.Dock(pager: PagerState, navigate: (Tab) -> Unit, motion: PlayerMotion, root: Boolean, player: @Composable () -> Unit) {
-    Column(
+private fun BoxScope.Dock(
+    pager: PagerState, navigate: (Tab) -> Unit, motion: PlayerMotion, navVisibility: Float, player: @Composable () -> Unit,
+) {
+    val lift = navHeight + Metrics.inset
+    Box(
         Modifier.align(Alignment.BottomCenter).safeDrawingPadding().widthIn(max = Metrics.playerWidth)
             .padding(horizontal = Metrics.gap).padding(bottom = Metrics.gap),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(Metrics.inset),
+        contentAlignment = Alignment.BottomCenter,
     ) {
-        player()
-        if (root) Box(Modifier.graphicsLayer {
+        // Реальное положение мини-плеера задаёт и точку сворачивания полного плеера.
+        Box(Modifier.padding(bottom = lift * navVisibility)) { player() }
+        if (navVisibility > 0f) Box(Modifier.graphicsLayer {
             val exit = playerSmooth((motion.progress / .55f).coerceIn(0f, 1f))
-            alpha = 1f - exit
-            translationY = size.height * exit
+            alpha = navVisibility * (1f - exit)
+            translationY = lift.toPx() * (1f - navVisibility) + size.height * exit
         }) { FloatingNav(pager, navigate) }
     }
 }
