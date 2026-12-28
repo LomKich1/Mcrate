@@ -12,7 +12,8 @@
 mod matching;
 mod parse;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use futures_util::stream::{self, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -138,7 +139,48 @@ fn entry_key(entry: &ImportEntry) -> (String, Vec<String>) {
     (title_core(&entry.title), entry.artist.as_deref().map(artist_names).unwrap_or_default())
 }
 
-/// Ищет записи в сервисе по одной. `cancel` проверяется перед каждой записью; `on_progress` вызывается после каждой.
+/// Число одновременных поисков в одном сетевом импорте.
+const IMPORT_PARALLELISM: usize = 10;
+
+type SearchResult = ProviderResult<Option<(Track, f32)>>;
+
+/// Завершившийся поиск освобождает место сразу. В отчёт ответы попадают в порядке файла,
+/// чтобы при повторах оставалось первое совпадение, а не самое быстрое.
+fn ordered_search<'a>(
+    service: &'a dyn ImportService,
+    entries: &'a [ImportEntry],
+    cancel: &'a AtomicBool,
+) -> impl futures_util::Stream<Item = Option<SearchResult>> + 'a {
+    let limit = if service.kind() == ProviderKind::Local { 1 } else { IMPORT_PARALLELISM };
+    let mut seen = HashSet::new();
+    let searches = stream::iter((0..entries.len()).map(move |index| {
+        let entry = &entries[index];
+        let unique = seen.insert(entry_key(entry));
+        async move {
+            let result = if unique && !cancel.load(Ordering::Relaxed) {
+                Some(service.find_track(entry).await)
+            } else {
+                None
+            };
+            (index, result)
+        }
+    }))
+    .buffer_unordered(limit);
+    stream::unfold((searches, BTreeMap::new(), 0), move |(mut pending, mut ready, index)| async move {
+        loop {
+            if let Some(result) = ready.remove(&index) {
+                return Some((result, (pending, ready, index + 1)));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (i, result) = pending.next().await?;
+            ready.insert(i, result);
+        }
+    })
+}
+
+/// При остановке оставшиеся запросы удаляются вместе с потоком, без фоновых задач.
 pub async fn run_import(
     service: &dyn ImportService,
     entries: &[ImportEntry],
@@ -146,18 +188,17 @@ pub async fn run_import(
     on_progress: &mut impl FnMut(ImportProgress),
 ) -> ImportReport {
     let mut report = ImportReport::default();
-    let mut seen_entries = HashSet::new();
+    let mut searches = std::pin::pin!(ordered_search(service, entries, cancel));
     let mut seen_tracks: HashSet<(ProviderKind, String)> = HashSet::new();
     let total = entries.len();
     let mut failures_in_row = 0;
     for (index, entry) in entries.iter().enumerate() {
+        let result = searches.next().await;
         if cancel.load(Ordering::Relaxed) {
             return stopped(report, entries, index, ImportStop::Cancelled);
         }
-        if !seen_entries.insert(entry_key(entry)) {
-            report.duplicates += 1;
-        } else {
-            match service.find_track(entry).await {
+        if let Some(result) = result.flatten() {
+            match result {
                 Ok(Some((track, score))) => {
                     failures_in_row = 0;
                     if seen_tracks.insert((track.provider, track.id.clone())) {
@@ -180,6 +221,8 @@ pub async fn run_import(
                     }
                 }
             }
+        } else {
+            report.duplicates += 1;
         }
         on_progress(ImportProgress { done: index + 1, total, found: report.matches.len() });
     }
@@ -359,6 +402,51 @@ mod tests {
         assert_eq!(report.not_found.len(), 1);
         assert_eq!(report.not_found[0].title, "Нет такой");
         assert!(report.stopped.is_none());
+    }
+
+    #[test]
+    fn ten_searches_refill_before_slowest_finishes_and_keep_order() {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Poll;
+
+        #[derive(Default)]
+        struct Probe {
+            active: AtomicUsize,
+            peak: AtomicUsize,
+            started: AtomicUsize,
+        }
+        #[async_trait]
+        impl ImportService for Probe {
+            fn kind(&self) -> ProviderKind {
+                ProviderKind::SoundCloud
+            }
+
+            async fn find_track(&self, entry: &ImportEntry) -> SearchResult {
+                let n = self.started.fetch_add(1, Ordering::Relaxed);
+                let active = self.active.fetch_add(1, Ordering::Relaxed) + 1;
+                self.peak.fetch_max(active, Ordering::Relaxed);
+                // Первый ответ задерживаем на несколько циклов, остальные готовы со второго опроса.
+                let mut waits = if n == 0 { 30 } else { 1 };
+                std::future::poll_fn(|cx| {
+                    if waits == 0 {
+                        return Poll::Ready(());
+                    }
+                    waits -= 1;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }).await;
+                if n == 0 {
+                    assert!(self.started.load(Ordering::Relaxed) > 10);
+                }
+                self.active.fetch_sub(1, Ordering::Relaxed);
+                Ok(Some((track(&entry.title, &entry.title, "X"), 1.0)))
+            }
+        }
+        let probe = Probe::default();
+        let entries: Vec<_> = (0..25).map(|i| entry(&format!("song{i}"), "X")).collect();
+        let (report, _) = run(&probe, &entries);
+        assert_eq!(probe.peak.load(Ordering::Relaxed), 10);
+        assert!(report.matches.iter().map(|m| &m.track.title).eq(entries.iter().map(|e| &e.title)));
     }
 
     #[test]

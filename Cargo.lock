@@ -2586,6 +2586,7 @@ name = "mcrate-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-util",
  "keyring",
  "thiserror 2.0.21",
 ]
