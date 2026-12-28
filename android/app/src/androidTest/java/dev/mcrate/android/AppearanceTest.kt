@@ -25,6 +25,29 @@ class AppearanceTest {
 
     private fun back() = compose.onNodeWithContentDescription("Назад").performClick()
 
+    @Test fun sheetFollowsMiniPlayer() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val player = runOnUiThread {
+            ExoPlayer.Builder(activity).build().apply { setMediaItem(MediaItem.fromUri("content://fixture/slide")) }
+        }
+        try {
+            runOnUiThread { activity.setContent { LibraryScreen(player, false) {} } }
+            val mini = onNodeWithTag("miniPlayer")
+            val start = mini.fetchSemanticsNode().boundsInRoot.top
+            mini.performTouchInput {
+                down(center)
+                repeat(8) { moveBy(androidx.compose.ui.geometry.Offset(0f, -start / 32f), 30) }
+            }
+            waitForIdle()
+            val top = mini.fetchSemanticsNode().boundsInRoot.top
+            val sheet = onNodeWithTag("fullPlayer").fetchSemanticsNode().boundsInRoot.top
+            check(top in start * .70f..start * .87f && kotlin.math.abs(top - sheet) < 3f) { "$start → $top / $sheet" }
+            mini.performTouchInput { up() }
+            onNodeWithTag("fullPlayer").assertIsDisplayed()
+        } finally { runOnUiThread { activity.setContent {}; player.release() } }
+        Unit
+    }
+
     /// Не запускаем воспроизведение и не меняем сохранённую очередь пользователя.
     @Test
     fun playerTakesSystemBackBeforeNestedPage() = with(compose) {

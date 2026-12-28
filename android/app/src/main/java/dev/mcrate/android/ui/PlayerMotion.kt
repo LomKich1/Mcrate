@@ -14,6 +14,11 @@ import androidx.compose.ui.unit.dp
 /// открывающимся экраном, пока не закончится затухание, и не растягивает содержимое.
 @Stable
 internal class PlayerMotion(open: Boolean, private val travel: Float, private val onOpen: (Boolean) -> Unit) {
+    var anchor by mutableFloatStateOf(travel)
+    val sheetTop get() = anchor * (1f - progress)
+    val miniAlpha get() = 1f - playerSmooth(((progress - .06f) / .42f).coerceIn(0f, 1f))
+    val sheetAlpha get() = playerSmooth((progress / .56f).coerceIn(0f, 1f))
+    val contentAlpha get() = playerSmooth(((progress - .34f) / .38f).coerceIn(0f, 1f))
     private val position = Animatable(if (open) 1f else 0f)
     private var touch by mutableStateOf<Float?>(null)
     private var target by mutableStateOf(open)
@@ -21,7 +26,7 @@ internal class PlayerMotion(open: Boolean, private val travel: Float, private va
     val dragging get() = touch != null
 
     fun pull(dy: Float) {
-        touch = (progress - dy / travel).coerceIn(0f, 1f)
+        touch = (progress - dy / anchor.coerceAtLeast(1f)).coerceIn(0f, 1f)
     }
 
     fun release(velocity: Float) {
@@ -29,8 +34,8 @@ internal class PlayerMotion(open: Boolean, private val travel: Float, private va
         val next = when {
             velocity < -travel * 2 -> true
             velocity > travel * 2 -> false
-            target -> progress > .67f
-            else -> progress >= .33f
+            target -> (1f - progress) * anchor < travel * .33f
+            else -> progress * anchor >= travel * .33f
         }
         target = next
         onOpen(next)
@@ -47,7 +52,7 @@ internal class PlayerMotion(open: Boolean, private val travel: Float, private va
         position.snapTo(progress)
         touch = null
         if (reduced) position.snapTo(end)
-        else position.animateTo(end, spring(.95f, 410f, .001f))
+        else position.animateTo(end, spring(1f, 235f, .001f))
     }
 
     /// Когда длинный текст или страница уже у верхнего края, отдаём остаток жеста плееру.

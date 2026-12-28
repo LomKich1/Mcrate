@@ -23,15 +23,16 @@ internal sealed interface Destination {
 
 /// Плеер расположен над всеми страницами. Переход из него продолжает именно верхний уровень стека.
 internal class BrowseNavigator {
-    private val levels = mutableListOf<State<(Destination) -> Unit>>()
+    private val levels = mutableStateListOf<State<(Destination) -> Unit>>()
 
     @Composable
-    fun Register(open: (Destination) -> Unit) {
+    fun Register(open: (Destination) -> Unit): Boolean {
         val latest = rememberUpdatedState(open)
         DisposableEffect(this) {
             levels.add(latest)
             onDispose { levels.remove(latest) }
         }
+        return levels.lastOrNull() === latest
     }
 
     fun artist(song: Song) { levels.lastOrNull()?.value?.invoke(ArtistPage(song)) }
@@ -51,7 +52,7 @@ internal fun BrowseStack(
             focus.clearFocus()
             if (next != route && !(next is ArtistPage && route is ArtistPage && route.sameArtist(next))) push(next)
         }
-        navigator.Register(actions.open)
+        val topPage = navigator.Register(actions.open)
         val tab = Tab.entries[pager.currentPage]
         val brand = route == null && tab == Tab.Home
         val title = route?.title ?: if (brand) "Mcrate" else tab.title
@@ -89,7 +90,7 @@ internal fun BrowseStack(
                     PageHeader(title, actions, back)
                 }
             }
-            dock(route == null)
+            if (topPage) dock(route == null)
         }
     }) { next, close -> BrowseStack(music, add, settings, pager, bottom, backEnabled, navigator, next, close, dock, root) }
 }

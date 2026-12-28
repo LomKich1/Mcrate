@@ -8,6 +8,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.snap
@@ -88,10 +90,14 @@ internal fun MiniPlayer(motion: PlayerMotion, music: Music, player: Player, expa
     val state = music.playback
     val title = music.current?.title ?: state.item?.mediaMetadata?.title?.toString().orEmpty()
     val shape = RoundedCornerShape(miniHeight / 2)
-    val layer = Modifier.fillMaxWidth().height(miniHeight).testTag("miniPlayer").pullPlayer(motion).graphicsLayer {
-        translationY = -motion.progress * 240.dp.toPx()
-        alpha = (1f - motion.progress * 1.28f).coerceIn(0f, 1f)
-    }
+    val layer = Modifier.fillMaxWidth().height(miniHeight)
+        .onGloballyPositioned { coordinates ->
+            val top = coordinates.positionInRoot().y
+            if (top > 0f) motion.anchor = top
+        }.graphicsLayer {
+            translationY = -motion.progress * motion.anchor
+            alpha = motion.miniAlpha
+        }.testTag("miniPlayer").pullPlayer(motion)
     FloatingSurface(layer, shape) {
         Row(Modifier.fillMaxSize().clip(shape).clickable(onClickLabel = "Открыть плеер", onClick = expand)
             .padding(horizontal = Metrics.gap), verticalAlignment = Alignment.CenterVertically) {
@@ -125,14 +131,16 @@ private fun RingButton(player: Player, state: Playback) {
 
 @Composable
 internal fun PlayerOverlay(motion: PlayerMotion, music: Music, player: Player, artist: (Song) -> Unit = {}, close: () -> Unit) {
-    Surface(Modifier.fillMaxSize().testTag("fullPlayer").semantics { dismiss { close(); true } }
-        .nestedScroll(motion.scroll).pullPlayer(motion).graphicsLayer {
-            val p = motion.progress
-            translationY = size.height * .22f * (1f - p)
-            alpha = playerSmooth(p)
-        }) {
+    Surface(Modifier.fillMaxSize().graphicsLayer {
+            translationY = motion.sheetTop
+            alpha = motion.sheetAlpha
+            val corner = 30.dp * ((1f - motion.progress) / .15f).coerceIn(0f, 1f)
+            shape = RoundedCornerShape(topStart = corner, topEnd = corner)
+            clip = corner > 0.dp
+        }.testTag("fullPlayer").semantics { dismiss { close(); true } }
+        .nestedScroll(motion.scroll).pullPlayer(motion)) {
         Backdrop(content = {}) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.fillMaxSize().graphicsLayer { alpha = motion.contentAlpha }.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.padding(vertical = 14.dp).size(38.dp, 4.dp)
                     .background(MaterialTheme.colorScheme.outline, RoundedCornerShape(2.dp)))
                 PlayerBody(music, player) { song -> artist(song); close() }

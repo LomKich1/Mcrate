@@ -69,6 +69,9 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, receiver: PlaylistR
             BrowseStack(music, onAdd, openTheme, pager, if (keyboard) Metrics.gutter else dockClearance(connected),
                 backEnabled = !showPlayer, navigator = navigator,
                 dock = { root ->
+                    if (connected && (motion.progress > 0f || showPlayer || motion.dragging)) {
+                        PlayerOverlay(motion, music, player, navigator::artist) { expanded = false }
+                    }
                     if (dockVisible) Dock(pager, navigate, motion, root) {
                         if (connected) MiniPlayer(motion, music, player) { expanded = true }
                     }
@@ -88,9 +91,6 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, receiver: PlaylistR
             // Вложенные экраны могут зарегистрировать обработчики позднее плеера.
             // Пока он сверху, они отключены независимо от порядка регистрации.
             BackHandler(showPlayer) { expanded = false }
-            if (connected && (motion.progress > 0f || showPlayer)) {
-                PlayerOverlay(motion, music, player, navigator::artist) { expanded = false }
-            }
             val clearance = if (showPlayer || keyboard) Metrics.inset else dockClearance(connected)
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = clearance))
         }
@@ -171,8 +171,9 @@ private fun BoxScope.Dock(pager: PagerState, navigate: (Tab) -> Unit, motion: Pl
     ) {
         player()
         if (root) Box(Modifier.graphicsLayer {
-            alpha = (1f - motion.progress * 3f).coerceIn(0f, 1f)
-            translationY = size.height * motion.progress
+            val exit = playerSmooth((motion.progress / .55f).coerceIn(0f, 1f))
+            alpha = 1f - exit
+            translationY = size.height * exit
         }) { FloatingNav(pager, navigate) }
     }
 }
