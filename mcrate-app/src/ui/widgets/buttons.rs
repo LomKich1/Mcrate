@@ -44,6 +44,7 @@ impl<'a> IconButton<'a> {
 
     pub(in crate::ui) fn player(mut self) -> Self {
         self.player = true;
+        self.tint_only |= matches!(self.icon, Icon::Lyrics | Icon::Shuffle | Icon::Repeat | Icon::RepeatOne);
         self
     }
 
@@ -165,11 +166,11 @@ pub(crate) fn icon_button(ui: &mut Ui, theme: &Theme, spec: IconButton) -> Respo
     let idle_fill = idle_fill.filter(|_| !active);
     // На чужой заливке цвет тональной пары не годится: берём обычный цвет текста.
     let fg = if idle_fill.is_some() { theme.palette.on_surface } else { icon_button_foreground(theme, kind, active, glass) };
+    let background = (kind, active && !tint_only, idle_fill);
     if glass {
-        // Подложка только у «настоящего» включённого состояния; `tint_only` оставляет лишь цвет значка.
-        icon_button_glass(ui, theme, &resp, visual_rect, (kind, active && !tint_only, idle_fill), player);
+        icon_button_glass(ui, theme, &resp, visual_rect, background, player);
     } else {
-        icon_button_m3(ui, theme, &resp, visual_rect, (kind, active, idle_fill));
+        icon_button_m3(ui, theme, &resp, visual_rect, background);
     }
 
     paint_button_glyph(ui, theme, &resp, (icon, diameter, active), (visual_rect.center(), scale), fg);
