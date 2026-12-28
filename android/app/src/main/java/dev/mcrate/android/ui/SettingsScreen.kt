@@ -60,7 +60,13 @@ private fun SettingsScreen(section: Section, close: () -> Unit, change: Change) 
 private fun SettingsPage(section: Section, close: () -> Unit, content: @Composable () -> Unit) {
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(modifier = Modifier.nestedScroll(behavior.nestedScrollConnection), topBar = {
-        LargeFlexibleTopAppBar(title = { Text(section.title, fontWeight = FontWeight.Bold,
+        if (section == Section.Proxy) {
+            TopAppBar(title = { Text("Настройки прокси", Modifier.padding(start = 8.dp)) }, navigationIcon = {
+                FilledTonalIconButton(onClick = close, modifier = Modifier.padding(start = 8.dp).size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад")
+                }
+            })
+        } else LargeFlexibleTopAppBar(title = { Text(section.title, fontWeight = FontWeight.Bold,
             style = androidx.compose.ui.text.lerp(MaterialTheme.typography.headlineLarge, MaterialTheme.typography.titleLarge,
                 behavior.state.collapsedFraction)) },
             colors = TopAppBarDefaults.topAppBarColors(titleContentColor = MaterialTheme.colorScheme.primary),

@@ -100,6 +100,29 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     private val current = MutableStateFlow(NetworkState(mode, saved("sc"), saved("yt"), readResults()))
     val state = current.asStateFlow()
     private var work: Job? = null
+    private var timer: Job? = null
+    private val duration = MutableStateFlow(prefs.getInt("minutes", 0))
+    val minutes = duration.asStateFlow()
+
+    fun setDuration(value: Int) {
+        duration.value = value
+        prefs.edit().putInt("minutes", value).apply()
+        schedule(state.value.mode != RouteMode.Off)
+    }
+
+    private fun schedule(enabled: Boolean, savedDeadline: Long = 0) {
+        timer?.cancel()
+        val until = when {
+            !enabled || minutes.value <= 0 -> 0L
+            savedDeadline > 0 -> savedDeadline
+            else -> System.currentTimeMillis() + minutes.value * 60000L
+        }
+        prefs.edit().putLong("until", until).apply()
+        if (until > 0) timer = scope.launch {
+            delay((until - System.currentTimeMillis()).coerceAtLeast(0L))
+            disable()
+        }
+    }
     private var guest: OnlineCatalog? = null
     private var pair: Pair<String?, String?>? = null
     private val direct by lazy { OnlineCatalog.open(context.cacheDir.absolutePath) }
@@ -133,7 +156,8 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
                 if (routeFor(uri.host.orEmpty(), state.value) == null) original?.connectFailed(uri, sa, ioe)
             }
         })
-        if (mode == RouteMode.Auto && System.currentTimeMillis() - prefs.getLong("checked", 0) > 6 * 3600000L) refresh()
+        schedule(mode != RouteMode.Off, prefs.getLong("until", 0))
+        if (state.value.mode == RouteMode.Auto && System.currentTimeMillis() - prefs.getLong("checked", 0) > 6 * 3600000L) refresh()
     }
 
     private fun readResults(): List<RouteResult> = runCatching {
@@ -146,7 +170,9 @@ internal class ProxyRoutes(private val context: Context, private val scope: Coro
     }.getOrDefault(emptyList())
 
     @Synchronized private fun publish(next: NetworkState) {
+        val wasOff = current.value.mode == RouteMode.Off
         current.value = next
+        if (wasOff != (next.mode == RouteMode.Off)) schedule(wasOff)
         val pool = JSONArray()
         next.results.forEach { pool.put(JSONArray().put(it.address).put(it.country).put(it.sc ?: 0L).put(it.yt ?: 0L)) }
         prefs.edit().putString("mode", next.mode.name).putString("sc", next.sc).putString("yt", next.yt)
