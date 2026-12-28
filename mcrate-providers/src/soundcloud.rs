@@ -442,7 +442,7 @@ impl SoundCloudProvider {
         let token = if anonymous { None } else { self.token.lock().unwrap().clone() };
         let agent = anonymous.then(app_user_agent);
         let json = self.get_json_ua(&self.api(&format!("/tracks/{id}")), &[], token.as_deref(), agent.as_deref()).await?;
-        Ok(parse_item(&json).map(|(_, cached)| CachedTrack { anonymous, ..cached }))
+        Ok(parse_item(&json).filter(|(track, _)| track.id == id).map(|(_, cached)| CachedTrack { anonymous, ..cached }))
     }
 
     /// Продолжаем по числу сырых записей, а не воспроизводимых: фильтр может пропустить часть страницы.
@@ -470,16 +470,18 @@ impl SoundCloudProvider {
         Ok(url.into())
     }
 
-    /// После перезапуска у клиента есть только id из очереди. Не сохраняем временные ссылки на диск.
-    pub async fn restore_stream_info(&self, track_id: &str) -> ProviderResult<()> {
-        if self.cache.lock().unwrap().get(track_id).is_none() {
-            let info = self.fetch_track_streams(track_id, false).await?.ok_or(ProviderError::Unsupported)?;
-            self.cache.lock().unwrap().insert(track_id.to_owned(), info);
+    /// После перезапуска или вытеснения из кэша восстанавливаем данные по точному id.
+    /// Возвращаем саму запись: параллельный импорт может снова вытеснить её до чтения.
+    async fn stream_info(&self, track_id: &str) -> ProviderResult<CachedTrack> {
+        if let Some(info) = self.cache.lock().unwrap().get(track_id).cloned() {
+            return Ok(info);
         }
-        Ok(())
+        let info = self.fetch_track_streams(track_id, false).await?.ok_or(ProviderError::Unsupported)?;
+        self.cache.lock().unwrap().insert(track_id.to_owned(), info.clone());
+        Ok(info)
     }
 
-    /// Разбирает треки из списка JSON и запоминает данные об их потоках (без этого `get_stream` их не найдёт).
+    /// Разбирает треки из списка JSON и запоминает данные об их потоках.
     /// Повторы по id убираются, порядок сохраняется.
     fn collect_tracks(&self, items: &[Value]) -> Vec<Track> {
         let mut tracks: Vec<Track> = Vec::new();
@@ -632,15 +634,7 @@ impl MusicProvider for SoundCloudProvider {
     }
 
     async fn get_stream(&self, track: &Track) -> ProviderResult<StreamSource> {
-        // Данные о потоках берём из запомненного при поиске. Если трека там нет (например, он из старой
-        // сессии), нужен новый поиск. Запрос трека по id делаем только как запасной путь, когда в запомненном списке нет обычного потока (см. `with_fresh_streams_if_needed`).
-        let cached = self
-            .cache
-            .lock()
-            .unwrap()
-            .get(&track.id)
-            .cloned()
-            .ok_or_else(|| ProviderError::UnexpectedResponse("трека нет в памяти провайдера: найди его поиском ещё раз".to_string()))?;
+        let cached = self.stream_info(&track.id).await?;
         // Список из поиска мог не содержать обычного потока (только DRM). Свежий `/tracks/{id}` иногда содержит.
         let cached = self.with_fresh_streams_if_needed(&track.id, cached).await;
         let chosen = match pick_transcoding(&cached.transcodings, self.format) {
@@ -1858,10 +1852,20 @@ mod tests {
     async fn restored_stream_info_is_fetched_once_and_reused() {
         let (base, seen) = serve(vec![track_json(7, "d").to_string()]);
         let p = provider_at(&base);
-        p.restore_stream_info("7").await.unwrap();
-        p.restore_stream_info("7").await.unwrap();
+        p.stream_info("7").await.unwrap();
+        p.stream_info("7").await.unwrap();
         assert!(p.cache.lock().unwrap().get("7").is_some());
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cold_stream_lookup_requests_exact_id_and_rejects_wrong_track() {
+        let (base, seen) = serve(vec![track_json(8, "d").to_string()]);
+        let p = provider_at(&base);
+        let track = Track { id: "7".into(), provider: ProviderKind::SoundCloud, ..Track::default() };
+        assert!(matches!(p.get_stream(&track).await, Err(ProviderError::Unsupported)));
+        assert!(p.cache.lock().unwrap().get("7").is_none());
+        assert!(seen.lock().unwrap()[0].starts_with("GET /tracks/7?"));
     }
 
     #[tokio::test]

@@ -270,12 +270,7 @@ impl OnlineCatalog {
         let (kind, id) = key(&id)?;
         let provider = self.provider(kind)?;
         let track = Track { provider: kind, id: id.into(), ..Track::default() };
-        self.runtime.block_on(async {
-            if kind == ProviderKind::SoundCloud {
-                self.soundcloud.restore_stream_info(id).await?;
-            }
-            location(provider.get_stream(&track).await?)
-        })
+        self.runtime.block_on(async { location(provider.get_stream(&track).await?) })
     }
 }
 
