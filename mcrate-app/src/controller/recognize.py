@@ -83,6 +83,11 @@ def run(path):
             rows = [(-1, state['recognized'])]
             gc.collect()
             if gpu: torch.cuda.empty_cache()
+        count = sum(len(text.split()) for _, text in rows)
+        if method == 'ctc':
+            progress('ctc', len(state['words']), state['offset'], len(pcm))
+        else:
+            progress('audio', count, 0, len(pcm))
         extractor = SeamlessM4TFeatureExtractor.from_pretrained(MODEL, local_files_only=True)
         model = Wav2Vec2BertForCTC.from_pretrained(MODEL, local_files_only=True, use_safetensors=True).eval()
         # Не занимаем видеопамять при её нехватке. CPU остаётся резервным вариантом.
@@ -94,7 +99,8 @@ def run(path):
                 model.cpu()
                 torch.cuda.empty_cache()
         if method != 'ctc':
-            state['words'] = align(acoustic(model, extractor, pcm, torch, np), rows, {v: k for k, v in vocab.items()}, np)
+            state['words'] = align(acoustic(model, extractor, pcm, torch, np, count), rows, {v: k for k, v in vocab.items()}, np)
+            progress('done', len(state['words']), 1, 1)
             state['complete'] = True
             state['device'] = model.device.type
             state['offset'] = len(pcm)
@@ -116,6 +122,7 @@ def run(path):
                 state['words'].append(word)
             state['offset'] = min(start + STEP, len(pcm))
             state['complete'] = state['offset'] == len(pcm)
+            progress('ctc', len(state['words']), state['offset'], len(pcm))
             save(cache, state)
     print(cache.name)
 

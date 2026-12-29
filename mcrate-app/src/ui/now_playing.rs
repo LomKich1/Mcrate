@@ -150,15 +150,30 @@ impl McrateApp {
         }
     }
 
+    fn recognition_progress(&self, ui: &mut Ui, theme: &Theme) {
+        let state = &self.ctl.recognition;
+        let (label, fraction) = state.progress().unwrap_or_else(|| (state.message.unwrap_or("Анализ…").to_owned(), 0.0));
+        let text = if fraction > 0.0 { format!("{label} · {:.0}%", fraction * 100.0) } else { label };
+        ui.label(RichText::new(text).size(15.0).color(theme.palette.on_surface_variant));
+        let width = ui.available_width().min(320.0);
+        if fraction > 0.0 {
+            ui.add(egui::ProgressBar::new(fraction).desired_width(width).desired_height(6.0).fill(theme.palette.primary));
+        } else {
+            super::widgets::loading_indicator(ui, theme, 28.0);
+        }
+    }
+
     fn local_text(&self, ui: &mut Ui, theme: &Theme, track: &Track) -> Option<u64> {
         let state = &self.ctl.recognition;
         if state.lines.is_empty() {
+            if state.running() {
+                self.recognition_progress(ui, theme);
+                return None;
+            }
             if let Some(message) = state.message {
                 ui.label(RichText::new(message).size(15.0).color(theme.palette.on_surface_variant));
             }
-            if state.running() {
-                super::widgets::loading_indicator(ui, theme, 36.0);
-            } else if super::widgets::dialog_button(ui, theme, "Распознать на ПК", None, super::widgets::ButtonKind::Tonal).clicked() {
+            if super::widgets::dialog_button(ui, theme, "Распознать на ПК", None, super::widgets::ButtonKind::Tonal).clicked() {
                 state.manual.set(true);
                 ui.ctx().request_repaint();
             }
@@ -181,7 +196,7 @@ impl McrateApp {
             }
             // Пока разметка не готова, сохраняем исходный текст на экране.
             if state.running() {
-                ui.label("Синхронизация текста…");
+                self.recognition_progress(ui, theme);
             } else if super::widgets::dialog_button(ui, theme, "Синхронизировать текст", None, super::widgets::ButtonKind::Tonal).clicked() {
                 state.manual.set(true);
                 ui.request_repaint();

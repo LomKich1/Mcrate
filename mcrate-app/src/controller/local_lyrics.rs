@@ -1,7 +1,9 @@
 //! Распознавание в отдельном процессе: закрытие панели освобождает память модели.
 use std::cell::Cell;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use mcrate_core::{ProviderKind, Track};
@@ -16,6 +18,7 @@ pub(crate) struct Recognition {
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
     started: Option<Instant>,
+    progress: Arc<Mutex<Option<(String, f32)>>>,
     pub(crate) lines: Vec<TimedLyricLine>,
     words: Vec<(u64, u64, String)>,
     pub(crate) message: Option<&'static str>,
@@ -52,6 +55,23 @@ fn root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Mcrate/LyricsLab"))
 }
 
+fn parse_progress(line: &str) -> Option<(String, f32)> {
+    let mut fields = line.strip_prefix("MCRATE ")?.split_whitespace();
+    let stage = fields.next()?;
+    let count = fields.next()?.parse::<u64>().ok()?;
+    let done = fields.next()?.parse::<u64>().ok()?;
+    let total = fields.next()?.parse::<u64>().ok()?;
+    let fraction = if total > 0 { done.min(total) as f32 / total as f32 } else { 0.0 };
+    let label = match stage {
+        "words" | "ctc" => format!("Распознано слов: {count}"),
+        "audio" => format!("Анализ вокала · слов в тексте: {count}"),
+        "align" => format!("Синхронизация · слов в тексте: {count}"),
+        "done" => format!("Обработано слов: {count}"),
+        _ => return None,
+    };
+    Some((label, fraction))
+}
+
 fn start(path: &Path, recognize: bool, gpu: bool, method: &str, reference: &[(i64, String)]) -> Option<Child> {
     let root = root()?;
     let runtime = if method == "qwen" { "qwen-runtime" } else { "runtime" };
@@ -71,7 +91,7 @@ fn start(path: &Path, recognize: bool, gpu: bool, method: &str, reference: &[(i6
         .arg(if method.is_empty() { "ctc" } else { method })
         .stdin(if reference.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .ok()?;
     if let Some(pipe) = child.stdin.take() {
@@ -114,6 +134,25 @@ impl Recognition {
         let i = self.words.partition_point(|w| w.0 <= ms).checked_sub(1)?;
         let (_, end, word) = &self.words[i];
         (ms < end.saturating_add(350)).then_some(word)
+    }
+
+    pub(crate) fn progress(&self) -> Option<(String, f32)> {
+        self.progress.lock().ok()?.clone()
+    }
+
+    fn observe_progress(&mut self) {
+        self.progress = Arc::default();
+        let Some(pipe) = self.task.as_mut().and_then(|task| task.stderr.take()) else { return };
+        let progress = Arc::clone(&self.progress);
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if let Some(update) = parse_progress(&line)
+                    && let Ok(mut slot) = progress.lock()
+                {
+                    *slot = Some(update);
+                }
+            }
+        });
     }
 
     pub(crate) fn running(&self) -> bool {
@@ -177,6 +216,7 @@ impl Recognition {
         let recognize = manual || automatic || self.queued;
         self.queued = false;
         self.task = start(&path, recognize, gpu, self.method, &self.reference);
+        self.observe_progress();
         #[cfg(windows)]
         {
             self.job = self.task.as_ref().and_then(bind_job);
@@ -326,6 +366,16 @@ fn waiting_for_cache_does_not_poll_every_frame_or_survive_close() {
     state.update(Some(&track), true, false, false, || panic!("слишком частая проверка"));
     state.update(Some(&track), false, false, false, || panic!("скрытая панель"));
     assert!(!state.queued && !state.running());
+}
+
+#[test]
+fn worker_progress_filters_noise_and_reports_measured_counts() {
+    assert_eq!(parse_progress("MCRATE ctc 38 20 80"), Some(("Распознано слов: 38".into(), 0.25)));
+    assert_eq!(parse_progress("MCRATE words 7 0 0").unwrap().1, 0.0);
+    assert!(parse_progress("MCRATE align 150 100 200").unwrap().0.contains("150"));
+    assert_eq!(parse_progress("MCRATE audio 17 130 100").unwrap().1, 1.0);
+    assert_eq!(parse_progress("MCRATE unknown 1 1 1"), None);
+    assert_eq!(parse_progress("warning"), None);
 }
 
 #[test]
