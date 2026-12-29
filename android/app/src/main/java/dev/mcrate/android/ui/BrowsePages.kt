@@ -70,10 +70,8 @@ internal fun CollectionPage(
             }
         }
         else -> key(category) {
-            val groups = category.groups(data)
             val open = LocalDetail.current
             val linked = category == CollectionKind.Likes || category == CollectionKind.Lists
-            val remote = if (category == CollectionKind.Lists) data.cloud.lists else emptyList()
             val scope = rememberCoroutineScope()
             var reloading by remember { mutableStateOf(false) }
             val waiting = linked && (reloading || data.cloud.refreshing || cloud.busy)
@@ -89,7 +87,15 @@ internal fun CollectionPage(
             var create by remember { mutableStateOf(false) }
             if (create) PlaylistName(null, { create = false }) { music.app.createPlaylist(it, null) }
             val likes = if (category == CollectionKind.Likes) rememberLikeMotion(data.likes) else null
-            RefreshableList(padding, waiting, refresh, list) {
+            TrackSearch(padding, list, category != CollectionKind.Albums, category == CollectionKind.Lists) { inset, terms ->
+                val groups = category.groups(data)?.filter { it.title.matchesTerms(terms) }
+                val remote = if (category == CollectionKind.Lists) data.cloud.lists.filter { it.title.matchesTerms(terms) } else emptyList()
+                val all = category.songs(data)
+                val filtered = remember(all, terms) { all.matching(terms) }
+                val favorites = if (category == CollectionKind.Likes) data.playlists.filter {
+                    it.id in data.favoritePlaylists && it.title.matchesTerms(terms)
+                } else emptyList()
+                RefreshableList(inset, waiting, refresh, list) {
                 if (category == CollectionKind.Local) item { LocalImport(music.app, actions.add) }
                 if (category == CollectionKind.Lists) item {
                     PlaylistActions({ actions.open(Destination.Import) }, { create = true })
@@ -100,6 +106,7 @@ internal fun CollectionPage(
                 }
                 if (groups != null) {
                     val total = groups.size + remote.size
+                    if (terms.isNotEmpty() && total == 0) noMatches()
                     itemsIndexed(groups, key = { i, group -> "local:${group.id ?: i}" }) { i, group ->
                         GroupCard(group, i, total) { open(Detail(category, group)) }
                     }
@@ -109,20 +116,21 @@ internal fun CollectionPage(
                         }
                     }
                 } else {
-                    val queue = category.songs(data)
+                    val queue = all
                     // При снятии последнего лайка не сдвигаем карточку до снимка.
                     val songs = if (queue.isEmpty() && likes != null && likes.dust == null) likes.rows else queue
                     if (songs.isNotEmpty()) item {
                         if (category == CollectionKind.Likes) PlaylistControls(music.app, category.title, "likes", songs)
                         else SharePlaylist(music.app, category.title, songs)
                     }
-                    if (category == CollectionKind.Likes && data.favoritePlaylists.isNotEmpty()) {
-                        val favorites = data.playlists.filter { it.id in data.favoritePlaylists }
+                    if (favorites.isNotEmpty()) {
                         itemsIndexed(favorites, key = { _, mix -> "favorite-list:${mix.id}" }) { index, mix ->
                             GroupCard(mix, index, favorites.size) { open(Detail(CollectionKind.Lists, mix)) }
                         }
                     }
-                    trackList(music, queue, category.name, likes = likes)
+                    if (terms.isNotEmpty() && filtered.isEmpty() && favorites.isEmpty()) noMatches()
+                    trackList(music, filtered, category.name, likes = likes.takeIf { terms.isEmpty() })
+                }
                 }
             }
             likes?.dust?.let { LikeParticles(it) }
@@ -188,7 +196,9 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
     val list = rememberLazyListState()
     val order = if (id != null) rememberOrder(list, detail.kind.name, songs, id, music.app) else null
     val tracks = order?.rows ?: songs
-    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = padding) {
+    TrackSearch(padding, list, detail.kind == CollectionKind.Lists && order?.editing != true) { inset, terms ->
+        val filtered = remember(tracks, terms) { tracks.matching(terms) }
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = inset) {
         item {
             Row(Modifier.fillMaxWidth().padding(Metrics.gutter), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
@@ -210,6 +220,8 @@ internal fun DetailPage(music: Music, detail: Detail, padding: PaddingValues) {
                 }
             }
         } else if (tracks.isNotEmpty()) item { SharePlaylist(music.app, mix.title, tracks) }
-        trackList(music, tracks, detail.kind.name, id, order = order)
+        if (terms.isNotEmpty() && filtered.isEmpty()) noMatches()
+        trackList(music, filtered, detail.kind.name, id, order = order.takeIf { terms.isEmpty() })
+        }
     }
 }

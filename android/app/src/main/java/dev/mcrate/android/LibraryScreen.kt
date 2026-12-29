@@ -87,7 +87,7 @@ internal fun LibraryScreen(player: Player?, failed: Boolean, receiver: PlaylistR
                         pages.SaveableStateProvider(tab.name) {
                             when (tab) {
                                 Tab.Home -> HomePage(music, rememberLazyListState(), insets, actions)
-                                Tab.Search -> SearchPage(music, rememberLazyListState(), insets)
+                                Tab.Search -> SearchPage(music, rememberLazyListState(), insets, pager.currentPage == Tab.Search.ordinal && !showPlayer)
                                 Tab.Collection -> CollectionPage(music, collection, insets, actions)
                             }
                         }

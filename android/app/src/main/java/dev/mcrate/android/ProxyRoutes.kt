@@ -186,6 +186,11 @@ internal class ProxyRoutes(
     private var pair: Pair<String?, String?>? = null
     private val direct by lazy { OnlineCatalog.open(context.cacheDir.absolutePath) }
 
+    @Synchronized fun clearLyricsCache() {
+        direct.clearLyricsCache()
+        guest?.clearLyricsCache()
+    }
+
     @Synchronized fun catalog(): OnlineCatalog {
         val s = state.value
         if (paused.value || s.mode == RouteMode.Off || s.sc == null && s.yt == null) {

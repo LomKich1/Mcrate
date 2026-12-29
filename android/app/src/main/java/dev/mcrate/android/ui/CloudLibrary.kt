@@ -51,7 +51,10 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
         LoadingRow(Modifier.fillMaxSize().padding(padding))
         return
     }
-    RefreshableList(padding, refreshing, { refresh++ }) {
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    TrackSearch(padding, list, page.kind == CloudKind.Playlist) { inset, terms ->
+        val filtered = remember(data.tracks, terms) { data.tracks.matching(terms) }
+        RefreshableList(inset, refreshing, { refresh++ }, list) {
         if (data.tracks.isNotEmpty() && page.kind == CloudKind.Playlist) item {
             PlaylistControls(music.app, page.title, "cloud:${page.owner}:${page.id}", data.tracks) {
                 PlaylistHeart(music, Mix(page.title, data.tracks))
@@ -64,7 +67,9 @@ internal fun CloudLibrary(music: Music, page: CloudPage, padding: PaddingValues,
         items(data.artists, key = { it.id }) { user ->
             CloudRow(user.avatar, user.name, "Исполнитель") { open(ArtistPage(user.name, "soundcloud", user.id)) }
         }
-        trackList(music, data.tracks, "soundcloud:${page.kind}:${page.id}")
+        if (terms.isNotEmpty() && filtered.isEmpty()) noMatches()
+        trackList(music, filtered, "soundcloud:${page.kind}:${page.id}")
+        }
     }
 }
 

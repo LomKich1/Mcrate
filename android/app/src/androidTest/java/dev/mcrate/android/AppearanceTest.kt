@@ -185,10 +185,10 @@ class AppearanceTest {
         onNodeWithText("Трек или исполнитель").assertIsDisplayed()
         onNodeWithText("YouTube Music").assertDoesNotExist()
         onRoot().performTouchInput { swipe(percentOffset(.5f, .65f), percentOffset(.5f, .3f)) }
-        onNodeWithText("Трек или исполнитель").assertIsNotDisplayed()
-        // Выдача должна заходить под шапку, иначе градиент обрезается сверху.
+        onNodeWithText("Трек или исполнитель").assertIsDisplayed()
+        // Поле закреплено, список прокручивается под ним.
         val results = onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-        check(results.fetchSemanticsNode().boundsInRoot.top < header.top)
+        check(results.fetchSemanticsNode().boundsInRoot.top >= onNodeWithText("Трек или исполнитель").fetchSemanticsNode().boundsInRoot.bottom)
         // Сначала возвращаем сетку жанров к началу, затем вытягиваем поле.
         results.performScrollToIndex(0)
         onRoot().performTouchInput { swipe(percentOffset(.5f, .3f), percentOffset(.5f, .65f)) }

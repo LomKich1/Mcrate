@@ -59,6 +59,23 @@ class SpeechTest {
         } finally { prefs.save(original) }
     }
 
+    @Test fun clearingTranscriptsDoesNotRemoveModels() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val app = activity.application as McrateApplication
+        val file = Transcript(app, Song("soundcloud:1", "Тест", "", null, 5000), SpeechModel.Base)
+        val sizes = SpeechModel.entries.map { it.file(app).length() }
+        runBlocking { file.save(listOf(WordInfo(10, 300, "тест"))) }
+        runOnUiThread { activity.setContent { LyricsCacheOptions() } }
+        onNodeWithText("Очистить кэш текстов").performClick()
+        onNodeWithText("Отмена").performClick()
+        check(runBlocking { file.read() } != null)
+        onNodeWithText("Очистить кэш текстов").performClick()
+        onNodeWithText("Очистить").performClick()
+        waitUntil(5000) { Transcript.count(app) == 0 }
+        check(runBlocking { file.read() } == null)
+        check(sizes == SpeechModel.entries.map { it.file(app).length() })
+    }
+
     @Test fun armCapabilities() {
         val full = "Features : fp asimdhp fphp asimddp atomics crc32 i8mm"
         check(supportsFastWhisper(full))

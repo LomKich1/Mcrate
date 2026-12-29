@@ -103,6 +103,11 @@ impl LyricsEngine {
         }
     }
 
+    /// Очистка полученных текстов не затрагивает настройки источников.
+    pub fn clear_cache(&self) {
+        if let Ok(mut cache) = self.cache.lock() { cache.clear(); }
+    }
+
     fn cached(&self, query: &LyricsQuery) -> Option<Lyrics> {
         let mut cache = self.cache.lock().ok()?;
         let index = cache.iter().position(|(key, _)| key == query)?;
@@ -222,6 +227,16 @@ mod tests {
             source_url: None,
         };
         Scored { score, lyrics }
+    }
+
+    #[test]
+    fn clear_cache_removes_saved_service_results() {
+        let engine = LyricsEngine::new(LyricsEngineConfig::default(), vec![]);
+        let query = LyricsQuery::new("Тест", "Автор");
+        engine.remember(&query, &scored(1.0, None).lyrics);
+        assert!(engine.cached(&query).is_some());
+        engine.clear_cache();
+        assert!(engine.cached(&query).is_none());
     }
 
     #[test]

@@ -73,7 +73,16 @@ internal object Whisper {
 internal class Transcript(app: McrateApplication, song: Song, private val model: SpeechModel) {
     private val key = MessageDigest.getInstance("SHA-256").digest("${model.sha}:${song.id}:${song.duration}".toByteArray())
         .joinToString("") { "%02x".format(it) }
-    private val file = AtomicFile(File(app.noBackupFilesDir, "lyrics/$key.json"))
+    private val file = AtomicFile(File(folder(app), "$key.json"))
+
+    companion object {
+        private fun folder(app: McrateApplication) = File(app.noBackupFilesDir, "lyrics")
+        fun count(app: McrateApplication) = folder(app).listFiles()?.count { it.extension == "json" } ?: 0
+        fun clear(app: McrateApplication): Boolean {
+            val dir = folder(app)
+            return !dir.exists() || dir.deleteRecursively()
+        }
+    }
 
     suspend fun read(): List<WordInfo>? = withContext(Dispatchers.IO) {
         runCatching {

@@ -1,5 +1,7 @@
 package dev.mcrate.android
 
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,6 +40,46 @@ class SearchUiTest {
         check(matches.first().avatar == "https://example.org/avatar")
     }
 
+    @Test fun favoritesDownloadsAndHistoryFilterByArtist() = with(compose) {
+        val app = activity.application as McrateApplication
+        val tracks = listOf(Song("soundcloud:15", "Первый", "Иван", null, 8000), Song("soundcloud:16", "Второй", "Дима", null, 9000))
+        val data = LibraryState(likes = tracks, history = tracks + tracks[0], downloaded = tracks)
+        val music = Music(app, data, Playback(), null, tracks.map { it.id }.toSet())
+        for (kind in listOf(CollectionKind.Likes, CollectionKind.Downloads, CollectionKind.History)) {
+            runOnUiThread {
+                activity.setContent {
+                    CollectionPage(music, androidx.compose.foundation.lazy.rememberLazyListState(), PaddingValues(), PageActions({}, {}, {}), kind)
+                }
+            }
+            onNode(hasSetTextAction()).performTextReplacement("ДИМА")
+            onNodeWithText("Первый").assertDoesNotExist()
+            onNodeWithText("Второй").assertExists()
+            onNodeWithContentDescription("Очистить").performClick()
+            onAllNodesWithText("Первый").assertCountEquals(if (kind == CollectionKind.History) 2 else 1)
+        }
+    }
+
+    @Test fun playlistFilterStaysLocalAndCanBeCleared() = with(compose) {
+        val app = activity.application as McrateApplication
+        val songs = listOf(Song("soundcloud:15", "Полёт", "Первый", null, 8000), Song("soundcloud:16", "Ветер", "Второй", null, 9000))
+        val before = app.searchCoordinator.state.value.query
+        runOnUiThread {
+            activity.setContent {
+                val music = Music(app, LibraryState(), Playback(), null, emptySet())
+                DetailPage(music, Detail(CollectionKind.Lists, Mix("Фильтр", songs)), PaddingValues())
+            }
+        }
+        val field = onNode(hasSetTextAction())
+        field.performTextInput("ПОЛЕТ первый")
+        onNodeWithText("Полёт").assertExists()
+        onNodeWithText("Ветер").assertDoesNotExist()
+        field.performTextReplacement("нет совпадений")
+        onNodeWithText("Ничего не найдено").assertExists()
+        onNodeWithContentDescription("Закрыть поиск").performClick()
+        onNodeWithText("Ветер").assertExists()
+        check(app.searchCoordinator.state.value.query == before)
+    }
+
     @Test
     fun focusShowsHistoryAndGenreStartsFilteredSearch() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
@@ -49,6 +91,12 @@ class SearchUiTest {
         onNodeWithText("Трек или исполнитель").performClick()
         onNodeWithText("Недавние поиски").assertIsDisplayed()
         onNodeWithText(song.title).assertIsDisplayed()
+        runOnUiThread { activity.window.insetsController?.hide(android.view.WindowInsets.Type.ime()) }
+        waitForIdle()
+        onNodeWithText("Недавние поиски").assertIsDisplayed()
+        runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
+        onNodeWithText("Жанры и настроения").assertIsDisplayed()
+        onNodeWithText("Трек или исполнитель").performClick()
         onNodeWithContentDescription("Удалить из поиска: ${song.title}").performClick()
         onNodeWithText(song.title).assertDoesNotExist()
         onNodeWithContentDescription("Закрыть поиск").performClick()

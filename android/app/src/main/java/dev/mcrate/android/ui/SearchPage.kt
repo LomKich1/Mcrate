@@ -1,6 +1,8 @@
 package dev.mcrate.android
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -10,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
@@ -30,7 +31,7 @@ private const val SUGGESTION_LIMIT = 3
 
 /// Оба сервиса используют один запрос и одну очередь воспроизведения в порядке показа.
 @Composable
-internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues) {
+internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValues, visible: Boolean = true) {
     val coordinator = music.app.searchCoordinator
     val state by coordinator.state.collectAsState()
     val profiles by coordinator.artists.collectAsState()
@@ -39,86 +40,94 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
     val history = coordinator.history
     var filter by rememberSaveable { mutableStateOf(SearchFilter.All) }
     var query by rememberSaveable { mutableStateOf(state.query) }
-    var focused by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
-    val keyboard = WindowInsets.isImeVisible
-    var hadKeyboard by remember { mutableStateOf(false) }
-    LaunchedEffect(focused, keyboard) {
-        if (focused && hadKeyboard && !keyboard) focus.clearFocus()
-        hadKeyboard = focused && keyboard
-    }
-    val hints = if (focused && query.isNotBlank() && query.trim() == state.query && state.source == "all")
+    fun finish() { editing = false; focus.clearFocus() }
+    val hints = if (editing && query.isNotBlank() && query.trim() == state.query && state.source == "all")
         state.suggestions.take(SUGGESTION_LIMIT) else emptyList()
     fun request(text: String, typing: Boolean) {
         query = text
         if (text.isBlank()) filter = SearchFilter.All
         if (!typing) {
-            focus.clearFocus()
+            finish()
             history.record(text)
         }
         list.requestScrollToItem(0)
         coordinator.searchTracks(text, "all", typing)
     }
     fun submit() {
-        focus.clearFocus()
+        if (query.isBlank()) return
+        finish()
         history.record(query)
         list.requestScrollToItem(0)
         if (state.source != "all" || state.query != query.trim()) coordinator.searchTracks(query, "all")
         else if (state.error != null) coordinator.retry()
     }
     fun openArtist(match: ArtistMatch) {
+        finish()
         history.record(match.page, match.avatar)
         open(match.page)
     }
-    PullSearch(list, padding, query, field = { modifier ->
-        SearchField(modifier.onFocusChanged {
-            if (it.isFocused && !focused && query.isBlank()) list.requestScrollToItem(0)
-            focused = it.isFocused
-        }, query, { request(it, true) }, ::submit, if (focused) ({ focus.clearFocus() }) else null)
-    }, suggestions = { SearchHints(hints) { request(it, false) } }) {
+    fun closeSearch() {
+        finish()
+        if (query.isNotEmpty()) request("", true) else list.requestScrollToItem(0)
+    }
+    val active = editing || query.isNotEmpty()
+    BackHandler(visible && active) { closeSearch() }
+    Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        SearchField(Modifier.onFocusChanged {
+            if (it.isFocused) {
+                if (!editing && query.isBlank()) list.requestScrollToItem(0)
+                editing = true
+            }
+        }, query, { request(it, true) }, ::submit, if (active) ::closeSearch else null)
+        SearchHints(hints) { request(it, false) }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(bottom = padding.calculateBottomPadding())) {
         if (query.isBlank()) {
-            if (focused && history.entries.isNotEmpty()) recentSearches(history) { entry ->
-                focus.clearFocus()
+            if (editing) recentSearches(history) { entry ->
+                finish()
                 if (entry.song == null && entry.artist == null) request(entry.title, false)
                 else {
                     history.record(entry)
                     if (entry.song != null) music.app.play(entry.song) else open(entry.artist)
                 }
             } else vibeGrid { request(it, false) }
-            return@PullSearch
+            return@LazyColumn
         }
-        if (query.trim() != state.query || state.source != "all") return@PullSearch
+        if (query.trim() != state.query || state.source != "all") return@LazyColumn
         item { SearchFilters(filter) { filter = it; list.requestScrollToItem(0) } }
         if (filter == SearchFilter.Artists) {
             artistResults(matches, ::openArtist)
             if (state.loading || profiles == null) item { LoadingRow() }
             else if (matches.isEmpty()) item { SearchHint(state.error ?: "Исполнители не найдены") }
-            return@PullSearch
+            return@LazyColumn
         }
         if (filter == SearchFilter.All && profiles == null && state.tracks.isEmpty() && state.error == null) {
             item { LoadingRow() }
-            return@PullSearch
+            return@LazyColumn
         }
         if (filter == SearchFilter.All && matches.isNotEmpty()) {
             item(key = "artists:${state.query}") { ArtistShelf(matches, ::openArtist) }
             if (state.tracks.isNotEmpty()) item { SearchHeading("Треки") }
-            else if (!state.loading && state.error == null) return@PullSearch
+            else if (!state.loading && state.error == null) return@LazyColumn
         }
-        trackList(music, state.tracks, state.source, onSelect = { song -> focus.clearFocus(); history.record(song) })
+        trackList(music, state.tracks, state.source, onSelect = { song -> finish(); history.record(song) })
         val footer = "search-footer:${state.tracks.size}"
         item(key = footer) { SearchFooter(state, coordinator, list, footer) }
+        }
     }
 }
 
 @Composable
-private fun SearchField(modifier: Modifier, query: String, change: (String) -> Unit, submit: () -> Unit, back: (() -> Unit)?) {
+internal fun SearchField(modifier: Modifier, query: String, change: (String) -> Unit, submit: () -> Unit, back: (() -> Unit)?, hint: String = "Трек или исполнитель") {
     TextField(value = query, onValueChange = change, singleLine = true,
         modifier = modifier.fillMaxWidth().padding(horizontal = Metrics.gutter).padding(bottom = Metrics.gap),
         shape = CircleShape,
-        placeholder = { Text("Трек или исполнитель", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = {
-            if (back != null) PlainAction("Закрыть поиск", back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
-            else PlainAction("Найти", submit, enabled = query.isNotBlank()) { Icon(Icons.Rounded.Search, null) }
+            PlainAction(if (back != null) "Закрыть поиск" else "Найти", back ?: submit, enabled = back != null || query.isNotBlank()) {
+                SearchMorph(back != null)
+            }
         },
         trailingIcon = {
             if (query.isNotEmpty()) PlainAction("Очистить", { change("") }) { Icon(Icons.Rounded.Clear, null) }

@@ -38,4 +38,5 @@ internal fun LyricsOptions(a: Appearance, change: Change) {
     }
     if (busy != null) LinearProgressIndicator({ models.progress / 100f }, Modifier.fillMaxWidth())
     models.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    LyricsCacheOptions()
 }

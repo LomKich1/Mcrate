@@ -84,6 +84,12 @@ class McrateApplication : Application() {
         }
     }
     internal suspend fun trackLink(id: String) = withContext(Dispatchers.IO) { catalog.trackLink(id) }
+    internal suspend fun clearLyricsCache() = withContext(Dispatchers.IO) {
+        accounts.clearLyricsCache()
+        routes.clearLyricsCache()
+        Transcript.clear(this@McrateApplication)
+    }
+
     internal suspend fun lyrics(song: Song) = withContext(Dispatchers.IO) { catalog.songText(song.info()) }
 
     internal fun searchTracks(query: String, source: String) = searchCoordinator.searchTracks(query, source)

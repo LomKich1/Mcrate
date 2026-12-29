@@ -74,6 +74,10 @@ fn project(lyrics: Lyrics) -> SongText {
 
 #[uniffi::export]
 impl OnlineCatalog {
+    pub fn clear_lyrics_cache(&self) {
+        self.lyrics.clear_cache();
+    }
+
     pub fn song_text(&self, song: SongInfo) -> Result<Option<SongText>, CatalogError> {
         let mut query = LyricsQuery::new(song.title, song.artist);
         if song.duration_ms >= 1000 {
