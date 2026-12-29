@@ -114,24 +114,34 @@ fn glass_quality(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
 }
 
 /// В процентах удобнее вводить небольшую дисперсию и сравнивать множители с исходными 100 %.
-fn percent_slider(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
-    /// Единичный множитель соответствует 100 %.
-    const PERCENT_SCALE: f32 = 100.0;
-    let mut percent = *value * PERCENT_SCALE;
-    let slider = egui::Slider::new(&mut percent, range.start() * PERCENT_SCALE..=range.end() * PERCENT_SCALE);
-    if ui.add(slider.fixed_decimals(0).suffix(" %").text(label)).changed() {
-        *value = percent / PERCENT_SCALE;
+fn glass_slider(ui: &mut Ui, theme: &Theme, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, percent: bool) {
+    let (scale, digits, suffix) = if percent { (100.0, 0, " %") } else { (1.0, 1, "") };
+    let range = range.start() * scale..=range.end() * scale;
+    let mut shown = *value * scale;
+    let before = shown;
+    if theme.glass_active() {
+        ui.horizontal(|ui| {
+            crate::ui::widgets::setting_bar(ui, theme, label, &mut shown, range.clone());
+            ui.add(egui::DragValue::new(&mut shown).range(range).fixed_decimals(digits).speed(if percent { 1.0 } else { 0.1 }).suffix(suffix));
+            ui.label(label);
+        });
+    } else {
+        ui.add(egui::Slider::new(&mut shown, range).fixed_decimals(digits).suffix(suffix).text(label));
+    }
+    if shown != before {
+        let precision = if percent { 1.0 } else { 10.0 };
+        *value = (shown * precision).round() / precision / scale;
     }
 }
 
 /// Сохраняем шкалы размытия и преломления из прежних настроек.
 fn glass_material_sliders(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) {
     if theme.glass_active() {
-        borderless_slider_style(ui, theme);
         ui.spacing_mut().item_spacing.y = SLIDER_GAP;
     }
-    ui.add(egui::Slider::new(&mut s.blur_radius, GraphicsSettings::GLASS_BLUR).fixed_decimals(1).text("Размытие"));
-    ui.add(egui::Slider::new(&mut s.refraction, GraphicsSettings::GLASS_REFRACTION).fixed_decimals(1).text("Преломление"));
+    glass_slider(ui, theme, "Размытие", &mut s.blur_radius, GraphicsSettings::GLASS_BLUR, false);
+    glass_slider(ui, theme, "Преломление", &mut s.refraction, GraphicsSettings::GLASS_REFRACTION, false);
+    let percent_slider = |ui: &mut Ui, label: &str, value: &mut f32, range| glass_slider(ui, theme, label, value, range, true);
     percent_slider(ui, "Хроматическая аберрация", &mut s.glass_chromatic, GraphicsSettings::GLASS_FRACTION);
     ui.label(
         RichText::new("Цветная кайма заметна только на преломляющих краях. Для нейтрального стекла выставьте 0 %.")
@@ -149,19 +159,6 @@ fn glass_material_sliders(ui: &mut Ui, theme: &Theme, s: &mut GraphicsSettings) 
     percent_slider(ui, "Интенсивность тени", &mut s.glass_shadow, GraphicsSettings::GLASS_FACTOR);
     percent_slider(ui, "Насыщенность", &mut s.glass_saturation, GraphicsSettings::GLASS_FACTOR);
     percent_slider(ui, "Плотность стекла", &mut s.glass_opacity, GraphicsSettings::GLASS_FRACTION);
-}
-
-/// Ползунки egui без обводки ручки. Дорожка и ручка в покое берут один цвет, поэтому он плотнее обычной
-/// плёнки; под курсором ручка белеет. Обводка остаётся только у ручки в фокусе с клавиатуры.
-fn borderless_slider_style(ui: &mut Ui, theme: &Theme) {
-    let on = theme.palette.on_surface;
-    let widgets = &mut ui.visuals_mut().widgets;
-    widgets.inactive.bg_fill = with_alpha(on, 110);
-    widgets.inactive.fg_stroke = Stroke::NONE;
-    widgets.hovered.bg_fill = with_alpha(on, 180);
-    widgets.hovered.fg_stroke = Stroke::NONE;
-    widgets.active.bg_fill = on;
-    widgets.active.fg_stroke = Stroke::new(1.5, theme.palette.primary);
 }
 
 /// Строка-заголовок раскрывающегося блока: название, подпись и шеврон, который

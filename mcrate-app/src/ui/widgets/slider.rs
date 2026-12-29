@@ -19,6 +19,43 @@ pub(crate) fn slider_bar(ui: &mut Ui, theme: &Theme, width: f32, frac: f32, enab
     bar(ui, theme, BarSpec { width, frac, enabled, label, wave: None })
 }
 
+/// Те же жесты и оформление, что у громкости, с переводом доли в диапазон настройки.
+pub(crate) fn setting_bar(ui: &mut Ui, theme: &Theme, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    let width = (ui.available_width() * 0.35).clamp(90.0, 190.0);
+    let frac = egui::remap_clamp(*value, range.clone(), 0.0..=1.0);
+    let enabled = ui.is_enabled();
+    if let Some(t) = slider_bar(ui, theme, width, frac, enabled, label).value.filter(|_| enabled) {
+        *value = egui::lerp(range, t);
+    }
+}
+
+#[test]
+fn glass_settings_map_pointer_to_signed_range_and_respect_disabled_state() {
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+    let theme = Theme::new(&crate::settings::GraphicsSettings { design: Design::LiquidGlass, ..Default::default() });
+    for enabled in [false, true] {
+        let ctx = egui::Context::default();
+        let mut value = -0.5;
+        let mut point = Pos2::ZERO;
+        for frame in 0..3 {
+            let mut input = RawInput::default();
+            if frame > 0 {
+                input.events.push(Event::PointerMoved(point));
+                input.events.push(Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: frame == 1, modifiers: Modifiers::NONE });
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(400.0);
+                ui.add_enabled_ui(enabled, |ui| {
+                    point = ui.cursor().min + vec2(70.0, 12.0);
+                    setting_bar(ui, &theme, "Яркость", &mut value, -0.5..=0.5);
+                });
+            });
+            output.textures_delta.clear();
+        }
+        assert!((value - if enabled { 0.0 } else { -0.5 }).abs() < 0.01, "{enabled}: {value}");
+    }
+}
+
 /// Прогрессбар мини-плеера: в Material 3 волнистый, в Liquid Glass обычный ползунок. `playing`: звук сейчас идёт.
 pub(crate) fn seek_bar(ui: &mut Ui, theme: &Theme, width: f32, (frac, enabled, playing): (f32, bool, bool)) -> BarOutput {
     bar(ui, theme, BarSpec { width, frac, enabled, label: "Перемотка", wave: Some(playing) })

@@ -43,7 +43,7 @@ pub(super) use search_text::animated_edit;
 pub(crate) use segment::{SegmentPos, apply_list_gap, plate_shape, pressed_radius, segment_gap, segment_radius, segment_shape, snap_plate};
 pub(crate) use selectable::{SelectableText, selectable_galley};
 pub(super) use slider::smooth_rect;
-pub(crate) use slider::{seek_bar, slider_bar};
+pub(crate) use slider::{seek_bar, setting_bar, slider_bar};
 pub(crate) use text::elided;
 pub(crate) use track_columns::{ColumnSpec, RowCells, track_columns_header};
 pub(crate) use track_links::{

@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{Align, Context, CursorIcon, Frame, Layout, Margin, Modal, RichText, ScrollArea, Sense, Slider, TextureHandle, Ui, vec2};
+use egui::{Align, Context, CursorIcon, Frame, Layout, Margin, Modal, RichText, ScrollArea, Sense, TextureHandle, Ui, vec2};
 use mcrate_core::genres::now_secs;
 use mcrate_core::paths;
 use mcrate_providers::wallpaper;
@@ -264,7 +264,10 @@ fn glass_controls(ui: &mut Ui, theme: &Theme, style: &mut BackgroundStyle) {
     });
     ui.add_space(6.0);
     let mut slider = |label: &str, value: &mut f32, range: RangeInclusive<f32>| {
-        ui.add(Slider::new(value, range).text(label).show_value(false));
+        ui.horizontal(|ui| {
+            super::widgets::setting_bar(ui, theme, label, value, range);
+            ui.label(label);
+        });
     };
     slider("Приближение", &mut style.zoom, 1.0..=4.0);
     slider("Яркость", &mut style.brightness, -0.5..=0.5);
