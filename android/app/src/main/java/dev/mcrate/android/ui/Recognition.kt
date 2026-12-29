@@ -40,12 +40,17 @@ internal fun RecognizedText(app: McrateApplication, song: Song, player: Player, 
             data = withContext(Dispatchers.Default) {
                 if (reference == null) transcript.text(words) else alignLyrics(reference, words)
             }
-            if (data == null) message = "Не удалось надёжно сопоставить слова"
+            // Сохраняем исходную разметку при несовпадении версии трека, не запускаем тот же кеш по кругу.
+            if (data == null && reference != null) {
+                data = reference
+                message = "Показан исходный текст без новых меток"
+            }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { message = "Ошибка распознавания. Проверьте файл и модель." }
         finally { busy = false }
     }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        if (data === reference && data != null) message?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.labelMedium) }
         if (data == null) {
             if (busy) Text(if (seconds < 0) "Ожидаем полный трек в кеше…" else "Whisper ${model.title} · ${seconds} с")
             else {

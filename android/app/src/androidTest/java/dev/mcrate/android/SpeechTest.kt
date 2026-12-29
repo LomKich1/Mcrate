@@ -32,6 +32,19 @@ class SpeechTest {
         Unit
     }
 
+    @Test fun partialLyricsKeepOriginalTextAndSeparateRefrains() {
+        val lines = listOf(LineInfo(1000, "Яркая синяя комета"), LineInfo(4000, "Облака"), LineInfo(6000, "Яркая синяя комета"))
+        val heard = listOf(WordInfo(1100, 1300, "яркая"), WordInfo(2000, 2200, "кометы"), WordInfo(6400, 6600, "комета"))
+        val result = checkNotNull(alignLyrics(SongText(lines, false, "test"), heard))
+        check(result.lines.map { it.text } == lines.map { it.text })
+        check(result.lines.map { it.timeMs } == lines.map { it.timeMs })
+        check(result.lines.map { it.words.size } == listOf(2, 0, 1))
+        check(result.lines.last().words.single().startMs == 6400L)
+        val plain = SongText(lines.map { it.copy(timeMs = -1) }, false, "test")
+        check(checkNotNull(alignLyrics(plain, heard)).lines.joinToString("\n") { it.text } == lines.joinToString("\n") { it.text })
+        check(alignLyrics(plain, listOf(WordInfo(1, 2, "другое"))) == null)
+    }
+
     @Test fun chooseModel() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val prefs = activity.preferences()
