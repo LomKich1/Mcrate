@@ -909,9 +909,13 @@ fn liked_track_values(items: &[Value]) -> Vec<Value> {
     items.iter().map(|item| &item["track"]).filter(|track| track.is_object()).cloned().collect()
 }
 
-/// Идентификатор SoundCloud это число; всё остальное в адрес не подставляем (чтобы из id нельзя было сделать другой путь).
+/// MONETIZE не означает превью. Доступность конкретного варианта определяет ответ сервиса.
+fn full_track_policy(track: &Value) -> bool {
+    matches!(track["policy"].as_str(), Some("ALLOW" | "MONETIZE"))
+}
+
 fn may_download(track: &Value) -> bool {
-    track["downloadable"] == true && track["has_downloads_left"] == true && track["policy"] == "ALLOW"
+    track["downloadable"] == true && track["has_downloads_left"] == true && full_track_policy(track)
 }
 
 #[test]
@@ -920,10 +924,16 @@ fn a_playable_stream_is_not_a_download_grant() {
     assert!(!may_download(&track));
     track["has_downloads_left"] = true.into();
     assert!(may_download(&track));
+    track["policy"] = "MONETIZE".into();
+    assert!(may_download(&track));
+    track["downloadable"] = false.into();
+    assert!(!may_download(&track));
+    track["downloadable"] = true.into();
     track["policy"] = "BLOCK".into();
     assert!(!may_download(&track));
 }
 
+/// Идентификатор SoundCloud это число; всё остальное в адрес не подставляем.
 fn numeric_id(id: &str) -> ProviderResult<&str> {
     if !id.is_empty() && id.len() <= 20 && id.chars().all(|c| c.is_ascii_digit()) {
         Ok(id)
@@ -1100,8 +1110,7 @@ fn parse_playlist(item: &Value, kind: AlbumKind) -> Option<PlaylistInfo> {
 
 /// Превращает один найденный трек из JSON в наш Track. None = трек нам не подходит.
 fn parse_item(item: &Value) -> Option<(Track, CachedTrack)> {
-    // ALLOW = полное воспроизведение. SNIP = только 30-секундное превью, BLOCK = нельзя
-    if item["policy"].as_str() != Some("ALLOW") || item["streamable"].as_bool() == Some(false) {
+    if !full_track_policy(item) || item["streamable"].as_bool() == Some(false) {
         return None;
     }
     let transcodings = parse_transcodings(item);
@@ -1211,6 +1220,7 @@ fn parse_transcodings(item: &Value) -> Vec<Transcoding> {
         .as_array()
         .map(|list| {
             list.iter()
+                .filter(|tc| tc["snipped"] != true)
                 .filter_map(|tc| {
                     Some(Transcoding {
                         url: tc["url"].as_str()?.to_string(),
@@ -1498,6 +1508,23 @@ mod tests {
         assert_eq!(parse_item(&item).unwrap().0.cover_url, None);
         item["user"]["avatar_url"] = json!("javascript:alert(1)"); // не http(s)
         assert_eq!(parse_item(&item).unwrap().0.cover_url, None);
+    }
+
+    #[test]
+    fn monetized_tracks_keep_full_streams_but_not_previews() {
+        let mut item = sample("MONETIZE");
+        let (track, streams) = parse_item(&item).unwrap();
+        assert_eq!(track.id, "123456");
+        assert_eq!(streams.transcodings.len(), 4);
+        item["streamable"] = false.into();
+        assert!(parse_item(&item).is_none());
+        item["streamable"] = true.into();
+        item["media"]["transcodings"][0]["snipped"] = true.into();
+        assert_eq!(parse_item(&item).unwrap().1.transcodings.len(), 3);
+        for stream in item["media"]["transcodings"].as_array_mut().unwrap() {
+            stream["snipped"] = true.into();
+        }
+        assert!(parse_item(&item).is_none());
     }
 
     #[test]
