@@ -43,7 +43,7 @@ internal fun SearchPage(music: Music, list: LazyListState, padding: PaddingValue
     var editing by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     fun finish() { editing = false; focus.clearFocus() }
-    val hints = if (editing && query.isNotBlank() && query.trim() == state.query && state.source == "all")
+    val hints = if (editing && WindowInsets.isImeVisible && query.isNotBlank() && query.trim() == state.query && state.source == "all")
         state.suggestions.take(SUGGESTION_LIMIT) else emptyList()
     fun request(text: String, typing: Boolean) {
         query = text
