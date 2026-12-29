@@ -146,7 +146,7 @@ impl YoutubeMusicProvider {
         let (Some(cookie), Some(authorization)) = (secret(&auth.cookie), secret(&authorization_header(&auth.sapisid, now_secs()))) else {
             return Err(ProviderError::NotAuthorized);
         };
-        let resp = self
+        let request = self
             .client
             .post(&url)
             .header("Content-Type", "application/json")
@@ -156,17 +156,14 @@ impl YoutubeMusicProvider {
             .header("X-Goog-AuthUser", "0")
             .header("Authorization", authorization)
             .header("Cookie", cookie)
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(mcrate_net::http::net_err)?;
-        let status = resp.status();
+            .body(body.to_string());
+        let read = matches!(path, "browse" | "account/account_menu");
+        let (status, text) = mcrate_net::read_retry::read_text(request, read).await.map_err(mcrate_net::http::net_err)?;
         match status.as_u16() {
             401 | 403 => return Err(ProviderError::NotAuthorized),
             _ if !status.is_success() => return Err(ProviderError::Network(format!("код {status} от YouTube"))),
             _ => {}
         }
-        let text = resp.text().await.map_err(mcrate_net::http::net_err)?;
         serde_json::from_str(&text).map_err(|_| ProviderError::UnexpectedResponse("ответ YouTube не похож на JSON".to_string()))
     }
 

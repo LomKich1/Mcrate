@@ -31,10 +31,8 @@ class OnlineTest {
         check(before.tracks.isNotEmpty() && before.suggestions.isNotEmpty())
         val counts = before.tracks.groupingBy { it.source }.eachCount()
         android.util.Log.i("McrateSearchTest", "Первая страница: $counts, ошибка: ${before.error}")
-        if (counts.size == 2) {
-            val pairs = counts.values.min()
-            check(before.tracks.take(pairs * 2).chunked(2).all { it[0].source != it[1].source })
-        }
+        // Если второй сервис опоздал, он дополняет уже видимый список без перестановки строк.
+        check(before.tracks.distinctBy { it.id }.size == before.tracks.size)
         instrumentation.runOnMainSync {
             check(app.searchCoordinator.autoLoadMore && app.searchCoordinator.canLoadMore())
             app.searchCoordinator.loadMore()
@@ -45,6 +43,27 @@ class OnlineTest {
         assertTrue(after.size > before.tracks.size)
         assertEquals(before.tracks, after.take(before.tracks.size))
         assertEquals(after.size, after.distinctBy { it.id }.size)
+    }
+
+    @Test
+    fun titleBeforeArtistAndRapidReplacement() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("pages") == "true")
+        check(context.packageName == "dev.mcrate.android.smoke")
+        for (text in listOf("Кино Группа крови", "Группа крови — Кино", "группа крови кино")) {
+            instrumentation.runOnMainSync {
+                app.searchTracks("устаревший запрос", "all")
+                app.searchTracks(text, "all")
+            }
+            waitFor("Таймаут поиска") { !app.search.value.loading }
+            val state = app.search.value
+            check(state.query == text)
+            val hits = state.tracks.filter { song ->
+                val label = "${song.artist} ${song.title}".lowercase()
+                listOf("кино", "группа", "крови").all { it in label }
+            }
+            android.util.Log.i("McrateSearchTest", "$text: совпадения ${hits.groupingBy { it.source }.eachCount()}, ошибка: ${state.error}")
+            check(hits.isNotEmpty()) { "Не найден трек: $text, ${state.error}" }
+        }
     }
 
     /// Проверяем только публичные метаданные каталога. Потоки аудио не открываются.
@@ -111,7 +130,7 @@ class OnlineTest {
     }
 
     private fun waitFor(message: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 50000
+        val deadline = SystemClock.elapsedRealtime() + 75000
         while (SystemClock.elapsedRealtime() < deadline) {
             var done = false
             instrumentation.runOnMainSync { done = condition() }

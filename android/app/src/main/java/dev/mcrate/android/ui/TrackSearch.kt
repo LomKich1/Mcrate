@@ -46,7 +46,13 @@ internal fun SearchMorph(back: Boolean) {
     }
 }
 
-internal fun String.searchTerms() = lowercase().replace('ё', 'е').split(Regex("\\s+")).filter { it.isNotBlank() }
+private val separators = Regex("[^\\p{L}\\p{N}]+")
+private val fieldTag = Regex("(?:^|\\s)(?:artist|track|album|трек|исполнитель):")
+internal fun String.searchTerms(): List<String> {
+    val query = lowercase().replace('ё', 'е').trim()
+    if (query.isBlank()) return emptyList()
+    return query.replace(fieldTag, " ").split(separators).filter { it.isNotBlank() }.ifEmpty { listOf(query) }
+}
 internal fun String.matchesTerms(terms: List<String>): Boolean {
     if (terms.isEmpty()) return true
     val haystack = lowercase().replace('ё', 'е')

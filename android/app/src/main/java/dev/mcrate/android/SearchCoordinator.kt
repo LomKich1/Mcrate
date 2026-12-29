@@ -10,6 +10,9 @@ import uniffi.mcrate_ffi.CloudProfile
 import uniffi.mcrate_ffi.OnlineCatalog
 import uniffi.mcrate_ffi.SongInfo
 import uniffi.mcrate_ffi.suggestions
+import uniffi.mcrate_ffi.SearchJob
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.resume
 
 /// Пауза нужна только при редактировании, а не при выборе готовой подсказки.
 private const val TYPING_DELAY_MS = 280L
@@ -73,7 +76,7 @@ internal class SearchCoordinator(
         if (searchArtists) artistSearch = scope.launch {
             if (typing) delay(TYPING_DELAY_MS)
             profiles.value = withContext(artistIo) {
-                try { catalog().searchSoundcloudArtists(text) }
+                try { cancellableSearch { job -> catalog().searchSoundcloudArtists(text, job) } }
                 catch (_: CatalogException) { emptyList() } // Останутся авторы из треков.
             }
         }
@@ -91,12 +94,23 @@ internal class SearchCoordinator(
         results.value = base.copy(loading = true)
         searching = scope.launch {
             if (typing) delay(TYPING_DELAY_MS)
-            // Публикуем страницу и подсказки одновременно, независимо от порядка ответов.
-            val replies = pending.map { provider ->
+            val tasks = pending.map { provider ->
                 val cursor = provider.cursor
                 async(searches) { fetch(provider, base.query, cursor) }
-            }.awaitAll()
-            val next = withContext(searches) { merge(base, replies) }
+            }
+            // Быстрые ответы чередуем, но из-за медленного сервиса не блокируем всю выдачу.
+            // Уже видимые строки не переставляем после прихода второй страницы.
+            var shown = base
+            if (tasks.size > 1) {
+                val first = kotlinx.coroutines.selects.select<Reply> { tasks.forEach { it.onAwait { reply -> reply } } }
+                if (first.tracks.isNotEmpty() && withTimeoutOrNull(250L) { tasks.awaitAll() } == null) {
+                    shown = withContext(Dispatchers.Default) { merge(base, listOf(first)) }
+                    ensureActive()
+                    results.value = shown.copy(loading = true)
+                }
+            }
+            val replies = tasks.awaitAll()
+            val next = withContext(Dispatchers.Default) { merge(shown, replies) }
             ensureActive()
             replies.forEach { it.commit() }
             autoLoadMore = next.tracks.size > base.tracks.size
@@ -105,10 +119,11 @@ internal class SearchCoordinator(
         }
     }
 
-    private fun fetch(provider: Provider, query: String, cursor: String?): Reply = try {
+    private suspend fun fetch(provider: Provider, query: String, cursor: String?): Reply = try {
         val state = routes?.state?.value
-        fun request() = catalog().searchPage(provider.source.providerKey(), query, cursor)
+        suspend fun request() = cancellableSearch { job -> catalog().searchPage(provider.source.providerKey(), query, cursor, job) }
         val page = try { request() } catch (e: CatalogException.Network) {
+            currentCoroutineContext().ensureActive()
             val cloud = provider.source == "soundcloud"
             if (routes?.rotate(cloud, if (cloud) state?.sc else state?.yt) != true) throw e
             request()
@@ -120,6 +135,15 @@ internal class SearchCoordinator(
         // Не показываем исходный текст исключений: он может содержать адрес запроса.
         val message = (error as? CatalogException)?.userMessage() ?: "Не удалось выполнить поиск."
         Reply(provider, error = "${sourceName(provider.source)}: $message")
+    }
+}
+
+/// Отмена корутины должна освободить поток UniFFI до окончания сетевого таймаута.
+private suspend fun <T> cancellableSearch(request: (SearchJob) -> T): T = suspendCancellableCoroutine { continuation ->
+    SearchJob().use { job ->
+        continuation.invokeOnCancellation { runCatching { job.cancel() } }
+        try { continuation.resume(request(job)) }
+        catch (error: Exception) { continuation.resumeWithException(error) }
     }
 }
 

@@ -74,20 +74,17 @@ impl YoutubeMusicProvider {
     /// POST с JSON-телом; ответ разбираем в `Value`. Тело ответа в сообщения об ошибках не кладём:
     /// в нём бывают ссылки с подписями.
     async fn post_json(&self, url: &str, body: &Value) -> ProviderResult<Value> {
-        let resp = self
+        let request = self
             .client
             .post(url)
             .header("Content-Type", "application/json")
             .header("Origin", "https://music.youtube.com")
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(net_err)?;
-        let status = resp.status();
+            .body(body.to_string());
+        // В этом методе InnerTube использует POST для чтения поиска, каталога и данных плеера.
+        let (status, text) = mcrate_net::read_retry::read_text(request, true).await.map_err(net_err)?;
         if !status.is_success() {
             return Err(ProviderError::Network(format!("код {status} от YouTube")));
         }
-        let text = resp.text().await.map_err(net_err)?;
         serde_json::from_str(&text).map_err(|_| ProviderError::UnexpectedResponse("ответ YouTube не похож на JSON".to_string()))
     }
 }

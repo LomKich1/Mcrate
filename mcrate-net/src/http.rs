@@ -49,8 +49,8 @@ pub fn routed_client(proxy: Option<String>) -> Result<reqwest::Client, ProviderE
     }
     builder
         .user_agent(USER_AGENT)
-        .connect_timeout(Duration::from_secs(10)) // на установку соединения даём 10 секунд
-        .read_timeout(Duration::from_secs(30)) // если данные не приходят 30 секунд подряд, сдаёмся
+        .connect_timeout(Duration::from_secs(15)) // даём время на подключение через медленный туннель
+        .read_timeout(Duration::from_secs(45)) // лимит простоя, а не всего скачивания
         // (общий таймаут на запрос не ставим: большой файл может честно качаться дольше)
         .build()
         .map_err(net_err)

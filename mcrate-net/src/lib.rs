@@ -8,6 +8,7 @@ pub mod drm; // типы DRM и строгая проверка scheme_type из
 #[cfg(not(target_os = "android"))]
 pub mod widevine; // загрузка и инициализация Widevine CDM (widevinecdm.dll)
 pub mod http;
+pub mod read_retry;
 pub mod progress; // состояние идущей загрузки (играть, пока качается)
 pub mod stream;
 pub mod ts; // разбор MPEG-TS (звук внутри HLS-кусков)

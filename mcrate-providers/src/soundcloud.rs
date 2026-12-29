@@ -362,9 +362,7 @@ impl SoundCloudProvider {
             if let Some(agent) = user_agent {
                 request = request.header(reqwest::header::USER_AGENT, agent);
             }
-            let resp = request.send().await.map_err(net_err)?;
-            let status = resp.status();
-            let body = resp.text().await.map_err(net_err)?;
+            let (status, body) = mcrate_net::read_retry::read_text(request, method == reqwest::Method::GET).await.map_err(net_err)?;
             // Проверяем раньше повтора: client_id тут ни при чём, а лишние запросы только усиливают подозрения антибота.
             if is_bot_check_response(status.as_u16(), &body) {
                 eprintln!("SoundCloud: антибот требует капчу на {}", url.path());
@@ -1310,13 +1308,15 @@ async fn fetch_client_id(client: &reqwest::Client) -> ProviderResult<String> {
     // Мобильная страница отдаёт публичный идентификатор приложения прямо в конфигурации.
     // Для холодного старта не нужно загружать весь набор десктопных скриптов.
     #[cfg(target_os = "android")]
-    if let Ok(Ok(Some(id))) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+    if let Ok(Ok(Some(id))) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
         let response = client.get("https://m.soundcloud.com/").send().await?.error_for_status()?;
         Ok::<_, reqwest::Error>(mobile_client_id(&response.text().await?))
     }).await {
         return Ok(id);
     }
-    let html = client.get("https://soundcloud.com/").send().await.map_err(net_err)?.text().await.map_err(net_err)?;
+    let (status, html) = mcrate_net::read_retry::read_text(client.get("https://soundcloud.com/"), true).await.map_err(net_err)?;
+    if is_bot_check_response(status.as_u16(), &html) { return Err(ProviderError::BotCheck); }
+    if !status.is_success() { return Err(ProviderError::Network(format!("SoundCloud: {status}"))); }
     let scripts = find_script_urls(&html);
     let mut failed = 0; // сколько скриптов не скачалось
     // rev() = с конца: client_id обычно лежит в последних скриптах

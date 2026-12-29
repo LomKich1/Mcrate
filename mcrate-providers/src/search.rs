@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use mcrate_core::{MusicProvider, ProviderKind, Track};
+use mcrate_core::{MusicProvider, ProviderError, ProviderKind, ProviderResult, Track, track_query::TrackQuery};
 use tokio::runtime::Handle; // Handle = «ручка» среды tokio: через неё запускают задачи
 
 /// Сколько ждать после последнего изменения запроса, прежде чем идти в сеть
@@ -74,6 +74,7 @@ struct Source {
     kind: ProviderKind,
     backend: Backend,
     status: SourceStatus,
+    cancel: Option<tokio::task::AbortHandle>,
 }
 
 /// Ответ фоновой задачи: к какому запросу и от какого источника.
@@ -132,7 +133,7 @@ impl UnifiedSearch {
     }
 
     fn with_source(mut self, kind: ProviderKind, backend: Backend, status: SourceStatus) -> Self {
-        self.sources.push(Source { kind, backend, status });
+        self.sources.push(Source { kind, backend, status, cancel: None });
         self
     }
 
@@ -260,6 +261,7 @@ impl UnifiedSearch {
         let empty = self.query.is_empty();
         let scope = self.scope;
         for source in &mut self.sources {
+            if let Some(previous) = source.cancel.take() { previous.abort(); }
             source.status = match &source.backend {
                 _ if !scope.includes(source.kind) => SourceStatus::Idle,
                 Backend::Unavailable(reason) => SourceStatus::Unavailable(reason.clone()),
@@ -306,7 +308,8 @@ impl UnifiedSearch {
             let (provider, query) = (Arc::clone(provider), self.query.clone());
             let (tx, request) = (self.tx.clone(), self.request);
             // Две задачи: паника во внутренней приходит во внешнюю как ошибка, и источник не «ищет вечно».
-            let job = self.runtime.spawn(async move { provider.search(&query).await });
+            let job = self.runtime.spawn(async move { interactive(provider.as_ref(), &query).await });
+            source.cancel = Some(job.abort_handle());
             self.runtime.spawn(async move {
                 let result = match job.await {
                     Ok(answer) => answer.map_err(|e| e.to_string()),
@@ -316,6 +319,31 @@ impl UnifiedSearch {
             });
         }
     }
+}
+
+/// Общий предел для интерактивного поиска, включая сетевые повторы.
+pub const SEARCH_WAIT: Duration = Duration::from_secs(60);
+
+pub async fn interactive(provider: &dyn MusicProvider, input: &str) -> ProviderResult<Vec<Track>> {
+    let query = TrackQuery::new(input);
+    let first = tokio::time::timeout(SEARCH_WAIT, provider.search(&query.primary)).await
+        .map_err(|_| ProviderError::Network("Истекло время поиска".into()))??;
+    Ok(ranked(provider, &query, first).await)
+}
+
+/// Дополнительный поиск только на первой странице и только при отсутствии хорошего совпадения.
+/// Оригинальная выдача остаётся доступной даже при отказе альтернативного запроса.
+pub async fn ranked(provider: &dyn MusicProvider, query: &TrackQuery, mut tracks: Vec<Track>) -> Vec<Track> {
+    let enough = |items: &[Track]| items.iter().any(|t| query.score(t) > 0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    for variant in query.alternatives() {
+        if enough(&tracks) { break; }
+        let Ok(Ok(extra)) = tokio::time::timeout_at(deadline, provider.search(&variant)).await else { break };
+        let hits = extra.into_iter().filter(|t| query.score(t) > 0).collect();
+        append_unique(&mut tracks, hits);
+    }
+    tracks.sort_by_cached_key(|t| std::cmp::Reverse(query.score(t)));
+    tracks
 }
 
 /// Дописывает в `list` треки, которых там ещё нет (сравниваются сервис и id). Возвращает, сколько добавлено.
@@ -429,6 +457,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
             search.poll(Instant::now());
         }
+    }
+
+    #[test]
+    fn reversed_lookup_promotes_matches_without_losing_original_results() {
+        let rt = runtime();
+        let source = Fake::new(ProviderKind::SoundCloud, &["hit", "hit"]);
+        let query = TrackQuery::new("Into Dust — Mazzy Starr");
+        let other = Track { title: "Dust".into(), id: "other".into(), ..Default::default() };
+        let rows = rt.block_on(ranked(&source, &query, vec![other]));
+        assert_eq!(source.calls(), ["Mazzy Starr Into Dust"]);
+        assert_eq!(rows.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["hit", "other"]);
+        let _ = rt.block_on(ranked(&source, &query, rows));
+        assert_eq!(source.calls().len(), 1);
     }
 
     #[test]

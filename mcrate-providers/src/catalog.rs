@@ -21,8 +21,8 @@ fn client() -> ProviderResult<Client> {
         .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
         .user_agent(concat!("Mcrate/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
         .build()
         .map_err(mcrate_net::http::net_err)
 }
@@ -37,16 +37,14 @@ fn token(value: &str) -> ProviderResult<&str> {
 
 /// Не пересылаем пользователю тело ответа: в том числе в ошибках VK бывают параметры запроса.
 async fn json(request: RequestBuilder) -> ProviderResult<Value> {
-    let response = request.send().await.map_err(mcrate_net::http::net_err)?;
-    let status = response.status();
+    let (status, text) = mcrate_net::read_retry::read_text(request, true).await.map_err(mcrate_net::http::net_err)?;
     if matches!(status.as_u16(), 401 | 403) {
         return Err(ProviderError::NotAuthorized);
     }
     if !status.is_success() {
         return Err(ProviderError::Network(format!("HTTP {}", status.as_u16())));
     }
-    let bytes = response.bytes().await.map_err(mcrate_net::http::net_err)?;
-    serde_json::from_slice(&bytes).map_err(|_| ProviderError::UnexpectedResponse("ожидался JSON".into()))
+    serde_json::from_str(&text).map_err(|_| ProviderError::UnexpectedResponse("ожидался JSON".into()))
 }
 
 fn tracks(items: &Value, parse: fn(&Value) -> Option<Track>) -> ProviderResult<Vec<Track>> {

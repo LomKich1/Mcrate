@@ -86,8 +86,8 @@ impl OnlineCatalog {
 
 #[uniffi::export]
 impl OnlineCatalog {
-    pub fn search_soundcloud_artists(&self, query: String) -> Result<Vec<crate::account::CloudProfile>, CatalogError> {
-        let artists = self.artist_request(self.soundcloud.search_artists(query.trim()))?;
+    pub fn search_soundcloud_artists(&self, query: String, job: std::sync::Arc<crate::online::SearchJob>) -> Result<Vec<crate::account::CloudProfile>, CatalogError> {
+        let artists = self.runtime.block_on(job.run(self.soundcloud.search_artists(query.trim())))?;
         Ok(artists.into_iter().map(Into::into).collect())
     }
 

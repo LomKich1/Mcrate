@@ -215,15 +215,9 @@ impl MusicProvider for LocalProvider {
 
     /// Поиск по названию и исполнителю без учёта регистра. Пустой запрос = все треки.
     async fn search(&self, query: &str) -> ProviderResult<Vec<Track>> {
-        let q = query.to_lowercase();
+        let q = mcrate_core::track_query::TrackQuery::new(query);
         let entries = self.entries.read().unwrap();
-        Ok(entries
-            .iter()
-            .filter(|e| {
-                q.is_empty() || e.track.title.to_lowercase().contains(&q) || e.track.artists.iter().any(|a| a.to_lowercase().contains(&q))
-            })
-            .map(|e| e.track.clone())
-            .collect())
+        Ok(entries.iter().filter(|e| q.matches(&e.track)).map(|e| e.track.clone()).collect())
     }
 
     async fn get_stream(&self, track: &Track) -> ProviderResult<StreamSource> {
@@ -410,6 +404,8 @@ mod tests {
         // to_lowercase понимает кириллицу: заглавные и строчные считаются одинаковыми
         assert_eq!(p.search("кино").await.unwrap().len(), 1);
         assert_eq!(p.search("ГРУППА").await.unwrap().len(), 1);
+        assert_eq!(p.search("Группа крови — Кино").await.unwrap().len(), 1);
+        assert_eq!(p.search("кино крови").await.unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

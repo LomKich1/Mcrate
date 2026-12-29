@@ -96,6 +96,29 @@ fn location(source: StreamSource) -> Result<AudioLocation, CatalogError> {
     }
 }
 
+/// У каждого запроса свой сигнал: новая строка ввода прерывает сеть и отложенные повторы.
+#[derive(uniffi::Object)]
+pub struct SearchJob(tokio::sync::Notify);
+
+#[uniffi::export]
+impl SearchJob {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> { Arc::new(Self(tokio::sync::Notify::new())) }
+    pub fn cancel(&self) { self.0.notify_one(); }
+}
+
+impl SearchJob {
+    pub(super) async fn run<T>(&self, future: impl std::future::Future<Output = Result<T, ProviderError>>) -> Result<T, CatalogError> {
+        tokio::select! {
+            biased;
+            _ = self.0.notified() => Err(CatalogError::Unavailable),
+            answer = tokio::time::timeout(mcrate_providers::search::SEARCH_WAIT + std::time::Duration::from_secs(5), future) => {
+                answer.map_err(|_| CatalogError::Network)?.map_err(CatalogError::from)
+            }
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct OfflineDownload(mcrate_net::DownloadProgress);
 
@@ -212,29 +235,31 @@ impl OnlineCatalog {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let tracks = self.runtime.block_on(provider.search(query.trim()))?;
+        let tracks = self.runtime.block_on(mcrate_providers::search::interactive(provider, &query))?;
         Ok(tracks.iter().map(SongInfo::from).collect())
     }
 
-    pub fn search_page(&self, source: String, query: String, cursor: Option<String>) -> Result<SearchPageResult, CatalogError> {
+    pub fn search_page(&self, source: String, query: String, cursor: Option<String>, job: Arc<SearchJob>) -> Result<SearchPageResult, CatalogError> {
         if query.trim().is_empty() {
             return Ok(SearchPageResult { tracks: vec![], next: None });
         }
-        // Не задерживаем продолжение общей выдачи, если один из сервисов не отвечает.
+        let provider = self.provider(ProviderKind::from_key(&source).ok_or(CatalogError::Unavailable)?)?;
+        let query = mcrate_core::track_query::TrackQuery::new(&query);
         let page = async {
-            match source.as_str() {
+            let (mut tracks, next) = match source.as_str() {
                 "soundcloud" => {
                     let offset = cursor.as_deref().unwrap_or("0").parse().map_err(|_| ProviderError::Unsupported)?;
-                    self.soundcloud.search_page(query.trim(), offset).await
+                    self.soundcloud.search_page(&query.primary, offset).await
                 }
-                "youtube-music" => self.youtube.search_page(query.trim(), cursor.as_deref()).await,
+                "youtube-music" => self.youtube.search_page(&query.primary, cursor.as_deref()).await,
                 _ => Err(ProviderError::Unsupported),
+            }?;
+            if cursor.is_none() {
+                tracks = mcrate_providers::search::ranked(provider, &query, tracks).await;
             }
+            Ok((tracks, next))
         };
-        let (songs, next) = self
-            .runtime
-            .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(12), page).await })
-            .map_err(|_| CatalogError::Network)??;
+        let (songs, next) = self.runtime.block_on(job.run(page))?;
         Ok(SearchPageResult {
             tracks: songs.iter().map(SongInfo::from).collect(),
             next: next.filter(|n| !n.is_empty() && Some(n) != cursor.as_ref()),
@@ -293,6 +318,40 @@ impl OnlineCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Реальная сеть, только метаданные публичных каталогов"]
+    fn live_track_order() {
+        let dir = std::env::temp_dir().join(format!("mcrate-query-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = OnlineCatalog::open(dir.to_string_lossy().into_owned()).unwrap();
+        let mut complete = false;
+        for source in ["soundcloud", "youtube-music"] {
+            let mut ok = 0;
+            for q in ["Кино Группа крови", "Группа крови — Кино", "группа крови кино"] {
+                let result = catalog.search_page(source.into(), q.into(), None, SearchJob::new());
+                let Ok(page) = result else { eprintln!("{source}: ошибка каталога"); break };
+                let hit = page.tracks.iter().position(|song| {
+                    let label = format!("{} {}", song.title, song.artist).to_lowercase();
+                    ["кино", "группа", "крови"].iter().all(|word| label.contains(word))
+                });
+                eprintln!("{source}: {q}: {} результатов, первое совпадение: {:?}", page.tracks.len(), hit.map(|i| i + 1));
+                ok += usize::from(hit.is_some());
+            }
+            complete |= ok == 3;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(complete);
+    }
+
+    #[test]
+    fn cancelled_search_drops_pending_requests() {
+        let rt = Builder::new_current_thread().enable_all().build().unwrap();
+        let job = SearchJob::new();
+        job.cancel();
+        let pending = std::future::pending::<Result<(), ProviderError>>();
+        assert!(matches!(rt.block_on(job.run(pending)), Err(CatalogError::Unavailable)));
+    }
 
     #[test]
     fn public_playlist_rejects_unknown_and_mismatched_services() {
