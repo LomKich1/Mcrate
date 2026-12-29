@@ -113,7 +113,7 @@ internal fun CollectionPage(
                     // При снятии последнего лайка не сдвигаем карточку до снимка.
                     val songs = if (queue.isEmpty() && likes != null && likes.dust == null) likes.rows else queue
                     if (songs.isNotEmpty()) item {
-                        if (category == CollectionKind.Likes) PlaylistControls(music.app, category.title, "likes:${data.cloud.owner}", songs)
+                        if (category == CollectionKind.Likes) PlaylistControls(music.app, category.title, "likes", songs)
                         else SharePlaylist(music.app, category.title, songs)
                     }
                     if (category == CollectionKind.Likes && data.favoritePlaylists.isNotEmpty()) {

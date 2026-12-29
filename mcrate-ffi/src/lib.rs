@@ -293,6 +293,16 @@ impl MusicLibrary {
         self.lock().likes.add_tracks(songs.into_iter().filter_map(track)) as u32
     }
 
+    /// Только локальное добавление: исчезновение записи в сетевом ответе не снимает лайк.
+    pub fn import_cloud_likes(&self, service: String, songs: Vec<SongInfo>) -> u32 {
+        let provider = match service.as_str() {
+            "soundcloud" => ProviderKind::SoundCloud,
+            "youtube-music" => ProviderKind::YoutubeMusic,
+            _ => return 0,
+        };
+        self.lock().likes.import_cloud(provider, songs.into_iter().filter_map(track)) as u32
+    }
+
     pub fn toggle_like(&self, song: SongInfo) {
         if let Some(track) = track(song) {
             self.lock().likes.toggle(&track);
@@ -324,6 +334,25 @@ mod tests {
             artist_id: None,
             genres: vec!["House".into()],
         }
+    }
+
+    #[test]
+    fn cloud_snapshots_only_add_local_likes_and_keep_manual_removals() {
+        let dir = std::env::temp_dir().join(format!("mcrate-cloud-likes-{}", std::process::id()));
+        let open = || MusicLibrary::open(dir.to_string_lossy().into_owned());
+        let a = song("soundcloud:15");
+        let b = song("youtube-music:aB_123-xYz0");
+        let library = open();
+        let batch = vec![a.clone(), b.clone(), a.clone()];
+        assert_eq!(library.import_cloud_likes("soundcloud".into(), batch.clone()), 1);
+        assert_eq!(library.import_cloud_likes("youtube-music".into(), batch.clone()), 1);
+        assert_eq!(library.import_cloud_likes("soundcloud".into(), vec![]), 0);
+        assert_eq!(open().collection().likes, [a.clone(), b.clone()]);
+        library.toggle_like(a);
+        let fresh = open();
+        assert_eq!(fresh.import_cloud_likes("soundcloud".into(), batch), 0);
+        assert_eq!(fresh.collection().likes, [b]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

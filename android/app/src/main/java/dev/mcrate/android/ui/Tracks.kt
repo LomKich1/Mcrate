@@ -199,7 +199,6 @@ internal fun SongLabel(title: String, artist: String, modifier: Modifier, curren
 @Composable
 internal fun LikeButton(music: Music, song: Song) {
     val liked = song.id in music.likedIds
-    val remote = song.id in music.library.cloudIds
     val input = remember { MutableInteractionSource() }
     val press = pressProgress(input)
     val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -215,10 +214,9 @@ internal fun LikeButton(music: Music, song: Song) {
         close()
     } }
     Canvas(Modifier.size(Metrics.touch).semantics {
-        contentDescription = if (remote) "В любимых SoundCloud" else if (liked) "Убрать из любимых" else "Добавить в любимые"
+        contentDescription = if (liked) "Убрать из любимых" else "Добавить в любимые"
     }.toggleable(liked, interactionSource = input, indication = null, role = Role.Checkbox) {
-        if (remote) music.app.report("Этот лайк можно снять в SoundCloud. Локальной отметкой можно управлять через меню трека.")
-        else music.app.toggleLike(song)
+        music.app.toggleLike(song)
     }) {
         val scale = density * (1f - .2f * press.value)
         withTransform({ translate(center.x, center.y); scale(scale, scale, Offset.Zero) }) {

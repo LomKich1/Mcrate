@@ -34,7 +34,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
                     Cover(profile.avatar, Modifier.size(56.dp), 28.dp)
                     Column(Modifier.weight(1f)) {
                         Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("Лайки и плейлисты — в общих списках. Подписки — в «Моей музыке».", style = MaterialTheme.typography.bodyMedium)
+                        Text("Лайки сохраняются в «Любимых» на устройстве. Изменения в Mcrate не отправляются в SoundCloud.", style = MaterialTheme.typography.bodyMedium)
                     }
                     PlainAction("Выйти из SoundCloud", { confirm = true }) { Icon(Icons.AutoMirrored.Rounded.Logout, null) }
                 }
@@ -57,7 +57,7 @@ internal fun SoundCloudOptions(session: SoundCloudSession) {
     }
     if (entering) TokenDialog({ entering = false }, submit = session::login)
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Выйти из SoundCloud?") },
-        text = { Text("Токен и кэш лайков будут удалены с этого устройства. Локальная медиатека и аккаунт SoundCloud не изменятся.") },
+        text = { Text("Токен и кэш аккаунта будут удалены. Импортированные лайки останутся в «Любимых» на устройстве.") },
         confirmButton = { TextButton(onClick = { confirm = false; session.logout() }) { Text("Выйти") } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } })
 }
@@ -82,7 +82,7 @@ internal fun TokenDialog(close: () -> Unit, importService: String? = null, submi
                 OutlinedSecureTextField(state = field, modifier = Modifier.fillMaxWidth().testTag("cloudToken"),
                     textObfuscationMode = TextObfuscationMode.Hidden, label = { Text("OAuth-токен") },
                     isError = field.text.isNotBlank() && !valid, onKeyboardAction = { accept() })
-                Text(if (importService == null) "После проверки Mcrate сохранит токен на устройстве в зашифрованном виде."
+                Text(if (importService == null) "Mcrate сохранит токен в зашифрованном виде и добавит лайки в локальные «Любимые». Они останутся после выхода."
                     else "Токен будет отправлен только в $importService для чтения списка и не сохранится на устройстве.",
                     style = MaterialTheme.typography.bodySmall)
             }

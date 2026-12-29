@@ -102,15 +102,52 @@ class CollectionTest {
     }
 
     @Test
-    fun oneLibraryWithNoDuplicatesAndNoLocalWrites() = with(compose) {
+    fun localLikesSurviveEmptyResponsesLogoutAndRestart() = with(compose) {
+        check(activity.packageName == "dev.mcrate.android.smoke")
+        val name = "likes-${UUID.randomUUID()}"
+        val dir = File(activity.cacheDir, name).apply { mkdirs() }
+        val tokens = TokenStore(activity, name)
+        val scope = MainScope()
+        val io = Dispatchers.IO.limitedParallelism(1)
+        val extra = song.copy(id = "soundcloud:29")
+        val local = song.copy(id = "youtube-music:aB_123-xYz0")
+        try {
+            tokens.save("synthetic-data")
+            tokens.saveLikes(checkNotNull(encodeLikesCache("123", listOf(song.info(), extra.info()))))
+            uniffi.mcrate_ffi.MusicLibrary.open(dir.path).use { library ->
+                library.toggleLike(local.info())
+                val refresh = CloudRefresh(scope, io, tokens, { emptyList() }, { emptyList() }) {
+                    library.importCloudLikes("soundcloud", it)
+                }
+                runBlocking {
+                    withContext(io) { refresh.cached() }
+                    check(library.collection().likes.map { it.id } == listOf(local.id, song.id, extra.id))
+                    withContext(io) { refresh.connect("123", true) }
+                    withTimeout(5000) { refresh.state.first { !it.refreshing && it.likes.isEmpty() } }
+                    check(library.collection().likes.size == 3)
+                    library.toggleLike(song.info())
+                    withContext(io) { refresh.clear(); tokens.clear() }
+                }
+            }
+            uniffi.mcrate_ffi.MusicLibrary.open(dir.path).use { library ->
+                check(library.importCloudLikes("soundcloud", listOf(song.info(), extra.info())) == 0u)
+                check(library.collection().likes.map { it.id } == listOf(local.id, extra.id))
+            }
+        } finally { scope.cancel(); tokens.clear(); dir.deleteRecursively() }
+        Unit
+    }
+
+    @Test
+    fun oneLibraryWithNoDuplicatesAndNoCloudOverlay() = with(compose) {
         check(activity.packageName == "dev.mcrate.android.smoke")
         val app = activity.application as McrateApplication
         val local = song.copy(id = "youtube-music:17", title = "На устройстве")
         val original = LibraryState(likes = listOf(local, song), playlists = listOf(Mix("Локальный", listOf(local), 1uL)))
         val more = song.copy(id = "soundcloud:18", title = "Ещё трек")
         val cloud = CloudCollection("123", listOf(song, more), listOf(CloudList("1", "Из облака", null, 8u)))
-        val merged = original.withAccount(cloud)
-        check(merged.likes == listOf(local, song, more))
+        check(original.withAccount(cloud).likes == listOf(local, song))
+        val merged = original.copy(likes = listOf(local, song, more)).withAccount(cloud)
+        check(merged.withAccount(CloudCollection()).likes == listOf(local, song, more))
         check(original.likes == listOf(local, song) && original.playlists.size == 1)
         val page = mutableStateOf<CollectionKind?>(null)
         var opened: Destination? = null

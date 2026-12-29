@@ -22,7 +22,7 @@ internal data class LibraryState(
     val tracks: List<Song> = emptyList(), val likes: List<Song> = emptyList(), val history: List<Song> = emptyList(),
     val picks: List<Mix> = emptyList(), val mixes: List<Mix> = emptyList(), val playlists: List<Mix> = emptyList(), val albums: List<Mix> = emptyList(),
     val downloaded: List<Song> = emptyList(),
-    val cloud: CloudCollection = CloudCollection(), val cloudIds: Set<String> = emptySet(), val localIds: Set<String> = emptySet(),
+    val cloud: CloudCollection = CloudCollection(),
     val favoritePlaylists: Set<ULong> = emptySet(),
 )
 
@@ -40,7 +40,14 @@ class McrateApplication : Application() {
     private val searches = Dispatchers.IO.limitedParallelism(2)
     private val updates = MutableStateFlow<QueueUpdate?>(null)
     private val collection = MutableStateFlow(LibraryState())
-    internal val soundCloud by lazy { SoundCloudSession(scope, TokenStore(this)) { accounts } }
+    internal val soundCloud by lazy { SoundCloudSession(scope, TokenStore(this), ::keepSoundCloudLikes) { accounts } }
+
+    // Вызов уже идёт на IO сессии. Rust сериализует запись, а публикация идёт в очереди медиатеки.
+    private fun keepSoundCloudLikes(songs: List<SongInfo>) {
+        if (songs.isNotEmpty() && store.importCloudLikes("soundcloud", songs) > 0u) {
+            scope.launch(io) { refreshCollection() }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()

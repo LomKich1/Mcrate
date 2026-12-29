@@ -11,18 +11,15 @@ internal data class CloudCollection(
     val refreshing: Boolean = false, val likesError: String? = null, val listsError: String? = null,
 )
 
-internal fun LibraryState.withAccount(cloud: CloudCollection): LibraryState {
-    if (cloud.owner == null) return this
-    val remote = cloud.likes.map { it.id }
-    val extra = if (remote.isEmpty()) emptyList() else additionalLikes(likes.map { it.id }, remote).map { cloud.likes[it.toInt()] }
-    return copy(likes = likes + extra, cloud = cloud, cloudIds = remote.toHashSet(), localIds = likes.mapTo(hashSetOf()) { it.id })
-}
+/// «Любимые» читаются только из локальной базы, даже когда аккаунт подключён.
+internal fun LibraryState.withAccount(cloud: CloudCollection) = copy(cloud = cloud)
 
 /// Все операции с файлом выполняются на той же последовательной очереди, что вход и выход.
 /// Сетевые вызовы освобождают её; отменённый запрос не сможет вернуть данные старого аккаунта.
 internal class CloudRefresh(
     private val scope: CoroutineScope, private val io: CoroutineDispatcher, private val store: TokenStore,
     private val loadLikes: () -> List<SongInfo>, private val loadLists: () -> List<CloudList>,
+    private val keepLikes: (List<SongInfo>) -> Unit = {},
 ) {
     private val current = MutableStateFlow(CloudCollection())
     val state = current.asStateFlow()
@@ -30,6 +27,8 @@ internal class CloudRefresh(
 
     fun cached() {
         val saved = runCatching { store.loadLikes()?.let(::decodeLikesCache) }.getOrNull() ?: return
+        // Миграция старого снимка до проверки токена и до первой сетевой замены списка.
+        keepLikes(saved.tracks)
         current.value = CloudCollection(saved.owner, saved.tracks.map { it.song() })
     }
 
@@ -65,6 +64,7 @@ internal class CloudRefresh(
         try {
             val songs = withContext(Dispatchers.IO) { loadLikes() }
             currentCoroutineContext().ensureActive()
+            keepLikes(songs)
             current.value = current.value.copy(likes = songs.map { it.song() })
             if (persist) runCatching { store.saveLikes(checkNotNull(encodeLikesCache(owner, songs))) }.onFailure {
                 current.value = current.value.copy(likesError = "Не удалось сохранить список на устройстве")

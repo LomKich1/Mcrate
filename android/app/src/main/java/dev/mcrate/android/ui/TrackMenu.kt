@@ -63,16 +63,10 @@ internal fun TrackMenu(music: Music, song: Song, playlist: ULong?) {
 @Composable
 private fun TrackActions(music: Music, song: Song, playlist: ULong?, close: () -> Unit, add: () -> Unit) {
     val open = LocalDetail.current
-    val remote = song.id in music.library.cloudIds
-    val liked = if (remote) song.id in music.library.localIds else song.id in music.likedIds
+    val liked = song.id in music.likedIds
     val busy by music.app.offline.busy.collectAsState()
     val saved = music.library.downloaded.any { it.id == song.id }
-    val label = when {
-        remote && liked -> "Снять локальную отметку · лайк SoundCloud останется"
-        remote -> "Добавить в любимые на устройстве"
-        liked -> "Убрать из любимых"
-        else -> "В любимые"
-    }
+    val label = if (liked) "Убрать из любимых" else "В любимые"
     MenuItem(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, label) { music.app.toggleLike(song); close() }
     MenuItem(Icons.AutoMirrored.Rounded.PlaylistAdd, "Добавить в плейлист", add)
     if (playlist != null) MenuItem(Icons.Rounded.PlaylistRemove, "Убрать из плейлиста") {

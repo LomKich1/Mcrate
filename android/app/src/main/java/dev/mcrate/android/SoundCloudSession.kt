@@ -25,12 +25,13 @@ internal fun AccountException.description() = when (this) {
 
 /// Один владелец токена на процесс. Сетевые вызовы не блокируют очередь плеера и главный поток.
 internal class SoundCloudSession(
-    private val scope: CoroutineScope, private val store: TokenStore, private val catalog: () -> OnlineCatalog,
+    private val scope: CoroutineScope, private val store: TokenStore,
+    keepLikes: (List<uniffi.mcrate_ffi.SongInfo>) -> Unit = {}, private val catalog: () -> OnlineCatalog,
 ) {
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val current = MutableStateFlow(CloudSessionState())
     val state = current.asStateFlow()
-    private val refresh = CloudRefresh(scope, io, store, { catalog().soundcloudLikes() }, { catalog().soundcloudLists() })
+    private val refresh = CloudRefresh(scope, io, store, { catalog().soundcloudLikes() }, { catalog().soundcloudLists() }, keepLikes)
     val collection = refresh.state
 
     fun updateCollection() {

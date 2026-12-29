@@ -23,6 +23,8 @@ pub struct Likes {
     /// Какие лайки сервиса в последний раз были и там и тут: по ним видно, кто из двух сторон лайк снял.
     /// Запись сервиса есть, если сверка с ним уже шла (пусть и с пустым списком).
     synced: Vec<(ProviderKind, Vec<String>)>,
+    /// Односторонний импорт: уже встречавшиеся записи, в том числе снятые локально.
+    imported: HashSet<(ProviderKind, String)>,
     /// Когда лайк поставлен (`added_at`). Нет даты у лайков, поставленных до журнала и пришедших при первой сверке с сервисом.
     added: AddedLog,
 }
@@ -57,9 +59,9 @@ pub fn decode_cloud_likes(text: &str) -> Option<(String, Vec<Track>)> {
 impl Likes {
     /// Открывает список из файла `path` (нет файла = пусто). `None` = только в памяти.
     pub fn open(path: Option<PathBuf>) -> Self {
-        let (items, synced, added) =
+        let (items, synced, added, imported) =
             path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|text| parse(&text)).unwrap_or_default();
-        Self { items, path, synced, added }
+        Self { items, path, synced, added, imported }
     }
 
     /// Треки, самый свежий лайк первым.
@@ -131,6 +133,31 @@ impl Likes {
             self.save();
         }
         removed
+    }
+
+    /// Односторонне переносит облачные лайки. Пропуски в выдаче не считаем удалениями,
+    /// а однажды импортированную запись не возвращаем после ручного снятия отметки.
+    pub fn import_cloud(&mut self, provider: ProviderKind, tracks: impl IntoIterator<Item = Track>) -> usize {
+        let first = !self.imported.iter().any(|(p, _)| *p == provider);
+        let local: HashSet<_> = self.items.iter().filter(|t| t.provider == provider).map(|t| t.id.as_str()).collect();
+        let before = self.imported.len();
+        let mut fresh = Vec::new();
+        for mut track in tracks {
+            if track.provider != provider || track.id.is_empty() || !self.imported.insert((provider, track.id.clone())) {
+                continue;
+            }
+            if !local.contains(track.id.as_str()) {
+                track.cover_url = track.cover_url.filter(|url| url.starts_with("https://") && !url.contains(['?', '#']));
+                fresh.push(track);
+            }
+        }
+        let count = fresh.len();
+        if self.imported.len() != before {
+            // Существующие локальные отметки и их даты не меняем.
+            if first { self.items.extend(fresh); } else { self.items.splice(0..0, fresh); }
+            self.save();
+        }
+        count
     }
 
     /// Что сделать, чтобы лайки сервиса `provider` совпали с его аккаунтом, если там сейчас `remote`.
@@ -221,7 +248,13 @@ impl Likes {
     }
 
     fn save(&self) {
-        save_or_log(&self.path, "понравившиеся", &serialize(&self.items, &self.synced, &self.added));
+        let mut text = serialize(&self.items, &self.synced, &self.added);
+        let mut imported: Vec<_> = self.imported.iter().map(|(p, id)| (p.key(), id)).collect();
+        imported.sort_unstable();
+        for (provider, id) in imported {
+            text.push_str(&format!("@imported\t{provider}\t{}\n", escape(id)));
+        }
+        save_or_log(&self.path, "понравившиеся", &text);
     }
 }
 
@@ -248,13 +281,18 @@ fn serialize(items: &[Track], synced: &[(ProviderKind, Vec<String>)], added: &Ad
 }
 
 /// Разобранный файл лайков: треки, сверенные id по сервисам и журнал дат.
-type ParsedLikes = (Vec<Track>, Vec<(ProviderKind, Vec<String>)>, AddedLog);
+type ParsedLikes = (Vec<Track>, Vec<(ProviderKind, Vec<String>)>, AddedLog, HashSet<(ProviderKind, String)>);
 
 fn parse(text: &str) -> ParsedLikes {
     let mut items = Vec::new();
     let mut synced = Vec::new();
     let mut added = AddedLog::default();
+    let mut imported = HashSet::new();
     for line in text.lines() {
+        if let Some((key, id)) = line.strip_prefix("@imported\t").and_then(|s| s.split_once('\t')) {
+            if let Some(provider) = ProviderKind::from_key(key) { imported.insert((provider, unescape(id))); }
+            continue;
+        }
         if added.read_line(line) {
             continue;
         }
@@ -267,7 +305,7 @@ fn parse(text: &str) -> ParsedLikes {
             items.push(track);
         }
     }
-    (items, synced, added)
+    (items, synced, added, imported)
 }
 
 #[cfg(test)]
@@ -282,6 +320,30 @@ mod tests {
         assert!(likes.add(&t));
         assert!(!likes.add(&t));
         assert_eq!(likes.items().len(), 1);
+    }
+
+    #[test]
+    fn cloud_import_survives_partial_responses_and_respects_local_removal() {
+        let path = temp_file("likes", "cloud_import");
+        let mut likes = Likes::open(Some(path.clone()));
+        let sc = ProviderKind::SoundCloud;
+        let yt = ProviderKind::YoutubeMusic;
+        likes.add(&track("1", yt));
+        let batch = [track("1", sc), track("2", sc), track("1", sc)];
+        assert_eq!(likes.import_cloud(sc, batch.clone()), 2);
+        assert_eq!(likes.items()[0].provider, yt);
+        assert_eq!(likes.import_cloud(sc, []), 0);
+        assert_eq!(likes.import_cloud(sc, [track("3", sc), track("2", sc)]), 1);
+        assert_eq!(ids(likes.items()), ["3", "1", "1", "2"]);
+        likes.toggle(&track("1", sc));
+        let mut reopened = Likes::open(Some(path.clone()));
+        assert_eq!(reopened.import_cloud(sc, batch), 0);
+        assert!(!reopened.contains(sc, "1"));
+        assert!(reopened.contains(yt, "1"));
+        assert!(reopened.contains(sc, "2"));
+        assert_eq!(reopened.import_cloud(yt, [track("2", yt)]), 1);
+        assert!(reopened.toggle(&track("1", sc)));
+        cleanup(&path);
     }
 
     #[test]
@@ -366,7 +428,7 @@ mod tests {
     #[test]
     fn broken_lines_are_skipped_not_fatal() {
         let good = encode_track(&track("ok", ProviderKind::Local));
-        let (items, _, _) = parse(&format!("мусор\n{good}\nlocal\tx\n"));
+        let (items, _, _, _) = parse(&format!("мусор\n{good}\nlocal\tx\n"));
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].id, "ok");
     }
